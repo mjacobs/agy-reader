@@ -1,6 +1,6 @@
 ---
 name: agy-release-update
-description: Update agy-reader for a new Antigravity CLI release. Drive a paired agy self-analysis, verify native transcripts and schema changes, implement reader fixes, and deliver the qualified release update.
+description: Update agy-reader for a new Antigravity CLI release. Drive a paired self-analysis, qualify transcript and schema changes, install the landed reader locally, restore the watcher, and verify the release transcripts live.
 ---
 
 # Update agy-reader for a new agy release
@@ -18,6 +18,8 @@ compaction. Use the current changelog to choose this release's exercise.
    can run against the same transcript. Record its revision and binary digest.
 2. Before changing processes, record which named pairs, CLI processes, reader
    watchers and activation units are running, along with their owners and roots.
+   Record the local watcher's configured executable, live CLI store and normal
+   activation mode so the same installation can be restored after the audit.
    Use process names, PIDs, parentage and service state without printing command
    arguments or environments. Within the requested scope, stop named pairs via
    their supervisor, pause active watcher activation during the audit, and
@@ -31,8 +33,9 @@ compaction. Use the current changelog to choose this release's exercise.
    any requested recheck.
 4. Make a private scratch directory and put only
    synthetic fixtures and release notes in the exercise workspace. Use a
-   dedicated agy store for replay when the version supports one. Verify where
-   agy actually writes its conversation before populating a replay store.
+   dedicated agy store for replay when the version supports one. For a full
+   update, create the release conversations in the actual local CLI store.
+   Confirm their native sources there and take a private copy for replay.
    `agy-pair --root` sets the reader root and log location. It does not move
    agy's store. Keep native databases, reports, logs and RPC captures private.
 5. Use the launch example below only on a single-user machine or a dedicated
@@ -151,9 +154,52 @@ complete review coverage and source accounting on the final head, and check
 on the target and check any required post-landing jobs. Clean up only the
 integrated topic and its disposable worktree.
 
-At completion or interruption, stop audit-only pairs and confirm what is
-running. Restore previously active background activation or services within
-the requested end state. Report any intentionally stopped interactive
-sessions, verified service state, and the installed reader version if an
-installation was requested. A checkout build and hosted merge do not install
-a watcher binary.
+## Install the landed reader and verify it live
+
+A full release update includes these local steps by default. Proceed after
+landing without a separate install prompt. Honor an explicitly narrower request.
+
+1. Build from a clean checkout of the exact landed target commit. Keep a
+   private backup of the installed reader before replacing it. Stage the new
+   executable beside the recorded watcher binary and atomically replace the
+   resolved target, preserving its executable mode and any launcher symlink.
+   The supplied user service runs `~/.local/bin/agy-reader`. Check the installed
+   file's SHA-256 against the landed build and its revision with `go version -m`.
+2. Stop audit pairs and restore the recorded watcher and activation mode.
+   On systemd, re-arm a previously active `agy-reader.path`. For a configured
+   persistent or path-activated watcher, start a fresh service invocation and
+   confirm it launched the installed path and acquired the live store's lock
+   before starting a verification pair. If both watcher and trigger were
+   inactive before the audit, leave them inactive.
+3. Use the installed executable and a matching release daemon serving the
+   recorded live CLI store. If a temporary verification pair is needed, pass
+   the installed reader to `--reader` and verify its endpoint as above. For
+   each distinct release conversation, including children, sync its final
+   state and qualify the resulting live sidecars without a sweep manifest.
+
+   ```bash
+   for id in "${release_ids[@]}"; do
+     "$installed_reader" --root "$live_root" --sync "$id" || exit 1
+   done
+   "$installed_reader" audit-qualify --root "$live_root" "${release_ids[@]}"
+   ```
+
+   Compare each parsed live sidecar with its qualified ordinary response for
+   that final state. Exclude only the top-level reader-owned `agyReader` metadata.
+   Check step counts, exercise markers and every daemon-owned field. Record any
+   declared source-only fields. Earlier states of a rewound session stay in
+   the replay evidence.
+4. For a restored watcher, confirm a successful pass against the live daemon
+   in its own logs. Run `"$installed_reader" doctor --root "$live_root"` and
+   check the endpoint and embedded compatibility version. Stop temporary
+   verification pairs and confirm the final service state. A path trigger
+   can wait with its service idle after a successful pass. See the
+   [watcher runbook](../../docs/event-driven-startup.md#verify).
+
+On failure or interruption, stop audit-only processes. If the replacement is
+in place and a required post-install check failed or remains incomplete,
+restore the saved binary. Restore the recorded watcher setup and verify its
+recovery with the executable now installed. Report
+the landed and installed revisions, release transcripts verified out of those
+required, watcher state, intentionally stopped sessions and any failed check
+or rollback.

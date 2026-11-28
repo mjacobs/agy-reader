@@ -1045,7 +1045,9 @@ live agy exercise and checks that the new reader exports the saved transcripts.
 It calls [`agy-proto-snapshot`](skills/agy-proto-snapshot/SKILL.md) to compare
 the released schemas and [`agy-format-audit`](skills/agy-format-audit/SKILL.md)
 to qualify and record compatibility. Run `make install-skills` to expose all
-three skills in this checkout to Claude Code and Codex.
+three skills in this checkout to Claude Code and Codex. After landing, a full
+release update installs the reader locally, restores the watcher, and verifies
+the release transcripts in the live CLI store.
 
 ## Status
 
