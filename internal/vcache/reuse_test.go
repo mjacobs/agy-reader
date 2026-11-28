@@ -139,9 +139,19 @@ func TestReuseIgnoresMtimeSetBack(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	now := time.Now()
-	lookupAt(t, c, s, now)
-	if lookupAt(t, c, s, now.Add(Lifetime(s.PBPath))) {
+	files, ok := Fingerprint(s)
+	if !ok {
+		t.Fatal("no fingerprint after backdating the files")
+	}
+	checkedAt := time.Unix(0, max(files.Source.Ctime, files.Sidecar.Ctime)).Add(SettleWindow + time.Nanosecond)
+	if lookupAt(t, c, s, checkedAt) {
+		t.Fatal("first lookup reused")
+	}
+	limit := Lifetime(s.PBPath)
+	if !lookupAt(t, c, s, checkedAt.Add(limit-time.Second)) {
+		t.Fatal("settled files were not reused within the short limit")
+	}
+	if lookupAt(t, c, s, checkedAt.Add(limit)) {
 		t.Fatal("mtimes set back lengthened reuse past the short limit")
 	}
 }

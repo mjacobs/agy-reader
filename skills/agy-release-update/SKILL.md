@@ -35,11 +35,13 @@ compaction. Use the current changelog to choose this release's exercise.
    agy actually writes its conversation before populating a replay store.
    `agy-pair --root` sets the reader root and log location. It does not move
    agy's store. Keep native databases, reports, logs and RPC captures private.
-5. From the scratch workspace, use the repository's pair helper with the
-   verified binary and a unique session name. On a single-user host its
-   default launch mode provisions a fresh credential for its own pair. Use
-   the helper's authenticated startup on Linux to verify that its child owns
-   the listener. On macOS, match the pair's reported agy PID and port to a
+5. Use the launch example below only on a single-user machine or a dedicated
+   single-user VM. The pair's default mode puts its temporary credential in
+   process arguments. If other accounts can inspect them, move the exercise
+   to a single-user environment before launching the pair. From the scratch
+   workspace, start the verified binary under a unique session name. On Linux,
+   use the helper's authenticated startup to verify that its child owns the
+   listener. On macOS, match the pair's reported agy PID and port to a
    listening socket with `lsof -nP -a -p "$agy_pid" -iTCP:"$port" -sTCP:LISTEN`.
    Confirm the serving executable is the verified build on that platform.
    If listener ownership or binary identity cannot be established, report

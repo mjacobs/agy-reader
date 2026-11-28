@@ -5,6 +5,9 @@ conversation that exchanged messages with a research subagent. The updated
 reader preserves the sending conversation, source step index, root
 conversation and content kind, plus the executor's background-task idle
 interval. A stored step index of zero survives export and verification.
+When a system message stores its text only in the nested subagent message,
+Markdown uses that text. A SQLite regression fixture checks this form and
+the case where the enclosing message already supplies the display text.
 
 ## Release conversations
 

@@ -149,23 +149,34 @@ func TestLegacyTransientRefusalIsNotReused(t *testing.T) {
 	}
 	path := filepath.Join(t.TempDir(), "legacy.pb")
 	testfixture.LegacySource(t, path, []byte(`{"cascadeId":"11111111-1111-4111-8111-111111111111"}`))
-	info, _ := os.Stat(path)
-	s := discovery.Session{PBPath: path, SidecarPath: path + ".json", ModTime: info.ModTime()}
+	files, ok := vcache.SourceFingerprint(path)
+	if !ok {
+		t.Fatal("no source fingerprint")
+	}
+	clock := time.Unix(0, files.Source.Ctime).Add(vcache.SettleWindow + time.Nanosecond)
+	refusalNow = func() time.Time { return clock }
+	t.Cleanup(func() { refusalNow = time.Now })
+	s := discovery.Session{PBPath: path, SidecarPath: path + ".json", ModTime: time.Unix(0, files.Source.Mtime)}
 	m := RefusalMemo{}
 	m.Hold(s, "endpoint", "")
+	reads := 0
+	readDigest := func(string) (string, error) {
+		reads++
+		return "", errors.New("temporary descriptor exhaustion")
+	}
 	for range 2 {
-		if !m.holds(s, "endpoint", func(string) (string, error) { return "", errors.New("temporary descriptor exhaustion") }) {
+		if !m.holds(s, "endpoint", readDigest) {
 			t.Fatal("temporary failure should stay quiet while retried")
 		}
-		if !m[path].DigestMatchedAt.IsZero() {
-			t.Fatal("transient error reused from metadata")
-		}
+		clock = clock.Add(time.Second)
+	}
+	if reads != 2 {
+		t.Fatalf("read digest %d times across two ticks, want 2", reads)
 	}
 	// Recovery is discovered by the next tick, without metadata changing.
 	if m.Holds(s, "endpoint") {
 		t.Fatal("readable source still held")
 	}
-
 }
 
 // A digest match is not remembered while the source changed within
