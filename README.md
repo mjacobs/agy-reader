@@ -1039,10 +1039,13 @@ list behind its fingerprint. Use its comparison procedure for a broad baseline
 after an upgrade. The newest paired sidecar is a spot check; an empty trace does
 not exercise the step payloads that a broad corpus covers.
 
-The helper is also packaged as the `agy-format-audit` agent skill. Its tracked
-source lives under [`skills/`](skills/agy-format-audit/); `make install-skills`
-symlinks it into the gitignored agent skill directories (`.claude/skills/`,
-`.agents/skills/`) so Claude Code and other agents can invoke it.
+For a new Antigravity CLI release, use the
+[`agy-release-update` skill](skills/agy-release-update/SKILL.md). It drives a
+live agy exercise and checks that the new reader exports the saved transcripts.
+It calls [`agy-proto-snapshot`](skills/agy-proto-snapshot/SKILL.md) to compare
+the released schemas and [`agy-format-audit`](skills/agy-format-audit/SKILL.md)
+to qualify and record compatibility. Run `make install-skills` to expose all
+three skills in this checkout to Claude Code and Codex.
 
 ## Status
 

@@ -99,14 +99,17 @@ func TestLegacyRefusalReuseAndRepair(t *testing.T) {
 	}
 	for _, action := range []string{"expiry", "repair"} {
 		t.Run(action, func(t *testing.T) {
-			// SettleWindow ahead, so the source just written counts as settled.
-			clock := time.Now().Add(vcache.SettleWindow)
-			refusalNow = func() time.Time { return clock }
-			t.Cleanup(func() { refusalNow = time.Now })
 			path := filepath.Join(t.TempDir(), "legacy.pb")
 			if err := os.WriteFile(path, []byte("invalid encrypted source"), 0600); err != nil {
 				t.Fatal(err)
 			}
+			files, ok := vcache.SourceFingerprint(path)
+			if !ok {
+				t.Fatal("no source fingerprint")
+			}
+			clock := time.Unix(0, max(files.Source.Mtime, files.Source.Ctime)).Add(vcache.SettleWindow + time.Nanosecond)
+			refusalNow = func() time.Time { return clock }
+			t.Cleanup(func() { refusalNow = time.Now })
 			info, _ := os.Stat(path)
 			s := discovery.Session{PBPath: path, SidecarPath: path + ".json", ModTime: info.ModTime()}
 			m := RefusalMemo{}

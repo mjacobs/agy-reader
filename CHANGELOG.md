@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- agy 1.5.19 conversations can now sync and export when a subagent message
+  records where it came from or an executor records its background-task
+  idle interval. The reader preserves both in offline JSON and verifies
+  them during sync. See the [1.5.19 compatibility audit](docs/compatibility/agy-1.5.19.md).
+
 - T3 Code conversations from agy 1.5.18 can now sync after an approved read
   of a missing file, a background command with a notification timeout, or a
   web search. The reader verifies these steps against the saved conversation
