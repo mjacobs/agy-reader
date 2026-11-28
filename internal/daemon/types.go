@@ -338,9 +338,14 @@ type ErrorMessageError struct {
 
 // SystemMessage is the payload for CORTEX_STEP_TYPE_SYSTEM_MESSAGE.
 type SystemMessage struct {
-	Message   string          `json:"message,omitempty"`
-	EventType string          `json:"eventType,omitempty"`
-	Metadata  json.RawMessage `json:"metadata,omitempty"`
+	Message      string          `json:"message,omitempty"`
+	EventType    string          `json:"eventType,omitempty"`
+	Metadata     json.RawMessage `json:"metadata,omitempty"`
+	AgentMessage *AgentMessage   `json:"agentMessage,omitempty"`
+}
+
+type AgentMessage struct {
+	Content string `json:"content,omitempty"`
 }
 
 // Checkpoint is the payload for CORTEX_STEP_TYPE_CHECKPOINT.

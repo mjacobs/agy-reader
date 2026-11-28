@@ -337,7 +337,11 @@ func renderStep(buf *bytes.Buffer, num int, s daemon.Step, hasChild bool, compac
 	case "CORTEX_STEP_TYPE_SYSTEM_MESSAGE":
 		if s.SystemMessage != nil {
 			buf.WriteString("### System Message\n")
-			for _, line := range strings.Split(strings.ReplaceAll(s.SystemMessage.Message, "\r\n", "\n"), "\n") {
+			text := s.SystemMessage.Message
+			if text == "" && s.SystemMessage.AgentMessage != nil {
+				text = s.SystemMessage.AgentMessage.Content
+			}
+			for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
 				if s.SystemMessage.EventType == "fork_notice" && (line == "<fork_notice>" || line == "</fork_notice>") {
 					line = html.EscapeString(line)
 				}

@@ -1974,3 +1974,17 @@ full response and its ordinary response.
 
 Existing sidecars require verification under the new profile. Offline export
 reconstructs the same tool steps from SQLite.
+
+### Agent message origins in agy 1.5.19
+
+The `messages1519` profile preserves the origin of a message exchanged with
+a subagent. Both the parent and child transcripts in the release exercise
+stored the sending conversation, source step index, root conversation and
+content kind in `systemMessage.agentMessage.sourceMetadata`. The step index
+is optional. An explicitly stored zero denotes the first step.
+
+These four declarations already existed in agy 1.5.18. The 1.5.19 schema
+also adds `backgroundTaskIdleNudgeSeconds`, which the child stored in its
+executor configuration. The reader takes these five fields and the content
+kind enum from the [verified 1.5.19 schema](../artifacts/proto-snapshots/agy-1.5.19-1030610322de/snapshot.json).
+Strict sync compares their saved values, and offline JSON retains them.

@@ -177,6 +177,7 @@ func TestCurrentProfileInvalidatesPreviousAttestations(t *testing.T) {
 		beforeConfig1517 + "-acp1516",
 		strings.Split(Profile, "-subagents1518")[0],
 		strings.Split(Profile, "-acptools1518")[0],
+		strings.Split(Profile, "-messages1519")[0],
 	} {
 		a.Profile = previous
 		if a.Profile == Profile {

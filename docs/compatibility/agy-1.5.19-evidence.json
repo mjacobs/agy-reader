@@ -1,0 +1,138 @@
+{
+  "agy_version": "1.5.19",
+  "decoder_git_tree": "d8bbfbcd6628e30f9984fd59e5371f7d0eafd65a",
+  "historical_replay": {
+    "selected": 513,
+    "fetched_and_rendered": 513,
+    "steps": 34419,
+    "reader_sync": {
+      "sqlite": 513,
+      "protobuf": 0,
+      "verified": 502,
+      "verifiedSourceOnly": 10,
+      "notVerified": 1,
+      "legacyUnverifiable": 0
+    }
+  },
+  "release_replay": {
+    "selected": 517,
+    "fetched_and_rendered": 517,
+    "steps": 34453,
+    "reader_sync": {
+      "sqlite": 517,
+      "protobuf": 0,
+      "verified": 506,
+      "verifiedSourceOnly": 10,
+      "notVerified": 1,
+      "legacyUnverifiable": 0
+    }
+  },
+  "offline_exports": [
+    {
+      "case": "parent",
+      "steps": 20,
+      "orderedMarkdownHeadings": 20,
+      "fieldsIdentical": 8,
+      "fieldsTotal": 8,
+      "ordinaryFieldsSHA256": "c5cb6ae1e354c5e007e80dbcae1f5ad084e95e1dd278cefe6813866357809a30",
+      "omittedExecutorRecords": 0,
+      "sync": "verified"
+    },
+    {
+      "case": "child",
+      "steps": 6,
+      "orderedMarkdownHeadings": 6,
+      "fieldsIdentical": 8,
+      "fieldsTotal": 8,
+      "ordinaryFieldsSHA256": "338f91817b65699fd4ea3b1350fb8701ebf7ac527e93087dfabb0bf138dd46ae",
+      "omittedExecutorRecords": 0,
+      "sync": "verified"
+    },
+    {
+      "case": "rewind",
+      "steps": 4,
+      "orderedMarkdownHeadings": 4,
+      "fieldsIdentical": 9,
+      "fieldsTotal": 9,
+      "ordinaryFieldsSHA256": "d9abe6f21317ed598462c7aada63edbcf668663aaf8ae2e7ed07612d5944e9da",
+      "omittedExecutorRecords": 0,
+      "sync": "verified"
+    },
+    {
+      "case": "acp",
+      "steps": 4,
+      "orderedMarkdownHeadings": 4,
+      "fieldsIdentical": 8,
+      "fieldsTotal": 8,
+      "ordinaryFieldsSHA256": "7c1ec269ead97b35d856365bf8371e5c065c23c3e4000d42ffd75dc6d8479537",
+      "omittedExecutorRecords": 0,
+      "sync": "verified"
+    },
+    {
+      "case": "checkpoint-1518",
+      "steps": 24,
+      "orderedMarkdownHeadings": 24,
+      "fieldsIdentical": 8,
+      "fieldsTotal": 8,
+      "ordinaryFieldsSHA256": "b5e860f6bcec7a4f929395df02cc5db413ebad37f87312375c3c16dd35084ae8",
+      "omittedExecutorRecords": 0,
+      "sync": "verified"
+    },
+    {
+      "case": "checkpoint-older",
+      "steps": 313,
+      "orderedMarkdownHeadings": 313,
+      "fieldsIdentical": 8,
+      "fieldsTotal": 8,
+      "ordinaryFieldsSHA256": "4016ead3a8400540a6aae5987df1261b0ff0c2aef618d5f84961b7c506a50e7a",
+      "omittedExecutorRecords": 0,
+      "sync": "verified"
+    },
+    {
+      "case": "transcript-only",
+      "steps": 936,
+      "orderedMarkdownHeadings": 936,
+      "fieldsIdentical": 7,
+      "fieldsTotal": 7,
+      "ordinaryFieldsSHA256": "638d7dcbbf8acf06a895311ea39c510522b92ea5e8d9205bb9cd21977f91893c",
+      "omittedExecutorRecords": 132,
+      "sync": "transcript-only"
+    },
+    {
+      "case": "empty",
+      "steps": 0,
+      "orderedMarkdownHeadings": 0,
+      "omittedExecutorRecords": 0
+    },
+    {
+      "case": "before-rewind",
+      "steps": 4,
+      "orderedMarkdownHeadings": 4,
+      "omittedExecutorRecords": 0
+    }
+  ],
+  "native_checks": [
+    "parent_and_child_read_fixture",
+    "agent_message_exchange",
+    "command_completion_notification",
+    "continued_reply",
+    "release_changelog_read",
+    "rewind_preserved_first_and_replaced_second",
+    "empty_state",
+    "acp_read_fixture_confirmed"
+  ],
+  "canonical_json_sha256_convention": "SHA-256 of UTF-8 daemon-owned JSON with sorted object keys, compact separators, original array order, unescaped non-ASCII and no trailing newline.",
+  "ordinary_shape": {
+    "oldEntries": 2093,
+    "entries": 2097,
+    "baselineFingerprint": "sha256:68547d2f10bdadb2a4bf023f0dd63a3c2a6966e720c38b3a3a2e2f4ba83e964e",
+    "fingerprint": "sha256:c0a3b72003d10b26a9a0672697d17923b160484dcbcbd7a33e4e117ac2a766d4",
+    "added": [
+      "steps.[].systemMessage.agentMessage.sourceMetadata.contentKind\tstring",
+      "steps.[].systemMessage.agentMessage.sourceMetadata.conversationId\tstring",
+      "steps.[].systemMessage.agentMessage.sourceMetadata.rootConversationId\tstring",
+      "steps.[].systemMessage.agentMessage.sourceMetadata.stepIndex\tnumber"
+    ],
+    "removed": []
+  }
+}

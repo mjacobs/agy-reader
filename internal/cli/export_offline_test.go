@@ -91,6 +91,27 @@ func TestExportOfflineCommittedWAL(t *testing.T) {
 	}
 }
 
+func TestExportOfflineSystemMessageText(t *testing.T) {
+	const trajectory = `{"cascadeId":"fixture","metadata":{},"steps":[
+		{"type":"CORTEX_STEP_TYPE_SYSTEM_MESSAGE","systemMessage":{"agentMessage":{
+			"content":"Child finished the file read","sourceMetadata":{"conversationId":"child","stepIndex":0}}}},
+		{"type":"CORTEX_STEP_TYPE_SYSTEM_MESSAGE","systemMessage":{"message":"From child: read complete",
+			"agentMessage":{"content":"read complete"}}}
+	]}`
+	path := filepath.Join(t.TempDir(), "source.db")
+	testfixture.Source(t, path, []byte(trajectory))
+
+	var out bytes.Buffer
+	if err := Run([]string{"export-offline", "--format=md", path}, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"> Child finished the file read\n", "> From child: read complete\n", "read complete"} {
+		if got := strings.Count(out.String(), text); got != 1 {
+			t.Errorf("Markdown contains %q %d times, want once", text, got)
+		}
+	}
+}
+
 func TestExportOfflineRefusesExistingOutputs(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "session.db")
