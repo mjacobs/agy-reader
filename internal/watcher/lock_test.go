@@ -298,3 +298,35 @@ func TestRunLoopSyncsIDEStoreReachedThroughCLISymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// agy-reader#pnvj: when both default paths appear in one rename, with the CLI
+// path a symlink to a markerless IDE store, a watcher with an idle timeout
+// must find the live IDE daemon and sync rather than exit as idle.
+func TestRunLoopDoesNotIdleOutOnIDEStoreReachedThroughCLISymlink(t *testing.T) {
+	home, publish := linkedIDEHome(t)
+	roots := discovery.DefaultStoreRootsUnder(home)
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- RunLoop(ctx, roots, 20*time.Millisecond, time.Second) }()
+	time.Sleep(100 * time.Millisecond)
+	publish()
+	sidecar := filepath.Join(home, discovery.DefaultIDERootSubpath, "conversations", "ide-session.trajectory.json")
+	for {
+		select {
+		case err := <-done:
+			if _, statErr := os.Stat(sidecar); statErr != nil {
+				t.Fatalf("watcher exited (err %v, context %v) without syncing the IDE conversation: %v", err, ctx.Err(), statErr)
+			}
+			return
+		case <-time.After(10 * time.Millisecond):
+		}
+		if data, err := os.ReadFile(sidecar); err == nil && strings.Contains(string(data), "\"sourceDigest\"") {
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+	}
+}
