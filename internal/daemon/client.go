@@ -228,6 +228,10 @@ func (c *Client) CheckAuthentication(ctx context.Context) error {
 // this message still passes; any other JSON object, such as a proxy's
 // {"error":"upstream unavailable"}, fails.
 func (c *Client) CheckResponds(ctx context.Context) error {
+	return c.checkListing(ctx, false)
+}
+
+func (c *Client) checkListing(ctx context.Context, requireSummaries bool) error {
 	var out map[string]json.RawMessage
 	if err := c.call(ctx, "GetAllCascadeTrajectories", struct{}{}, &out); err != nil {
 		return err
@@ -235,7 +239,7 @@ func (c *Client) CheckResponds(ctx context.Context) error {
 	if out == nil {
 		return errors.New("GetAllCascadeTrajectories answered null, not a response message")
 	}
-	if len(out) == 0 {
+	if len(out) == 0 && !requireSummaries {
 		return nil
 	}
 	var summaries map[string]json.RawMessage

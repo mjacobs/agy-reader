@@ -60,6 +60,9 @@ no `cli.log`.
 A bare invocation covers every such root that exists, after the CLI and IDE
 stores. To pin one, pass it with `--root`. On Linux the daemon is found from
 the running `antigravity acp` process and the log it holds open; otherwise
-agy-reader reads the `acp-server-*.log` files newest first and uses the first
-port that still answers. The ACP server takes no CSRF token unless a tool
-process publishes one, so none is sent by default.
+agy-reader checks the port in the newest `acp-server-*.log`. It requests a
+trajectory listing without credentials and uses the port only if the response
+contains a `trajectorySummaries` map. If the server requires authentication
+for this check or returns an empty JSON object, discovery reports the port
+and log and stops. To use a daemon you have identified independently, set
+`ANTIGRAVITY_DAEMON_URL` to its HTTP address.

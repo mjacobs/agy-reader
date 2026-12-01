@@ -7,6 +7,7 @@
 package discovery
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -16,6 +17,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/mjacobs/agy-reader/internal/daemon"
 )
 
 // DefaultRootSubpath is the user-relative location of the CLI session tree.
@@ -298,8 +301,12 @@ func DiscoverConnection(root string) (Connection, error) {
 	base, err := daemonURLFromLog(filepath.Join(root, "cli.log"))
 	if err != nil {
 		if !fileExists(filepath.Join(root, "cli.log")) {
-			if logs := acpServerLogs(root); len(logs) > 0 {
-				base, err = daemonURLFromLogs(logs)
+			log, logErr := newestACPServerLog(root)
+			if logErr != nil {
+				return Connection{}, logErr
+			}
+			if log != "" {
+				base, err = daemonURLFromACPLog(log)
 			}
 		}
 		if err != nil {
@@ -309,20 +316,19 @@ func DiscoverConnection(root string) (Connection, error) {
 	return Connection{BaseURL: base, Token: DiscoverCSRFTokenForURL(root, base)}, nil
 }
 
-// acpServerLogs lists root's ACP server logs newest first. `antigravity acp`
-// writes no cli.log: each server start opens log/acp-server-<time>-<pid>.log,
-// so a root that T3 Code restarted holds several. Names order by start time;
-// a later modification time wins, and the name breaks ties.
-func acpServerLogs(root string) []string {
-	entries, err := os.ReadDir(filepath.Join(root, "log"))
+// newestACPServerLog selects the latest server start by log modification
+// time, using the later name to break ties.
+func newestACPServerLog(root string) (string, error) {
+	dir := filepath.Join(root, "log")
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
 	if err != nil {
-		return nil
+		return "", fmt.Errorf("%w: list %s: %v", ErrUnverifiedACPDaemon, dir, err)
 	}
-	type logFile struct {
-		path string
-		mod  time.Time
-	}
-	var logs []logFile
+	var newest string
+	var mod time.Time
 	for _, e := range entries {
 		path := filepath.Join(root, "log", e.Name())
 		if e.IsDir() || !isACPServerLog(root, path) {
@@ -330,21 +336,16 @@ func acpServerLogs(root string) []string {
 		}
 		info, err := e.Info()
 		if err != nil {
-			continue
+			// Its timestamp is unknown, so selecting another log could
+			// authorize an older port.
+			return "", fmt.Errorf("%w: stat %s: %v", ErrUnverifiedACPDaemon, path, err)
 		}
-		logs = append(logs, logFile{path, info.ModTime()})
-	}
-	slices.SortFunc(logs, func(a, b logFile) int {
-		if c := b.mod.Compare(a.mod); c != 0 {
-			return c
+		// ReadDir orders entries by name, so an equal timestamp wins.
+		if newest == "" || !info.ModTime().Before(mod) {
+			newest, mod = path, info.ModTime()
 		}
-		return strings.Compare(b.path, a.path)
-	})
-	paths := make([]string, len(logs))
-	for i, l := range logs {
-		paths[i] = l.path
 	}
-	return paths
+	return newest, nil
 }
 
 // isACPServerLog reports whether path is an ACP server log directly in
@@ -354,26 +355,27 @@ func isACPServerLog(root, path string) bool {
 	return filepath.Dir(path) == filepath.Join(root, "log") && strings.HasPrefix(name, "acp-server-") && strings.HasSuffix(name, ".log")
 }
 
-// daemonURLFromLogs returns the first reachable daemon URL from logs, tried in
-// order. The error names the newest log when none answers.
-func daemonURLFromLogs(logs []string) (string, error) {
-	var first error
-	for _, log := range logs {
-		base, err := daemonURLFromLog(log)
-		if err == nil {
-			return base, nil
-		}
-		if first == nil {
-			first = err
-		}
+// ErrUnverifiedACPDaemon means the newest T3 log could not establish the
+// identity of the server. Callers must discard any previous log address.
+var ErrUnverifiedACPDaemon = errors.New("cannot verify T3 Code daemon")
+
+func daemonURLFromACPLog(log string) (string, error) {
+	base, err := daemonURLFromLog(log)
+	if err != nil {
+		return "", fmt.Errorf("%w from %s: %v", ErrUnverifiedACPDaemon, log, err)
 	}
-	return "", first
+	if err := daemon.IdentifyDaemon(context.Background(), base); err != nil {
+		// An unidentified HTTP service controls its response body. Include
+		// the address and source log in the diagnostic, not that body.
+		return "", fmt.Errorf("%w at %s from %s: expected a tokenless trajectory listing", ErrUnverifiedACPDaemon, base, log)
+	}
+	return base, nil
 }
 
 // DiscoverDaemonURL attempts to find the HTTP URL of the language server
 // serving root. For a CLI root it prefers the live Linux process and falls
 // back to cli.log, or, for a T3 Code ACP root without one, to its
-// log/acp-server-*.log files newest first. For an IDE root it parses the
+// newest log/acp-server-*.log file. For an IDE root it parses the
 // IDE's language_server.log under IDELogsDir — the IDE never writes a
 // cli.log. Returns the URL (e.g. "http://127.0.0.1:36871") or an error if not
 // found or unreachable.

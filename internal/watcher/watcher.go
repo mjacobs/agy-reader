@@ -347,6 +347,11 @@ func (w *Watcher) idleWhileLockUnwritable() bool {
 
 func RediscoverDaemonConnection(root, current string, logger *log.Logger) (discovery.Connection, bool) {
 	next, err := discovery.DiscoverConnection(root)
+	if errors.Is(err, discovery.ErrUnverifiedACPDaemon) {
+		logger.Printf("watch: %v", err)
+		// Discard the previous endpoint before this tick can use it again.
+		return discovery.Connection{}, current != ""
+	}
 	if err != nil {
 		return discovery.Connection{}, false
 	}

@@ -1,13 +1,19 @@
 package discovery_test
 
 import (
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
 )
 
@@ -35,41 +41,80 @@ func acpLog(port string) string {
 	return "Language server listening on random port at 1 for HTTPS (gRPC)\nLanguage server listening on random port at " + port + " for HTTP\n"
 }
 
-// T3 Code's `antigravity acp` writes no cli.log: discovery falls back to its
-// acp-server logs, newest first, and skips a server that has since exited.
+// Only a recognizable reply from the most recent ACP log authorizes use of
+// that endpoint. The RPC fixtures never receive session requests.
 func TestDiscoverDaemonURLFromACPServerLogs(t *testing.T) {
 	now := time.Now()
-	live, stop := listenLocal(t)
-	defer stop()
+	var olderProbes atomic.Int32
+	older := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		olderProbes.Add(1)
+		io.WriteString(w, `{"trajectorySummaries":{}}`)
+	}))
+	defer older.Close()
 	for _, tc := range []struct {
 		name   string
-		older  string
-		newer  string
+		status int
+		body   string
 		wantOK bool
 	}{
-		{"newest live", deadPort(t), live, true},
-		{"newest exited", live, deadPort(t), true},
+		{"listing", 200, `{"trajectorySummaries":{}}`, true},
+		{"unknown method", 404, "", false},
+		{"unrecognized JSON", 200, `{"status":"ok"}`, false},
+		{"empty object", 200, `{}`, false},
+		{"omitted summaries", 200, `{"trajectorySummaries":null}`, false},
+		{"unauthorized", 401, "", false},
+		{"forbidden", 403, "", false},
+		{"temporarily unavailable", 503, "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			const token = "fixture-token"
+			t.Setenv("ANTIGRAVITY_CSRF_TOKEN", token)
+			var probes atomic.Int32
+			newest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				probes.Add(1)
+				if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories") {
+					t.Error("expected the read-only listing RPC")
+				}
+				if r.Header.Get(daemon.CSRFHeader) != "" {
+					t.Error("identity check included a credential")
+				}
+				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.body)
+			}))
+			defer newest.Close()
 			root := t.TempDir()
-			writeFile(t, filepath.Join(root, "log", "acp-server-20260101_000000-111.log"), acpLog(tc.older), now.Add(-time.Hour))
-			writeFile(t, filepath.Join(root, "log", "acp-server-20260102_000000-222.log"), acpLog(tc.newer), now)
-			// Logs of another name never name this root's server.
+			newLog := filepath.Join(root, "log", "acp-server-20260102_000000-222.log")
+			port := newest.Listener.Addr().(*net.TCPAddr).Port
+			writeFile(t, filepath.Join(root, "log", "acp-server-20260101_000000-111.log"), acpLog(strconv.Itoa(older.Listener.Addr().(*net.TCPAddr).Port)), now.Add(-time.Hour))
+			writeFile(t, newLog, acpLog(strconv.Itoa(port)), now)
 			writeFile(t, filepath.Join(root, "log", "other-20260103.log"), acpLog(deadPort(t)), now.Add(time.Hour))
-			got, err := discovery.DiscoverDaemonURL(root)
-			if err != nil || got != "http://127.0.0.1:"+live {
-				t.Fatalf("got %q, %v; want the live server", got, err)
+			conn, err := discovery.DiscoverConnection(root)
+			if tc.wantOK {
+				if err != nil || conn.BaseURL != newest.URL || conn.Token != token {
+					t.Fatalf("did not select the verified daemon and its configured token: %v", err)
+				}
+			} else if err == nil || conn != (discovery.Connection{}) || !strings.Contains(err.Error(), newLog) || !strings.Contains(err.Error(), strconv.Itoa(port)) {
+				t.Fatalf("want refusal naming newest port and log, got URL %q, err %v", conn.BaseURL, err)
+			}
+			if probes.Load() != 1 || olderProbes.Load() != 0 {
+				t.Fatalf("got %d newest probes, %d older probes", probes.Load(), olderProbes.Load())
 			}
 		})
 	}
 }
 
-func TestDiscoverDaemonURLACPServerLogsAllExited(t *testing.T) {
+func TestDiscoverDaemonURLNewestACPServerExited(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "log", "acp-server-20260101_000000-111.log"), acpLog(deadPort(t)), time.Time{})
-	_, err := discovery.DiscoverDaemonURL(root)
-	if err == nil || !strings.Contains(err.Error(), "unreachable") {
-		t.Fatalf("got %v, want the newest log's unreachable port", err)
+	now := time.Now()
+	older, stop := listenLocal(t)
+	defer stop()
+	writeFile(t, filepath.Join(root, "log", "acp-server-older.log"), acpLog(older), now.Add(-time.Hour))
+	log := filepath.Join(root, "log", "acp-server-newest.log")
+	port := deadPort(t)
+	writeFile(t, log, acpLog(port), now)
+	got, err := discovery.DiscoverDaemonURL(root)
+	if err == nil || got != "" || !strings.Contains(err.Error(), log) || !strings.Contains(err.Error(), port) {
+		t.Fatalf("got %q, %v, want refusal naming the newest log and unreachable port", got, err)
 	}
 }
 

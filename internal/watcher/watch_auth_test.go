@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -78,5 +79,23 @@ func TestWatchAuthenticationFailureStopsBatchAndRecoversOnSamePort(t *testing.T)
 	}
 	if _, err := os.Stat(filepath.Join(root, "conversations", "ddd.trajectory.json")); err != nil {
 		t.Fatalf("lost working token when discovery became unavailable: %v", err)
+	}
+}
+
+func TestWatchDiscardsAddressAfterFailedACPRediscovery(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "log")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "acp-server-test.log")
+	if err := os.WriteFile(logPath, []byte("starting up"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w := NewWatcher(t.Context(), root, discovery.Connection{BaseURL: "http://127.0.0.1:1"}, false, log.New(io.Discard, "", 0), time.Second, 0, nil)
+	w.ConsecutiveFailures = 1
+	w.Tick()
+	if w.BaseURL != "" || w.Client.BaseURL != "" {
+		t.Fatal("watch retained its previous address after the newest log could not identify a daemon")
 	}
 }

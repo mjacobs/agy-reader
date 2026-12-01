@@ -33,6 +33,17 @@ func (c *Client) ReachesDaemon(ctx context.Context) error {
 // RPCResponds sends the Client.CheckResponds probe through client, with a
 // short timeout and without following redirects.
 func RPCResponds(ctx context.Context, client *Client) error {
+	return probeListing(ctx, client, false)
+}
+
+// IdentifyDaemon probes an untrusted log address without credentials. An
+// empty protobuf message is valid for an empty store, but only an explicit
+// trajectorySummaries map identifies this RPC on an unknown port.
+func IdentifyDaemon(ctx context.Context, baseURL string) error {
+	return probeListing(ctx, NewClient(baseURL), true)
+}
+
+func probeListing(ctx context.Context, client *Client, requireSummaries bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	httpClient := http.Client{}
@@ -42,7 +53,7 @@ func RPCResponds(ctx context.Context, client *Client) error {
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	probe := *client
 	probe.HTTP = &httpClient
-	return probe.CheckResponds(ctx)
+	return probe.checkListing(ctx, requireSummaries)
 }
 
 // ClientProxied reports whether client's RPCs go through a proxy.

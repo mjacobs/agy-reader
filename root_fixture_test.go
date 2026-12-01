@@ -117,6 +117,10 @@ func qualifyDaemon(t *testing.T, ids ...string) *httptest.Server {
 		known[id] = true
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories") {
+			_, _ = io.WriteString(w, `{"trajectorySummaries":{}}`)
+			return
+		}
 		var req struct {
 			CascadeID string `json:"cascadeId"`
 		}
@@ -203,6 +207,8 @@ func fakeDaemon(t *testing.T, onFetch func(cascadeID string)) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories"):
+			_, _ = io.WriteString(w, `{"trajectorySummaries":{}}`)
 		case strings.HasSuffix(r.URL.Path, "/LoadTrajectory"):
 			var req struct {
 				CascadeID string `json:"cascadeId"`

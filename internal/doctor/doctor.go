@@ -61,6 +61,7 @@ type Report struct {
 	DaemonURL                             string            // resolved reachable daemon URL; "" when unreachable
 	PinnedURL                             string            // ANTIGRAVITY_DAEMON_URL value, if the user pinned one
 	CSRFFound                             bool              // a CSRF token was discovered (or pinned) for the daemon
+	ACPDiscoveryErr                       error             // newest T3 log did not identify a daemon
 	PinnedCSRF                            bool              // ANTIGRAVITY_CSRF_TOKEN is explicitly pinned
 	AuthRejected                          bool              // reachable CLI endpoint rejected a read-only RPC
 	AgyVer                                string            // "" when agy not found
@@ -169,6 +170,9 @@ func WriteReportBody(w io.Writer, r Report) int {
 	switch {
 	case r.DaemonURL != "":
 		fmt.Fprintf(w, "  daemon:      reachable (%s)\n", r.DaemonURL)
+	case r.ACPDiscoveryErr != nil:
+		problems++
+		fmt.Fprintf(w, "  daemon:      %v\n", r.ACPDiscoveryErr)
 	case r.PinnedURL != "":
 		// A pinned ANTIGRAVITY_DAEMON_URL the CLI would use, but nothing is
 		// listening on it. Unlike agy simply being closed (which auto-discovery
@@ -186,6 +190,8 @@ func WriteReportBody(w io.Writer, r Report) int {
 	if r.AuthRejected {
 		problems++
 		fmt.Fprintln(w, "  auth:        rejected — sync blocked; check CLI token discovery or ANTIGRAVITY_CSRF_TOKEN")
+	} else if r.ACPDiscoveryErr != nil && r.PinnedCSRF {
+		fmt.Fprintln(w, "  csrf:        configured token withheld")
 	} else if surface == discovery.SurfaceCLI && hasLiveOrPinnedCSRF {
 		fmt.Fprintln(w, "  csrf:        token found (sent as x-codeium-csrf-token)")
 	}
@@ -632,6 +638,9 @@ func BuildReport(root string) Report {
 		}
 	} else {
 		r.CSRFFound = pinnedCSRF
+		if errors.Is(err, discovery.ErrUnverifiedACPDaemon) {
+			r.ACPDiscoveryErr = err
+		}
 	}
 	PopulateSidecarCoverage(&r, root)
 	r.WatchRunning, r.WatchKnown = WatchRunningForRoot(root)
