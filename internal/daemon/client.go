@@ -56,7 +56,7 @@ func (e *StatusError) authentication() bool {
 //
 // The daemon speaks plain JSON over HTTP — no protobuf on the wire. It only
 // listens while its host program is running, and binds a different ephemeral
-// port each invocation (see README troubleshooting).
+// port each invocation (see docs/troubleshooting.md).
 type Client struct {
 	BaseURL string
 	HTTP    *http.Client

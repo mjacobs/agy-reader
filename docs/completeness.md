@@ -1435,7 +1435,7 @@ locations, counts and hashes under `sourceOnlyFields`. There is no
 `agyReader.completeness` record. Markdown has a visible offline notice. These
 exports do not change the sync/cache verification rules or profile identifiers.
 
-See the [offline export usage](../README.md#offline-export) for WAL handling,
+See the [offline export usage](offline-export.md) for WAL handling,
 output protection and scope. An opt-in regression test compares direct exports
 with an independently captured agy 1.4.4 audit-sweep corpus:
 

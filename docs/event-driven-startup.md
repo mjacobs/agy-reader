@@ -103,7 +103,7 @@ The build needs Go 1.24+ and Make. `go install` normally writes to `~/go/bin`,
 which differs from the supplied service's `~/.local/bin` path; either use the
 installation command above or adjust `ExecStart`. No tmux session, agent
 harness, or token-refresh service is needed. Keep agy open and follow the
-[CSRF launch instructions](../README.md#watch-mode) when required. The service
+[CSRF launch instructions](watch-mode.md) when required. The service
 finds credentials on its own: in the environment of a tool process agy runs,
 or, on single-user machines, in an agy launched with `--csrf_token` as its first
 argument. It also finds an agy started by `scripts/agy-pair.py`, which writes
@@ -111,7 +111,7 @@ agy's log into this store's `log/` directory when no other account can change
 that directory. In that helper's
 `shim` mode the service reads the token from agy's own environment, so it
 authenticates while agy is idle; in `no-flag` mode it needs a tool process, as
-above (see [Running a test pair](../README.md#running-a-test-pair)).
+above (see [Running a test pair](test-pair.md)).
 
 After installing a new reader binary, restart an already-running watcher with
 `systemctl --user restart agy-reader.service`. Merely replacing the file does

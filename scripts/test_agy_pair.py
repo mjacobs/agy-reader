@@ -1091,7 +1091,7 @@ class PairLifecycle(unittest.TestCase):
         self.assertFalse(agy["pair_exe_env"])
         self.assertEqual(agy["child_env"], [False, False, False])
         # agy's /proc/<pid>/environ, read from outside as the same user,
-        # shows the block agy started with. README documents exactly this:
+        # shows the block agy started with. docs/test-pair.md documents exactly this:
         # LD_PRELOAD with the library's path, ANTIGRAVITY_PAIR_EXE with agy's
         # path, and the token itself, which agy-reader's discovery reads there
         # (cliPairToken) so a watcher started separately can authenticate.

@@ -19,7 +19,7 @@ uses Python for timestamp selection and SHA-256 hashing, so GNU `find` and
 reader's runtime; `go install` installs the binary, not these scripts or docs.
 
 Start agy and ensure the reader can authenticate. See the
-[CSRF instructions](../README.md#watch-mode). On Linux, an explicit agy launch
+[CSRF instructions](watch-mode.md). On Linux, an explicit agy launch
 token allows discovery even while the daemon is idle. On other platforms,
 supply the matching `ANTIGRAVITY_DAEMON_URL` and `ANTIGRAVITY_CSRF_TOKEN` as
 needed. Neither a token-refresh service nor tmux is required.

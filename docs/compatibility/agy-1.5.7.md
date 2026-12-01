@@ -58,7 +58,7 @@ Sidecars without a surviving `.db` or `.pb` are already excluded from source
 discovery. A source can disappear between discovery and reading, but orphan
 transcripts are not repeatedly discovered or deleted. Bare agy processes that
 have exposed no CSRF token still need the documented
-[token-launch workflow](../../README.md#watch-mode); this audit does
+[token-launch workflow](../watch-mode.md); this audit does
 not bypass authentication. Organization-enforced admin-policy branches,
 Windows OAuth, unavailable gateway models and TUI animation timing were not
 independently qualified.

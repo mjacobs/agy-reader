@@ -38,7 +38,7 @@ before the writer finishes. In the ACP case it saved one step. Its daemon
 skipped subsequent duplicate loads, so the later four-step database failed
 the reader's content comparison. A fresh 1.5.13 daemon serving a private
 copy verified all four steps. Offline export also recovered all four.
-The [paired watcher](../../README.md#running-a-test-pair) now starts a
+The [paired watcher](../test-pair.md) now starts a
 short-lived agy process against a private SQLite copy when the paired
 daemon serves older content. It publishes the recovered sidecar after
 RPC verification and a fresh check against the live database. The paired

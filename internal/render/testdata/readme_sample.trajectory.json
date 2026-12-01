@@ -1,0 +1,82 @@
+{
+  "trajectoryId": "11111111-1111-1111-1111-111111111111",
+  "cascadeId": "22222222-2222-2222-2222-222222222222",
+  "trajectoryType": "CORTEX_TRAJECTORY_TYPE_CASCADE",
+  "source": "CORTEX_TRAJECTORY_SOURCE_CLI",
+  "steps": [
+    {
+      "type": "CORTEX_STEP_TYPE_USER_INPUT",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:00.000000000Z", "source": "CORTEX_STEP_SOURCE_USER"},
+      "userInput": {
+        "userResponse": "The health check returns 200 even when the database is down. Fix it."
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:04.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "plannerResponse": {
+        "response": "The handler never pings the database. I'll make it return 503 when the ping fails."
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_CODE_ACTION",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:09.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "codeAction": {
+        "description": "Report the database state in the health check",
+        "actionSpec": {
+          "command": {
+            "instruction": "Ping the database and return 503 on failure",
+            "isEdit": true,
+            "file": {
+              "absoluteUri": "file:///workspace/internal/health/handler.go",
+              "workspaceUrisToRelativePaths": {
+                "file:///workspace": "internal/health/handler.go"
+              }
+            }
+          }
+        },
+        "actionResult": {
+          "edit": {
+            "diff": {
+              "unifiedDiff": {
+                "lines": [
+                  {"text": "func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {", "type": "UNIFIED_DIFF_LINE_TYPE_UNCHANGED"},
+                  {"text": "\tif err := h.db.PingContext(r.Context()); err != nil {", "type": "UNIFIED_DIFF_LINE_TYPE_INSERT"},
+                  {"text": "\t\thttp.Error(w, \"database unavailable\", http.StatusServiceUnavailable)", "type": "UNIFIED_DIFF_LINE_TYPE_INSERT"},
+                  {"text": "\t\treturn", "type": "UNIFIED_DIFF_LINE_TYPE_INSERT"},
+                  {"text": "\t}", "type": "UNIFIED_DIFF_LINE_TYPE_INSERT"},
+                  {"text": "\tw.WriteHeader(http.StatusOK)", "type": "UNIFIED_DIFF_LINE_TYPE_UNCHANGED"},
+                  {"text": "}", "type": "UNIFIED_DIFF_LINE_TYPE_UNCHANGED"}
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_RUN_COMMAND",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:15.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "runCommand": {
+        "commandLine": "go test ./internal/health",
+        "proposedCommandLine": "go test ./internal/health",
+        "cwd": "/workspace",
+        "blocking": true,
+        "exitCode": 0,
+        "combinedOutput": {"full": "ok  \texample.com/app/internal/health\t0.012s\n"}
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:19.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "plannerResponse": {
+        "response": "The health check now returns 503 while the database is unreachable, and the package tests pass."
+      }
+    }
+  ]
+}

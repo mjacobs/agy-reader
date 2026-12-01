@@ -1,0 +1,98 @@
+# Sidecar contract
+
+<a id="sidecar-contract-for-agentsview"></a>
+
+Watch can also preserve a first transcript whose format the reader cannot yet
+verify. Its `agyReader.completeness` contains `"state": "unverified"` and a
+reason. Doctor counts these files even after agy removes the source.
+
+For every syncable `~/.gemini/antigravity-cli/conversations/<uuid>.db` or `.pb`,
+agy-reader writes `<uuid>.trajectory.json` in the same directory. When both
+`<uuid>.db` and `<uuid>.pb` exist, as agy 1.2.17 leaves them for a forked
+conversation (the `.pb` from the moment of the fork, the `.db` once the fork
+continues), they are one conversation and the `.db` is its source, because it
+holds the later, complete history; the `.pb` is not read. The contents
+preserve the raw `GetCascadeTrajectory` trajectory object from the Antigravity
+daemon. Unknown fields, nested values, and large JSON numbers survive the
+fetch/write boundary. Object formatting and key order are not contractual.
+Consumers should tolerate unknown step types and use `metadata.createdAt`
+for step timestamps.
+
+## Machine-enforceable JSON schema & contract verification
+
+The sidecar format and the `agyReader` metadata block are formally defined by a [Draft 2020-12 JSON Schema](../schema/trajectory-sidecar.schema.json).
+
+Consumers and local CI pipelines can verify that recorded sidecars adhere to the schema before release:
+
+```bash
+# Validate one or more sidecars or directory trees:
+agy-reader verify-contract ~/.gemini/antigravity-cli/conversations/
+agy-reader verify-contract path/to/<uuid>.trajectory.json
+
+# Export the embedded JSON Schema (Draft 2020-12) to stdout:
+agy-reader verify-contract --schema > schema.json
+```
+
+## Reader metadata contract v1
+
+agy-reader owns one optional top-level namespace that is deliberately separate
+from the daemon schema:
+
+```json
+"agyReader": {
+  "parentCascadeId": "<bare cascade UUID>"
+}
+```
+
+- The block is omitted for roots and sessions whose immediate parent cannot be
+  resolved unambiguously; an empty parent value is never written.
+- `parentCascadeId` names only the immediate parent. Deeper trees are recovered
+  by following parent pointers, so there is no depth/level field.
+- Old sidecars without `agyReader` remain valid. Unknown sibling fields inside
+  `agyReader` are preserved when the parent pointer is stamped or updated.
+- The stored ID is deliberately bare. A consumer using qualified session IDs
+  must add its own source prefix (for agentsview,
+  `antigravity-cli:<parentCascadeId>`) and set the relationship to `subagent`
+  explicitly.
+- The sidecar-shape fingerprint excludes the entire `agyReader` subtree. Format
+  audits therefore continue to measure daemon-owned schema only.
+
+Normal one-shot sync and watch use two passes: first fetch/write every eligible
+sidecar in the batch, then resolve relationships across the sibling corpus and
+stamp unambiguous children atomically. Existing sidecars can be migrated
+offline, without a running daemon:
+
+```bash
+agy-reader backfill-parent-links
+agy-reader backfill-parent-links --root ~/.gemini/antigravity-cli
+agy-reader backfill-parent-links --root ~/.gemini/antigravity-cli --root ~/.gemini/antigravity
+```
+
+Backfill is idempotent. Missing parent sidecars do not fail the scan; malformed,
+stale, or conflicting evidence is reported diagnostically and never guessed or
+silently overwritten.
+
+The resolver prefers the daemon's `metadata.parentConversationId` and
+`invokeSubagent.results[].conversationId` fields. Older agent-definition paths
+and prompt-matched invocation responses are fallbacks. Messages between agents
+do not establish ancestry. Cyclic links are diagnosed before new stamps are
+written and excluded from the reader's rendered tree.
+
+To repair existing incorrect stamps, first stop writers to the selected store
+and back up its sidecars, then run:
+
+```bash
+agy-reader backfill-parent-links --repair --root ~/.gemini/antigravity-cli
+```
+
+Repair recomputes every parent from the available directional evidence,
+replaces stale pointers, and clears unsupported, conflicting, or cyclic ones.
+Use the complete conversations directory: a partial copy may omit the evidence
+needed to retain a valid link. Daemon-owned payloads and other `agyReader`
+fields are preserved. Re-ingest affected sessions in downstream consumers
+afterward. Ordinary sync/watch does not replace historical stamps automatically.
+
+Use the [repair and rollback runbook](metadata-repair.md) for the complete
+stop → backup → repair → verify → restart workflow. Its Python helper checks
+payload preservation, freshness timestamps, and parent cycles. The repair
+command itself needs only the reader binary.

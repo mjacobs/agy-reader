@@ -20,7 +20,8 @@ var update = flag.Bool("update", false, "update golden files")
 
 // TestMarkdownGolden renders each testdata/*.trajectory.json fixture and pins
 // the exact Markdown output in a sibling *.golden.md file. The fixtures are
-// trimmed, sanitized captures of real trajectories.
+// trimmed, sanitized captures of real trajectories, except readme_sample, a
+// hand-written conversation whose golden file the README quotes.
 func TestMarkdownGolden(t *testing.T) {
 	fixtures, err := filepath.Glob(filepath.Join("testdata", "*.trajectory.json"))
 	if err != nil {

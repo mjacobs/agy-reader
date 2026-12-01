@@ -42,7 +42,7 @@ work; a corpus dominated by them would benefit less. Active changed sessions
 still require full checks. An entry is rechecked in full when its reuse limit
 runs out: four to five minutes after its last full check for a session that had
 changed recently, and longer for one that had been quiet, a quarter of its quiet
-time up to five to six hours, never six (agy-reader#5kdz; README "Watch mode").
+time up to five to six hours, never six (agy-reader#5kdz; [Watch mode](../watch-mode.md)).
 These warm measurements are therefore not a long-run CPU average. The active
 user's watcher was not restarted for this experiment.
 
