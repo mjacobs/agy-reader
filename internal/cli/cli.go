@@ -51,6 +51,10 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 			return RunVerifyContract(argv[1:], stdout, stderr)
 		case "doctor":
 			return runDoctorSubcommand(argv[1:], stdout, stderr)
+		case "--version", "-version":
+			// A flag, not a bare word: a positional argument is always a
+			// conversation id, and a session file may have any name.
+			return runVersion(stdout)
 		}
 	}
 
@@ -226,6 +230,7 @@ Usage:
   agy-reader audit-qualify --root=PATH [--manifest=PATH] CONVERSATION_ID...
   agy-reader verify-contract [--schema] <FILE_OR_DIR...>
   agy-reader doctor
+  agy-reader --version
 
 Flags:
 `)

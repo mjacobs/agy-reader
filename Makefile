@@ -5,7 +5,22 @@ PREFIX ?= /usr/local
 PYTHON ?= python3
 GOFILES := $(shell find . -maxdepth 1 -name '*.go') $(shell find internal cmd -name '*.go')
 
-.PHONY: fmt vet lint test maintenance-test race build shim check clean install install-skills
+# Release archives (`make dist`). VERSION is the tag being released; a build
+# outside a tag gets git's description of the checkout.
+VERSION ?= $(shell git describe --tags --always --dirty)
+DIST_PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
+VERSION_PKG := github.com/mjacobs/agy-reader/internal/cli
+
+# Make would expand a "$" in a VERSION given on the command line or in the
+# environment before the dist recipe could reject it, and build under the
+# shortened name. Refuse it here, on the value as it was given.
+ifneq (,$(findstring command,$(origin VERSION))$(findstring environment,$(origin VERSION)))
+ifneq (,$(findstring $$,$(value VERSION)))
+$(error VERSION must not contain a dollar sign)
+endif
+endif
+
+.PHONY: fmt vet lint test maintenance-test race build dist shim check clean install install-skills
 
 fmt:
 	gofmt -w $(GOFILES)
@@ -32,6 +47,42 @@ race:
 build:
 	go build -o $(BIN) $(CMD)
 
+# Cross-compile one archive per platform into dist/, plus checksums.txt listing
+# exactly the archives this run built. The reader has no cgo, so every target
+# builds from any host. Each archive holds, at its top level, the binary,
+# LICENSE, and THIRD_PARTY_LICENSES.txt with the notices of the Go standard
+# library and the modules compiled into that platform's binary. The README is
+# left out because its links point at files only the repository has. The
+# unpacked files stay under dist/bin/ for inspection.
+dist:
+	@case "$(VERSION)" in \
+		""|*[!A-Za-z0-9._+-]*) \
+			echo "make dist: VERSION '$(VERSION)' may contain only letters, digits and . _ + -; pass VERSION=..." >&2; \
+			exit 1;; \
+	esac
+	@set -e; archives=""; for platform in $(DIST_PLATFORMS); do \
+		os=$${platform%/*}; arch=$${platform#*/}; \
+		name="agy-reader_$(VERSION)_$${os}_$${arch}"; \
+		echo "building $$name.tar.gz"; \
+		mkdir -p "dist/bin/$${os}_$${arch}"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath \
+			-ldflags "-s -w -X $(VERSION_PKG).version=$(VERSION)" \
+			-o "dist/bin/$${os}_$${arch}/agy-reader" $(CMD); \
+		GOOS=$$os GOARCH=$$arch scripts/third-party-licenses.sh $(CMD) \
+			> "dist/bin/$${os}_$${arch}/THIRD_PARTY_LICENSES.txt"; \
+		tar -czf "dist/$$name.tar.gz" \
+			-C "dist/bin/$${os}_$${arch}" agy-reader THIRD_PARTY_LICENSES.txt \
+			-C "$(CURDIR)" LICENSE; \
+		archives="$$archives $$name.tar.gz"; \
+	done; \
+	cd dist; \
+	if command -v sha256sum >/dev/null 2>&1; then \
+		sha256sum $$archives > checksums.txt; \
+	else \
+		shasum -a 256 $$archives > checksums.txt; \
+	fi; \
+	cat checksums.txt
+
 # Opt-in preload library for `scripts/agy-pair.py --token-mode=shim`.
 # Needs a C compiler; Linux and glibc only. Never built by default.
 shim:
@@ -45,7 +96,7 @@ install: build
 check: fmt vet lint test maintenance-test build
 
 clean:
-	rm -rf bin
+	rm -rf bin dist
 
 # Install first-party skills (tracked under skills/) into the agent skill dirs
 # as relative symlinks. Those dirs (.claude/skills, .agents/skills) are

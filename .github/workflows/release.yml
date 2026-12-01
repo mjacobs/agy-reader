@@ -1,0 +1,96 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 builds the Linux and macOS archives and
+# publishes them as a GitHub release. A tag with a suffix, such as
+# v0.2.0-rc.1, is published as a pre-release, which "latest release" links
+# skip. See docs/development.md#releasing.
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish archives
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write # create the release and upload its archives
+      actions: read # look up the CI run for the tagged commit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Require a passing CI run on main for the tagged commit
+        # CI (ci.yml) also runs the Python helpers, macOS and lint jobs, which
+        # this workflow does not repeat. Only a run that a push to main started
+        # counts, so a commit that passed CI on another branch, or in a manual
+        # run, cannot be released. If CI is still running, wait for it and
+        # re-run this workflow.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+            --branch main --event push \
+            --commit "$commit" --status success --limit 1 \
+            --json databaseId --jq 'length')
+          if [ "$passed" != "1" ]; then
+            echo "::error::No successful CI run on main for $commit. Tag a commit that was pushed to main and passed CI; if CI is still running, wait for it and re-run this workflow."
+            exit 1
+          fi
+
+      - name: Go tests
+        run: go test -count=1 ./...
+
+      - name: Build archives
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: make dist VERSION="$VERSION"
+
+      - name: Check the Linux binary reports the tag
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -C "$RUNNER_TEMP/unpacked" -xzf "dist/agy-reader_${VERSION}_linux_amd64.tar.gz"
+          got=$("$RUNNER_TEMP/unpacked/agy-reader" --version)
+          echo "$got"
+          test "$got" = "agy-reader ${VERSION}"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          # The archives were built from the commit checked out at the start.
+          # If the tag was moved since, publishing would attach them to a
+          # release whose source is a different commit.
+          built=$(git rev-parse HEAD)
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$VERSION" --jq .sha)
+          if [ "$tagged" != "$built" ]; then
+            echo "::error::Tag $VERSION now points at $tagged, but the archives were built from $built. Not publishing."
+            exit 1
+          fi
+
+          # vX.Y.Z is a full release. Anything else the trigger matched, such
+          # as v0.2.0-rc.1, must not become the "latest" release.
+          kind=()
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            kind=(--prerelease)
+          fi
+          gh release create "$VERSION" \
+            dist/agy-reader_"${VERSION}"_*.tar.gz dist/checksums.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --title "$VERSION" "${kind[@]}"

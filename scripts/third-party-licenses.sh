@@ -1,0 +1,48 @@
+#!/bin/sh
+# Print the license notices of everything compiled into a build of PACKAGE:
+# the Go standard library and each module the package depends on.
+#
+# Usage: GOOS=linux GOARCH=amd64 scripts/third-party-licenses.sh ./cmd/agy-reader
+#
+# GOOS and GOARCH select the dependency set, which differs by platform. The
+# module files are read from the Go module cache, so run `go mod download`
+# (or any build) first. A dependency with no license file is an error: a
+# release archive must not ship without its notice.
+set -eu
+
+package=${1:?usage: third-party-licenses.sh PACKAGE}
+main=$(go list -m)
+tab=$(printf '\t')
+
+section() {
+	printf '%s\n%s\n%s\n\n' \
+		'================================================================================' \
+		"$1" \
+		'================================================================================'
+	cat "$2"
+	printf '\n\n'
+}
+
+printf '%s\n\n' "agy-reader includes the following software. Each section gives a component
+and one of the license files it is distributed with."
+
+goroot=$(go env GOROOT)
+for file in "$goroot/LICENSE" "$goroot/PATENTS"; do
+	[ -f "$file" ] || { echo "third-party-licenses: missing $file" >&2; exit 1; }
+	section "Go standard library ($(go env GOVERSION)): $(basename "$file")" "$file"
+done
+
+modules=$(go list -deps -f "{{with .Module}}{{.Path}}${tab}{{.Version}}${tab}{{.Dir}}{{end}}" "$package" | sort -u)
+[ -n "$modules" ] || { echo "third-party-licenses: no modules found for $package" >&2; exit 1; }
+
+printf '%s\n' "$modules" | while IFS="$tab" read -r path version dir; do
+	[ "$path" = "$main" ] && continue
+	[ -d "$dir" ] || { echo "third-party-licenses: $path $version is not in the module cache" >&2; exit 1; }
+	found=0
+	for file in "$dir"/LICENSE* "$dir"/LICENCE* "$dir"/COPYING* "$dir"/NOTICE* "$dir"/PATENTS*; do
+		[ -f "$file" ] || continue
+		found=1
+		section "$path $version: $(basename "$file")" "$file"
+	done
+	[ "$found" = 1 ] || { echo "third-party-licenses: no license file for $path $version in $dir" >&2; exit 1; }
+done
