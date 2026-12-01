@@ -180,6 +180,18 @@ sessions in one process, and waits quietly for any that are closed. Details:
 [running it as a service](docs/running-as-a-service.md) under systemd or
 launchd.
 
+**Known limits**
+
+- Restart the watcher after repointing a store symlink. It can keep querying
+  the old daemon and leave conversations in the new store unsynced.
+- Stop watchers before moving and recreating a T3 Code store at the same
+  path. A watcher can keep the old directory's lock while writing to the
+  replacement. A second watcher can then overwrite its verification records.
+- A T3 Code daemon that accepts requests but never replies can delay sync for
+  healthy stores by up to 30 seconds per pending conversation.
+- On Linux, `doctor` can report `watch: unknown` for an active watcher on a
+  FUSE mount that forwards file locks, even while transcripts are updating.
+
 ### Doctor
 
 When sessions are missing or a viewer shows stale transcripts, start here:
