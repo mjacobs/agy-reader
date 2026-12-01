@@ -126,6 +126,7 @@ func cliEndpointsFromProc(proc, root, wantedURL string) []Connection {
 		listeners := listeningEndpoints(dir, sockets)
 		logData, _ := os.ReadFile(logPath)
 		httpPort, _ := parseDaemonPort(string(logData))
+		grpcPorts := parseGRPCPorts(string(logData))
 		token := cliLaunchToken(cmdline)
 		if token == "" {
 			if environ, err := readProcFile(filepath.Join(dir, "environ")); err == nil {
@@ -150,7 +151,8 @@ func cliEndpointsFromProc(proc, root, wantedURL string) []Connection {
 		// show which server issued it: a stale tool may advertise the gRPC port.
 		// So the advertised address is kept only when it is the one listener
 		// any tool token matches. Count an address with conflicting tokens too,
-		// so it cannot let another listener's token through.
+		// so it cannot let another listener's token through. A port the log
+		// still names as gRPC is never that listener.
 		toolListeners := map[string]bool{}
 		for _, listener := range listeners {
 			if tokens[listener.address] != "" {
@@ -160,7 +162,7 @@ func cliEndpointsFromProc(proc, root, wantedURL string) []Connection {
 		for _, listener := range listeners {
 			port, address := listener.port, listener.address
 			base := "http://" + address
-			if (!acp || port == httpPort || (httpPort == "" && len(toolListeners) == 1)) && (wantedURL == "" || sameLocalEndpoint(wantedURL, base)) && tokens[address] != "" && !ambiguous[address] {
+			if (!acp || port == httpPort || (httpPort == "" && len(toolListeners) == 1 && !grpcPorts[port])) && (wantedURL == "" || sameLocalEndpoint(wantedURL, base)) && tokens[address] != "" && !ambiguous[address] {
 				add(base, tokens[address])
 			}
 		}
@@ -178,6 +180,31 @@ func cliEndpointsFromProc(proc, root, wantedURL string) []Connection {
 		add(fallback, "")
 	}
 	return candidates
+}
+
+// parseGRPCPorts returns every port the log names in a "listening on random
+// port at <port> for HTTPS (gRPC)" line. The gRPC listener does not speak the
+// JSON dialect, so a port named there is never taken as the HTTP listener,
+// even after the log has lost its HTTP line.
+func parseGRPCPorts(data string) map[string]bool {
+	const marker = "listening on random port at "
+	const suffix = " for HTTPS (gRPC)"
+	ports := map[string]bool{}
+	for _, line := range strings.Split(data, "\n") {
+		idx := strings.Index(line, marker)
+		if idx == -1 {
+			continue
+		}
+		rest := line[idx+len(marker):]
+		endIdx := strings.Index(rest, suffix)
+		if endIdx == -1 {
+			continue
+		}
+		if port := strings.TrimSpace(rest[:endIdx]); port != "" {
+			ports[port] = true
+		}
+	}
+	return ports
 }
 
 // acpServerProcess reports whether cmdline is an Antigravity ACP server, as

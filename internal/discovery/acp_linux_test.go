@@ -170,3 +170,26 @@ func TestACPEndpointRefusesStaleGRPCToolTokenAfterLogTruncation(t *testing.T) {
 		}
 	}
 }
+
+// agy-reader#gfe6: when the log has lost its HTTP line but still names the
+// gRPC port, the sole listener a tool token matches is not taken as the HTTP
+// listener if it is that gRPC port.
+func TestACPEndpointRefusesSoleToolTokenOnLoggedGRPCPort(t *testing.T) {
+	proc, root := acpProcFixture(t)
+	procLink(t, filepath.Join(proc, "301/ns/net"), "net:[42]")
+	procFile(t, filepath.Join(proc, "301/environ"), "ANTIGRAVITY_LS_ADDRESS=localhost:41110\x00ANTIGRAVITY_CSRF_TOKEN=grpc-token\x00ANTIGRAVITY_LS_VERSION=cli-1.5.16\x00")
+	if err := os.WriteFile(filepath.Join(root, "log/acp-server-20260102_000000-300.log"), []byte("Language server listening on random port at 41110 for HTTPS (gRPC)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, pinned := range []string{"", "http://127.0.0.1:41110"} {
+		if got := cliEndpointsFromProc(proc, root, pinned); len(got) != 0 {
+			t.Fatalf("pin %q: got %+v, want no candidate on the logged gRPC port", pinned, got)
+		}
+	}
+	// A sole tool token on a listener the log does not name as gRPC is
+	// still used, as before.
+	procFile(t, filepath.Join(proc, "301/environ"), "ANTIGRAVITY_LS_ADDRESS=localhost:41111\x00ANTIGRAVITY_CSRF_TOKEN=fixture-token\x00ANTIGRAVITY_LS_VERSION=cli-1.5.16\x00")
+	if base, token := cliEndpointFromProc(proc, root, ""); base != "http://127.0.0.1:41111" || token != "fixture-token" {
+		t.Fatalf("got %q with token %v, want the tool token for the non-gRPC listener", base, token != "")
+	}
+}
