@@ -51,6 +51,41 @@ func TestDetectSurfaceDefaultIDERoot(t *testing.T) {
 	}
 }
 
+// A store is classified by the directory it resolves to. The default CLI path
+// linked to a markerless default IDE store is the IDE store (agy-reader#v4rw);
+// a default IDE path linked to the CLI store does not make the CLI store the
+// IDE's.
+func TestDetectSurfaceResolvesLinkedDefaultRoots(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	gemini := filepath.Join(home, ".gemini")
+	if err := os.MkdirAll(filepath.Join(gemini, "antigravity"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cli := filepath.Join(home, discovery.DefaultRootSubpath)
+	if err := os.Symlink("antigravity", cli); err != nil {
+		t.Skipf("directory symlinks unavailable: %v", err)
+	}
+	if got := discovery.DetectSurface(cli); got != discovery.SurfaceIDE {
+		t.Errorf("CLI path linked to the IDE store: DetectSurface = %q, want ide", got)
+	}
+
+	home = t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	cli = filepath.Join(home, discovery.DefaultRootSubpath)
+	if err := os.MkdirAll(cli, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("antigravity-cli", filepath.Join(home, discovery.DefaultIDERootSubpath)); err != nil {
+		t.Skipf("directory symlinks unavailable: %v", err)
+	}
+	if got := discovery.DetectSurface(cli); got != discovery.SurfaceCLI {
+		t.Errorf("CLI store behind a linked IDE path: DetectSurface = %q, want cli", got)
+	}
+}
+
 // ideLogsDirUnder points IDELogsDir at a temp config tree via
 // XDG_CONFIG_HOME and returns the Antigravity logs dir inside it, skipping
 // the test on platforms where os.UserConfigDir does not honor XDG.

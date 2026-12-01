@@ -51,12 +51,36 @@ func DetectSurface(root string) Surface {
 	if fileExists(filepath.Join(root, ideStateFile)) {
 		return SurfaceIDE
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		if filepath.Clean(root) == filepath.Join(home, DefaultIDERootSubpath) {
-			return SurfaceIDE
-		}
+	if home, err := os.UserHomeDir(); err == nil && isDefaultIDELocation(root, filepath.Join(home, DefaultIDERootSubpath)) {
+		return SurfaceIDE
 	}
 	return SurfaceCLI
+}
+
+// isDefaultIDELocation reports whether root is the default IDE store, by its
+// spelling or by the directory it resolves to. A store is identified by its
+// real directory: another path to it, such as the default CLI path linked to
+// the IDE store, names the same store, which the IDE daemon serves. The real
+// directory must itself sit at the default IDE location (after resolving the
+// links above it), so a default IDE path that links to another store does
+// not make that other store the IDE's.
+func isDefaultIDELocation(root, ideRoot string) bool {
+	if filepath.Clean(root) == ideRoot {
+		return true
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return false
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(ideRoot))
+	if err != nil {
+		return false
+	}
+	return resolved == filepath.Join(parent, filepath.Base(ideRoot))
 }
 
 // IDELogsDir returns the Antigravity IDE's log directory for this OS,

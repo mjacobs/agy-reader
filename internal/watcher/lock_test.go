@@ -237,3 +237,64 @@ func TestRunLoopPreservesSymlinkedDefaultIDERoot(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// linkedIDEHome prepares an empty home whose IDE log advertises a reachable
+// fake daemon, and returns a function that publishes, in one rename, a .gemini
+// holding a markerless IDE store and an antigravity-cli symlink to it. Neither
+// antigravity_state.pbtxt nor cli.log exists, so only the store's location
+// identifies it as the IDE's.
+func linkedIDEHome(t *testing.T) (home string, publish func()) {
+	t.Helper()
+	home = t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("APPDATA", filepath.Join(home, "config"))
+	srv := fakeDaemon(t, nil)
+	t.Cleanup(srv.Close)
+	logsDir, err := discovery.IDELogsDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	port := strings.TrimPrefix(srv.URL, "http://127.0.0.1:")
+	if err := os.WriteFile(filepath.Join(logsDir, "language_server.log"), []byte("Language server listening on random port at "+port+" for HTTP\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(t.TempDir(), ".gemini")
+	seedPB(t, filepath.Join(staged, "antigravity"), "conversations", "ide-session", time.Now())
+	if err := os.Symlink("antigravity", filepath.Join(staged, "antigravity-cli")); err != nil {
+		t.Skipf("directory symlinks unavailable: %v", err)
+	}
+	return home, func() {
+		if err := os.Rename(staged, filepath.Join(home, ".gemini")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// agy-reader#v4rw: a bare watcher started before any store existed watches the
+// CLI fallback path. When that path appears as a symlink to a markerless IDE
+// store, the IDE daemon serves it, so the watcher must read the IDE log and
+// sync the conversation.
+func TestRunLoopSyncsIDEStoreReachedThroughCLISymlink(t *testing.T) {
+	home, publish := linkedIDEHome(t)
+	roots := discovery.DefaultStoreRootsUnder(home)
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- RunLoop(ctx, roots, 10*time.Millisecond, 0) }()
+	time.Sleep(50 * time.Millisecond)
+	publish()
+	waitForWatchFile(t, filepath.Join(home, discovery.DefaultIDERootSubpath, "conversations", "ide-session.trajectory.json"), "\"sourceDigest\"")
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
