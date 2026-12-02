@@ -275,9 +275,13 @@ func cliPairToken(cmdline, environ []byte) string {
 	if name, _, _ := strings.Cut(args[1], "="); name != "--pair_token_slot" {
 		return ""
 	}
+	return singleProcEnvValue(environ, "ANTIGRAVITY_PAIR_TOKEN")
+}
+
+func singleProcEnvValue(environ []byte, key string) string {
 	token, found := "", false
 	for _, entry := range strings.Split(string(environ), "\x00") {
-		if name, value, ok := strings.Cut(entry, "="); ok && name == "ANTIGRAVITY_PAIR_TOKEN" {
+		if name, value, ok := strings.Cut(entry, "="); ok && name == key {
 			if found {
 				return ""
 			}

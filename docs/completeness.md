@@ -26,6 +26,10 @@ is refused. Neither omission exempts any protobuf field from decoding or compari
 Unknown versions, fields, formats, tables, and columns return unknown; they
 cannot create or refresh completeness evidence.
 
+The `ide236` suffix retains the desktop browser subagent webview model and
+user input client-message ID, and qualifies the presentations observed in
+[Antigravity desktop 2.36.0](compatibility/antigravity-2.36.0.md).
+
 The `tools143` suffix qualifies six modern tool payloads observed with agy
 1.4.3. `RunCommand` retains outer metadata and task details and presents the
 stored result text as command output; `ReadFile` converts one-based ranges to
@@ -161,7 +165,7 @@ This index summarizes the active projection, comparison, and source-only rules u
 
 `make maintenance-test` runs the overlay verifier against the checked-in
 `internal/completeness/schema.pb.gz`. The verifier strips the overlays back to
-the pinned 1.3.4 base, rebuilds all 14 steps, and checks each step's raw hash,
+the pinned 1.3.4 base, rebuilds every overlay, and checks each step's raw hash,
 gzip length, and gzip hash. It checks that the final gzip matches the
 checked-in file byte for byte before writing any output.
 

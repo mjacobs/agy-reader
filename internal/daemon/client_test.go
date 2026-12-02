@@ -95,6 +95,28 @@ func TestClientDaemonError(t *testing.T) {
 	}
 }
 
+func TestClientDoesNotForwardCSRFToAnotherOrigin(t *testing.T) {
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("authenticated RPC followed a cross-origin redirect")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer destination.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(daemon.CSRFHeader) != "fixture" {
+			t.Error("missing RPC credential at the selected origin")
+		}
+		w.Header().Set("Location", destination.URL)
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer origin.Close()
+	client := daemon.NewClient(origin.URL)
+	client.CSRFToken = "fixture"
+	var status *daemon.StatusError
+	if err := client.LoadTrajectory(t.Context(), "fixture"); !errors.As(err, &status) || status.StatusCode != http.StatusTemporaryRedirect {
+		t.Fatalf("expected redirect status, got %v", err)
+	}
+}
+
 func TestClientRetainsRawTrajectoryJSON(t *testing.T) {
 	const cascadeID = "11111111-1111-1111-1111-111111111111"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -209,9 +209,9 @@ func TestCSRFTokenFromLog(t *testing.T) {
 			"",
 		},
 		{
-			"missing value falls back to an earlier spawn",
+			"missing value never reuses an earlier spawn",
 			spawnLine("earlier-token") + "\nSpawning: language_server --csrf_token --app_data_dir x\n",
-			"earlier-token",
+			"",
 		},
 		{"empty log", "", ""},
 	}

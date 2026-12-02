@@ -50,6 +50,7 @@ EXPECTED_MODULES = (
     "generate_subagents1518",
     "generate_search1518",
     "generate_messages1519",
+    "generate_ide236",
 )
 
 

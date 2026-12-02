@@ -71,8 +71,21 @@ type Client struct {
 func NewClient(baseURL string) *Client {
 	return &Client{
 		BaseURL: baseURL,
-		HTTP:    &http.Client{Timeout: 30 * time.Second},
+		HTTP:    &http.Client{Timeout: 30 * time.Second, CheckRedirect: checkRPCRedirect},
 	}
+}
+
+func checkRPCRedirect(req *http.Request, via []*http.Request) error {
+	origin := via[0]
+	// net/http normally forwards custom headers across origins. Keep the
+	// daemon's credential on the origin the reader selected.
+	if origin.Header.Get(CSRFHeader) != "" && (req.URL.Scheme != origin.URL.Scheme || req.URL.Host != origin.URL.Host) {
+		return http.ErrUseLastResponse
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
 }
 
 // LoadTrajectory tells the daemon to decrypt and load a session into memory.

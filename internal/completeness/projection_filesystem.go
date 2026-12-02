@@ -55,13 +55,17 @@ func resultlessViewStep(step, generic protoreflect.Message) (proto.Message, erro
 // EndLine as zero-based start_line and end_line. The lines must be both present
 // or both absent, canonical and 1 <= StartLine <= EndLine.
 func viewStepFromArgs(step protoreflect.Message, path string, skill bool, generic protoreflect.Message, unsupported error) (proto.Message, error) {
-	f := step.Descriptor().Fields()
 	start, end, ok := zeroBasedLineArgs(generic)
 	if !ok {
 		return nil, unsupported
 	}
+	return viewWithLines(step, path, skill, start, end), nil
+}
+
+func viewWithLines(step protoreflect.Message, path string, skill bool, start, end uint64) proto.Message {
 	out := proto.Clone(step.Interface())
 	m := out.ProtoReflect()
+	f := m.Descriptor().Fields()
 	m.Set(f.ByName("type"), protoreflect.ValueOfEnum(f.ByName("type").Enum().Values().ByName("CORTEX_STEP_TYPE_VIEW_FILE").Number()))
 	m.Clear(f.ByName("generic"))
 	view := m.Mutable(f.ByName("view_file")).Message()
@@ -76,7 +80,7 @@ func viewStepFromArgs(step protoreflect.Message, path string, skill bool, generi
 	if end != 0 {
 		view.Set(vf.ByName("end_line"), protoreflect.ValueOfUint32(uint32(end)))
 	}
-	return out, nil
+	return out
 }
 
 // zeroBasedLineArgs returns a call's one-based StartLine and EndLine arguments

@@ -41,8 +41,9 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 	failedInvoke := offline && name == "exa.cortex.core.tools.InvokeSubagent" && statusName(step) == "CORTEX_STEP_STATUS_ERROR" && step.Has(f.ByName("error"))
 	// T3 Code ACP approvals (agy 1.5.16) also admit toolSummary on commands.
 	acpApproval := hasPermissions && hasInteractions && acpModernPermissions1516(step, generic, p, name)
+	desktopApproval := hasPermissions && hasInteractions && desktopPersistedApproval(step, generic, p, name)
 	if (step.Has(f.ByName("error")) && !failedInvoke) ||
-		((hasPermissions || hasInteractions) && !offlineApproval && !approved && !acpApproval) ||
+		((hasPermissions || hasInteractions) && !offlineApproval && !approved && !acpApproval && !desktopApproval) ||
 		!onlyFields(result, fieldSet("result", "payload", "full_output_uri", "step_render_info")) {
 		return nil, unsupported
 	}
@@ -50,21 +51,33 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 	m := out.ProtoReflect()
 	tool := genericToolName(step)
 	status := statusName(step)
-	if status != "CORTEX_STEP_STATUS_DONE" && !failedInvoke && (name != "exa.cortex.core.tools.Schedule" ||
-		(status != "CORTEX_STEP_STATUS_CANCELED" && status != "CORTEX_STEP_STATUS_RUNNING")) {
+	desktopWait, desktopCanceledPayload := desktopCanceledCommandWait(step, generic)
+	canceledDesktopCommand := name == "exa.cortex.core.tools.RunCommand" && desktopCanceledPayload
+	activeSchedule := name == "exa.cortex.core.tools.Schedule" &&
+		(status == "CORTEX_STEP_STATUS_CANCELED" || status == "CORTEX_STEP_STATUS_RUNNING")
+	if status != "CORTEX_STEP_STATUS_DONE" && !failedInvoke && !canceledDesktopCommand && !activeSchedule {
 		return nil, unsupported
 	}
 	switch name {
 	case "exa.cortex.core.tools.RunCommand":
 		var allowed bool
 		var notificationWait uint64
-		if acpApproval {
+		if canceledDesktopCommand {
+			allowed = tool143Get(p, "exit_code").Int() == -1 && tool143Get(p, "command_line").String() != ""
+			command, _ := genericArg(generic, "CommandLine")
+			allowed = allowed && command == tool143Get(p, "command_line").String()
+			notificationWait = desktopWait
+		} else if acpApproval {
 			allowed = acpCommandArgs1516(step, generic, offline)
 			// A timed ACP background command retains the wait and the completed
 			// approval exchange in its ordinary response, as in strict mode.
 			if !allowed && step.Has(f.ByName("task_details")) {
 				notificationWait, allowed = notificationCommandWait(step, generic, true)
 			}
+		} else if desktopApproval {
+			// The remembered desktop approval was observed with a saved
+			// wait. Its unqualified variants have no historical projection.
+			notificationWait, allowed = desktopCompletedCommandWait(step, generic, p, true)
 		} else {
 			allowed = genericArgsAllowed(generic, "CommandLine", "WaitMsBeforeAsync", "BypassSandbox", "IsDaemon")
 			if !allowed {
@@ -72,6 +85,9 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 				if command == tool143Get(p, "command_line").String() {
 					notificationWait, allowed = notificationCommandWait(step, generic, approved)
 				}
+			}
+			if !allowed {
+				notificationWait, allowed = desktopCompletedCommandWait(step, generic, p, false)
 			}
 			if offline && !allowed {
 				allowed = genericArgsAllowed(generic, "CommandLine", "WaitMsBeforeAsync", "BypassSandbox", "NotificationTimeoutSeconds") && argumentsPresented(generic, step)
@@ -292,6 +308,11 @@ func qualifiedTimer1510(step, generic, result, payload protoreflect.Message) boo
 	if early && !step.Has(step.Descriptor().Fields().ByName("task_details")) {
 		body, ok := timestampedBody159(tool143Get(result, "result").String())
 		condition, _ := genericArg(generic, "TimerCondition")
+		sender := tool143Get(payload, "cancelled_by").String()
+		if ok && sender != "" && sender == condition && body == "Wait cancelled (task "+sender+" has already finished)." {
+			return historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN") &&
+				onlyFields(payload, fieldSet("mode", "outcome", "cancelled_by"))
+		}
 		return ok && body == "Wait cancelled (agent already has undelivered messages)." && condition == "any" &&
 			onlyFields(payload, fieldSet("mode", "outcome"))
 	}

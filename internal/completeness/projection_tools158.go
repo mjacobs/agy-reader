@@ -42,8 +42,18 @@ func projectDefineSubagent158(step, generic, result, payload protoreflect.Messag
 			return nil, unsupported
 		}
 	}
+	_, hasMCP := genericArg(generic, "EnableMCPTools")
+	_, hasSubagents := genericArg(generic, "EnableSubagentTools")
+	writeEnabled, _ := genericArg(generic, "EnableWriteTools")
+	desktopDefaults := writeEnabled == "true" && !hasMCP && !hasSubagents &&
+		historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN")
 	for arg, key := range map[string]string{"EnableWriteTools": "enable_write_tools", "EnableMCPTools": "enable_mcp_tools", "EnableSubagentTools": "enable_subagent_tools"} {
 		v, ok := genericArg(generic, arg)
+		// Desktop stores only the enabled write-tools flag and presents
+		// the two omitted flags as false in its definition JSON.
+		if !ok && desktopDefaults {
+			v, ok = "false", true
+		}
 		if !ok || (v != "true" && v != "false") {
 			return nil, unsupported
 		}

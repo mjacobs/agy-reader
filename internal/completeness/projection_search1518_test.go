@@ -1,11 +1,72 @@
 package completeness
 
 import (
+	"encoding/json"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
+
+func TestSearchWeb1518OptionalArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		extra map[string]string
+	}{
+		{"summary", map[string]string{"toolSummary": "Searching the web"}},
+		{"action", map[string]string{"toolAction": "search"}},
+		{"both", map[string]string{"toolSummary": "Searching the web", "toolAction": "search"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := map[string]string{"query": "fixture query"}
+			for key, value := range tc.extra {
+				args[key] = value
+			}
+			call, err := json.Marshal(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := mutateJSON158(t, search1518Full, func(step map[string]any) {
+				step["generic"].(map[string]any)["args"] = args
+				obj(step, "metadata", "toolCall")["argumentsJson"] = string(call)
+			})
+			shown := mutateJSON158(t, search1518Shown, func(step map[string]any) {
+				obj(step, "metadata", "toolCall")["argumentsJson"] = string(call)
+			})
+			source := snapshot1216(t, raw)
+			require1216(t, source, raw, shown, Verified)
+			offline, err := source.OfflineJSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			require1216(t, source, raw, string(offline), Verified)
+		})
+	}
+}
+
+func TestSearchWeb1518RejectsUnmatchedOrUnknownArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args map[string]string
+		call string
+	}{
+		{"missing retained summary", map[string]string{"query": "fixture query", "toolSummary": "Searching"}, `{"query":"fixture query"}`},
+		{"different retained action", map[string]string{"query": "fixture query", "toolAction": "search"}, `{"query":"fixture query","toolAction":"other"}`},
+		{"unknown argument", map[string]string{"query": "fixture query", "other": "x"}, `{"query":"fixture query","other":"x"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := mutateJSON158(t, search1518Full, func(step map[string]any) {
+				step["generic"].(map[string]any)["args"] = tc.args
+				obj(step, "metadata", "toolCall")["argumentsJson"] = tc.call
+			})
+			source := snapshot1216(t, raw)
+			require1216(t, source, raw, search1518Shown, Unknown)
+			if _, err := source.OfflineJSON(); err == nil {
+				t.Fatal("unqualified arguments accepted for offline export")
+			}
+		})
+	}
+}
 
 // Synthetic values in the shape independently observed in SQLite, full and
 // ordinary RPCs for four completed ACP searches. The native presentation

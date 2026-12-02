@@ -29,7 +29,7 @@ in order and the daemon, CSRF configuration, and sidecar location all follow
 the root that holds the session. An id that is on no root's disk (e.g. one the
 daemon holds only in memory) is probed against each root's daemon in order.
 
-Two things differ from the CLI, and both are handled automatically:
+The IDE publishes its connection details separately from the CLI.
 
 - **Port discovery.** The IDE daemon logs its ephemeral HTTP port to
   `~/.config/Antigravity/logs/language_server.log` (the platform config dir on
@@ -37,16 +37,20 @@ Two things differ from the CLI, and both are handled automatically:
   detects an IDE root — no `cli.log`, plus the `antigravity_state.pbtxt` marker
   or the default IDE path — and reads the right log. `ANTIGRAVITY_DAEMON_URL`
   still overrides everything.
-- **CSRF.** The IDE launches its daemon with `--csrf_token <token>`, and that
-  daemon rejects RPCs missing the matching `x-codeium-csrf-token` header. The
-  CLI in agy 1.2.4 also requires a token; older CLI daemons may not. For the IDE,
-  agy-reader reads the token
-  from the newest daemon spawn command recorded in the IDE's `main.log` (a fresh
-  token is minted on every IDE restart) and attaches the header only when a
-  token was found. Set `ANTIGRAVITY_CSRF_TOKEN` to override discovery.
+- **CSRF.** Desktop 2.36.0 passes a fresh token to the daemon in its
+  environment. On Linux, agy-reader uses the PID in the IDE startup log and
+  checks that the standalone server for the default IDE store owns the
+  logged loopback HTTP listener before reading its credential. For older
+  desktops, the reader can use the token in the latest `main.log` spawn.
+  On other platforms, set `ANTIGRAVITY_CSRF_TOKEN` for a desktop release
+  that supplies its token only in the process environment. The override
+  also applies on Linux.
 
 As with the CLI, the daemon only runs while the IDE is open; sidecars written
 earlier remain readable after it closes.
+
+See the [desktop 2.36.0 qualification](compatibility/antigravity-2.36.0.md) for
+the verified export and RPC behavior.
 
 ## T3 Code Antigravity ACP sessions
 

@@ -113,6 +113,15 @@ func skillFrontmatter150(content string) (map[string]string, bool) {
 	if timestamped && body[1] == "description: >-" && body[len(body)-1] == "disable-slash-command: true" {
 		body = body[:len(body)-1]
 	}
+	// Desktop retains a single-line argument hint in the read, while the
+	// presented skill metadata still carries only its name and description.
+	if !timestamped && !partial && len(body) == 3 {
+		if hint, hasHint := strings.CutPrefix(body[2], "argument-hint: "); hasHint {
+			if _, ok := flowSkillScalar150(hint); ok {
+				body = body[:2]
+			}
+		}
+	}
 	if values, ok := plainSkillFields150(body); ok && !partial {
 		return values, true
 	}

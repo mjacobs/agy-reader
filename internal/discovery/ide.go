@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -96,11 +97,47 @@ func IDELogsDir() (string, error) {
 	return filepath.Join(cfg, "Antigravity", "logs"), nil
 }
 
-// discoverIDEDaemonURL finds the IDE language server's HTTP URL by parsing
-// the port lines it logs to language_server.log under logsDir, using the
-// same line format and dial verification as CLI cli.log discovery.
-func discoverIDEDaemonURL(logsDir string) (string, error) {
-	return daemonURLFromLog(filepath.Join(logsDir, ideServerLogName))
+func discoverIDEConnection(root, logsDir string) (Connection, error) {
+	port, pid, err := readIDEEndpoint(logsDir)
+	if err != nil {
+		return Connection{}, err
+	}
+	base, err := reachableDaemonURL(port)
+	if err != nil {
+		return Connection{}, err
+	}
+	return Connection{BaseURL: base, Token: ideCSRFToken(root, logsDir, base, pid)}, nil
+}
+
+func readIDEEndpoint(logsDir string) (port string, pid int, err error) {
+	data, err := os.ReadFile(filepath.Join(logsDir, ideServerLogName))
+	if err != nil {
+		return "", 0, fmt.Errorf("read %s: %w", ideServerLogName, err)
+	}
+	port, pid = parseIDEEndpoint(string(data))
+	if port == "" {
+		return "", 0, fmt.Errorf("no active HTTP daemon port found in %s", ideServerLogName)
+	}
+	return port, pid, nil
+}
+
+func parseIDEEndpoint(data string) (string, int) {
+	const start = "] Starting language server process with pid "
+	lines := strings.Split(data, "\n")
+	port, listeningLine := parseDaemonPortLine(lines)
+	for i := len(lines) - 1; i >= 0; i-- {
+		_, value, ok := strings.Cut(lines[i], start)
+		if !ok {
+			continue
+		}
+		if i > listeningLine {
+			// A newer daemon has not announced its HTTP listener yet.
+			return "", 0
+		}
+		pid, _ := strconv.Atoi(strings.TrimSpace(value))
+		return port, pid
+	}
+	return port, 0
 }
 
 // DiscoverCSRFToken returns credentials for the root's discovered daemon.
@@ -110,7 +147,7 @@ func DiscoverCSRFToken(root string) string {
 	return DiscoverCSRFTokenForURL(root, base)
 }
 
-// DiscoverCSRFTokenForURL binds CLI credentials to the selected endpoint,
+// DiscoverCSRFTokenForURL binds discovered credentials to the selected endpoint,
 // including when the URL was pinned explicitly. Tokens are never logged.
 func DiscoverCSRFTokenForURL(root, baseURL string) string {
 	if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN")); v != "" {
@@ -127,16 +164,27 @@ func DiscoverCSRFTokenForURL(root, baseURL string) string {
 	if err != nil {
 		return ""
 	}
-	tok, err := CSRFTokenFromLog(filepath.Join(logsDir, ideMainLogName))
-	if err != nil {
+	port, pid, err := readIDEEndpoint(logsDir)
+	base := "http://127.0.0.1:" + port
+	if baseURL != "" && (err != nil || !sameLocalEndpoint(baseURL, base)) {
 		return ""
 	}
-	return tok
+	return ideCSRFToken(root, logsDir, base, pid)
 }
 
-// CSRFTokenFromLog extracts the newest --csrf_token value from an Antigravity
-// IDE main.log. Returns "" with a nil error when the log records no token;
-// the error reports an unreadable log file.
+func ideCSRFToken(root, logsDir, base string, pid int) string {
+	if token := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN")); token != "" {
+		return token
+	}
+	if token := ideProcessCSRFToken(root, base, pid); token != "" {
+		return token
+	}
+	token, _ := CSRFTokenFromLog(filepath.Join(logsDir, ideMainLogName))
+	return token
+}
+
+// CSRFTokenFromLog extracts the token from the latest IDE spawn. Recent
+// releases omit the token from the log, so older spawns cannot supply it.
 func CSRFTokenFromLog(logPath string) (string, error) {
 	data, err := os.ReadFile(logPath)
 	if err != nil {
@@ -145,16 +193,11 @@ func CSRFTokenFromLog(logPath string) (string, error) {
 	return parseCSRFToken(string(data)), nil
 }
 
-// parseCSRFToken scans log lines newest-first for a --csrf_token flag and
-// returns its value. Both "--csrf_token <value>" (the form the IDE logs) and
-// "--csrf_token=<value>" are accepted; longer flags sharing the prefix
-// (e.g. a hypothetical --csrf_token_file) and a flag with a missing value
-// are ignored.
 func parseCSRFToken(data string) string {
 	lines := strings.Split(data, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
-		if tok := csrfTokenInLine(lines[i]); tok != "" {
-			return tok
+		if _, command, ok := strings.Cut(lines[i], "Spawning: "); ok {
+			return csrfTokenInLine(command)
 		}
 	}
 	return ""

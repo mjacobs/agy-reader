@@ -207,6 +207,19 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 	if !onlyFields(generic, fieldSet("args", "result")) {
 		return nil, errors.New("unsupported generic fields")
 	}
+	if qualifiedDesktopPassthrough(step, generic) {
+		return nil, nil
+	}
+	switch genericToolName(step) {
+	case "edit_file", "write_file", "run_command":
+		if native, ok := desktopResultlessCancellation(step, generic); ok {
+			return native, nil
+		}
+	case "read_file":
+		if native, ok := desktopFailedRead(step, generic); ok {
+			return native, nil
+		}
+	}
 	// Without permission records an mcp_ wrapper keeps its earlier handling.
 	if strings.HasPrefix(genericToolName(step), "mcp_") && (step.Has(f.ByName("permissions")) || step.Has(f.ByName("completed_interactions"))) {
 		return nil, qualifyMCP1516(step, generic)

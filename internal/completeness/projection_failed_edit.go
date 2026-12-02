@@ -38,19 +38,27 @@ func projectFailedWrite(step, generic, result protoreflect.Message) (proto.Messa
 	if !ok {
 		return nil, errors.New("unsupported failed write_file projection")
 	}
-	out := proto.Clone(step.Interface())
-	v := tool143Native(out.ProtoReflect(), "CODE_ACTION", "code_action")
-	create := tool143Mutable(tool143Mutable(v, "action_spec"), "create_file")
+	overwriteFile := false
 	if overwrite, present := genericArg(generic, "Overwrite"); present {
 		called, ok := calledArguments(step)
 		if !ok || overwrite != "true" || string(called["Overwrite"]) != "true" {
 			return nil, errors.New("unsupported failed write_file overwrite")
 		}
+		overwriteFile = true
+	}
+	return writeWithoutResult(step, path, overwriteFile), nil
+}
+
+func writeWithoutResult(step protoreflect.Message, path string, overwrite bool) proto.Message {
+	out := proto.Clone(step.Interface())
+	v := tool143Native(out.ProtoReflect(), "CODE_ACTION", "code_action")
+	create := tool143Mutable(tool143Mutable(v, "action_spec"), "create_file")
+	if overwrite {
 		tool143Set(create, "overwrite", protoreflect.ValueOfBool(true))
 	}
 	target := tool143Mutable(create, "path")
 	tool143Set(target, "absolute_uri", protoreflect.ValueOfString("file://"+path))
-	return out, nil
+	return out
 }
 
 // failedFileTool qualifies a failed file-tool wrapper whose result keeps only

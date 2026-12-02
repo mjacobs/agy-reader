@@ -286,11 +286,7 @@ func DiscoverConnection(root string) (Connection, error) {
 		if err != nil {
 			return Connection{}, err
 		}
-		base, err := discoverIDEDaemonURL(logsDir)
-		if err != nil {
-			return Connection{}, err
-		}
-		return Connection{BaseURL: base, Token: DiscoverCSRFTokenForURL(root, base)}, nil
+		return discoverIDEConnection(root, logsDir)
 	}
 	if base, token := discoverCLIEndpoint(root, ""); base != "" {
 		if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN")); v != "" {
@@ -396,7 +392,10 @@ func daemonURLFromLog(logPath string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("no active HTTP daemon port found in %s", filepath.Base(logPath))
 	}
+	return reachableDaemonURL(port)
+}
 
+func reachableDaemonURL(port string) (string, error) {
 	url := "http://127.0.0.1:" + port
 	// Verification check: verify the port is active and responding
 	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 150*time.Millisecond)
@@ -415,9 +414,13 @@ func daemonURLFromLog(logPath string) (string, error) {
 // substring, so the match explicitly rejects the HTTPS variant — the gRPC
 // port does not speak the JSON dialect this tool uses.
 func parseDaemonPort(data string) (string, bool) {
+	port, _ := parseDaemonPortLine(strings.Split(data, "\n"))
+	return port, port != ""
+}
+
+func parseDaemonPortLine(lines []string) (string, int) {
 	const marker = "listening on random port at "
 	const suffix = " for HTTP"
-	lines := strings.Split(data, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		idx := strings.Index(lines[i], marker)
 		if idx == -1 {
@@ -433,8 +436,8 @@ func parseDaemonPort(data string) (string, bool) {
 			continue
 		}
 		if port := strings.TrimSpace(rest[:endIdx]); port != "" {
-			return port, true
+			return port, i
 		}
 	}
-	return "", false
+	return "", -1
 }

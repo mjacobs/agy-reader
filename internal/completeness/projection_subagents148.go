@@ -9,7 +9,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// projectManageSubagents148 covers list, targeted kills, and single-child kill_all results. State
+// projectManageSubagents148 covers list, targeted kills, and qualified kill_all results. State
 // stays in the payload; only present step indices enter the metadata JSON.
 func projectManageSubagents148(step, generic, result, payload protoreflect.Message) (proto.Message, error) {
 	unsupported := errors.New("unsupported manage_subagents 1.4.8 projection")
@@ -24,7 +24,8 @@ func projectManageSubagents148(step, generic, result, payload protoreflect.Messa
 	}
 	ids, states := tool143Get(payload, "conversation_ids").List(), tool143Get(payload, "subagents").List()
 	// The 1.5.12 list captures include active step indices and up to 15 children.
-	if (ids.Len() == 0 || (action != "list" && ids.Len() > 2)) || states.Len() != ids.Len() {
+	desktopKillAll := action == "kill_all" && ids.Len() == 3 && historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN")
+	if (ids.Len() == 0 || (action != "list" && ids.Len() > 2 && !desktopKillAll)) || states.Len() != ids.Len() {
 		return nil, unsupported
 	}
 	names := make([]string, ids.Len())
@@ -46,7 +47,7 @@ func projectManageSubagents148(step, generic, result, payload protoreflect.Messa
 			}
 			indices[id] = state.Get(indexField).Int()
 		case "kill_all":
-			if ids.Len() != 1 || !genericArgsAllowed(generic, "Action") || state.Has(indexField) {
+			if (ids.Len() != 1 && !desktopKillAll) || !genericArgsAllowed(generic, "Action") || state.Has(indexField) {
 				return nil, unsupported
 			}
 		case "kill":
