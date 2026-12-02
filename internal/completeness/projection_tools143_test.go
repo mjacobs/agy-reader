@@ -247,7 +247,39 @@ func TestMultiEdit1522(t *testing.T) {
 	shown = replace1216(t, shown, `"name":"edit_file"`, call)
 	source := snapshot1216(t, raw)
 	require1216(t, source, raw, shown, Verified)
+	offline, err := source.OfflineJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	require1216(t, source, raw, string(offline), Verified)
 	require1216(t, source, raw, replace1216(t, shown, "second", "changed"), Incomplete)
 	bad := replace1216(t, raw, `"Edits":`+arg(edits), `"Edits":"[]"`)
 	require1216(t, snapshot1216(t, bad), bad, shown, Unknown)
+
+	for _, test := range []struct {
+		name, key, value string
+		jsonValue        json.RawMessage
+	}{
+		{"extra argument", "toolSummary", "Edit the file", json.RawMessage(`"Edit the file"`)},
+		{"wrong payload path", "Path", "/fixture/other.txt", json.RawMessage(`"/fixture/other.txt"`)},
+		{"empty edit list", "Edits", `[]`, json.RawMessage(`[]`)},
+		{"extra edit field", "Edits", `[{"Target":"old","Replacement":"new","Extra":"x"}]`, json.RawMessage(`[{"Target":"old","Replacement":"new","Extra":"x"}]`)},
+		{"non-string replacement", "Edits", `[{"Target":"old","Replacement":false}]`, json.RawMessage(`[{"Target":"old","Replacement":false}]`)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var savedCall any
+			changed := mutateJSON158(t, raw, func(step map[string]any) {
+				setArgument(step, test.key, test.value, test.jsonValue)
+				savedCall = obj(step, "metadata", "toolCall")["argumentsJson"]
+			})
+			presented := mutateJSON158(t, shown, func(step map[string]any) {
+				obj(step, "metadata", "toolCall")["argumentsJson"] = savedCall
+			})
+			source := snapshot1216(t, changed)
+			require1216(t, source, changed, presented, Unknown)
+			if _, err := source.OfflineJSON(); err == nil {
+				t.Fatal("offline export accepted an unqualified multi-edit call")
+			}
+		})
+	}
 }
