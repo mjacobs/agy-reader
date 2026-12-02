@@ -12,7 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mjacobs/agy-reader/internal/cache"
+	"github.com/mjacobs/agy-reader/internal/completeness"
+	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
+	"github.com/mjacobs/agy-reader/internal/session"
+	"github.com/mjacobs/agy-reader/internal/testfixture"
 	_ "modernc.org/sqlite"
 )
 
@@ -266,6 +271,94 @@ func TestSourceFingerprintNeedsNoSidecar(t *testing.T) {
 	}
 }
 
+func TestCacheReusesVerificationAcrossEmptyWALChurn(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+	raw := []byte(`{"cascadeId":"` + id + `","metadata":{},"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"current"}}]}`)
+	root := t.TempDir()
+	s := discovery.Session{
+		CascadeID: id, PBPath: filepath.Join(root, id+".db"),
+		SidecarPath: filepath.Join(root, id+".trajectory.json"),
+	}
+	db := testfixture.Source(t, s.PBPath, raw)
+	snapshot, err := completeness.ReadSnapshot(t.Context(), s.PBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attestation, result := snapshot.VerifyResponses(raw, raw)
+	if result.State != completeness.Verified {
+		t.Fatal(result)
+	}
+	if err := cache.Write(s.SidecarPath, &daemon.Trajectory{SourcePath: s.PBPath, RawJSON: raw, Verification: attestation}); err != nil {
+		t.Fatal(err)
+	}
+	testfixture.Exec(t, db, "PRAGMA journal_mode=WAL")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	walPath := s.PBPath + "-wal"
+	if _, err := os.Stat(walPath); !os.IsNotExist(err) {
+		t.Fatalf("WAL before verification: %v, want not exist", err)
+	}
+	c := openSettled(root, t.TempDir())
+	if stale, reason := c.IsStale(s, session.IsStale); stale {
+		t.Fatalf("initial verification: %s", reason)
+	}
+	if info, err := os.Stat(walPath); err != nil || info.Size() != 0 {
+		t.Fatalf("verification did not leave an empty WAL: %v, %v", info, err)
+	}
+	if files, ok := SourceFingerprint(s.PBPath); !ok || !files.WAL.Exists || files.WALIndex == "" {
+		t.Fatalf("read did not create a WAL and valid index: %+v", files)
+	}
+	for _, walPresent := range []bool{true, false, true, false} {
+		if walPresent {
+			if err := os.WriteFile(walPath, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			for _, path := range []string{walPath, s.PBPath + "-shm"} {
+				if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+			}
+		}
+		if stale, reason := c.IsStale(s, session.IsStale); stale || reason != "verified-cached" {
+			t.Errorf("unchanged verification with WAL present=%v: stale=%v reason=%s", walPresent, stale, reason)
+		}
+	}
+	if reused, checked := c.Stats(); reused != 4 || checked != 1 {
+		t.Errorf("verification stats: reused=%d checked=%d, want 4 and 1", reused, checked)
+	}
+
+	// Publish a commit just after another verifier reads the old content.
+	// Its result must not be admitted, and the old cached result must miss.
+	changed := testfixture.Message(t, "gemini_coder.Step", []byte(`{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"changed"}}`))
+	concurrent := openSettled(root, t.TempDir())
+	checkWithCommit := func(s discovery.Session) (bool, string) {
+		stale, reason := session.IsStale(s)
+		writer, err := sql.Open("sqlite", s.PBPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { writer.Close() })
+		writer.SetMaxOpenConns(1)
+		testfixture.Exec(t, writer, "PRAGMA wal_autocheckpoint=0")
+		testfixture.Exec(t, writer, "UPDATE steps SET step_payload=?", testfixture.Binary(t, changed.ProtoReflect()))
+		return stale, reason
+	}
+	if stale, reason := concurrent.IsStale(s, checkWithCommit); stale {
+		t.Fatalf("verification before the commit: %s", reason)
+	}
+	if len(concurrent.entries) != 0 {
+		t.Fatal("cached a verification while the WAL gained frames")
+	}
+	if info, err := os.Stat(walPath); err != nil || info.Size() == 0 {
+		t.Fatalf("commit did not publish frames: %v, %v", info, err)
+	}
+	if stale, reason := c.IsStale(s, session.IsStale); !stale || reason != "persisted source content changed" {
+		t.Fatalf("verification after the commit: stale=%v reason=%s", stale, reason)
+	}
+}
+
 // walFixture replaces the fixture's source with a real WAL-mode database that a
 // writer keeps open with automatic checkpoints off, the state of a session agy
 // has open: its WAL keeps frames and -shm holds the published WAL-index header.
@@ -499,6 +592,40 @@ func TestCacheRechecksWhenOnlyWALIndexHeaderChanges(t *testing.T) {
 	writeShmHeader(t, s, testWALIndex(2))
 	if _, reason := c.IsStale(s, alwaysFresh); reason != "verified" {
 		t.Fatalf("changed header reused: %s", reason)
+	}
+}
+
+func TestCacheRechecksWhenEmptyWALHasUnexpectedIndex(t *testing.T) {
+	_, s, c := dummyFixture(t)
+	c.IsStale(s, alwaysFresh)
+	walPath := s.PBPath + "-wal"
+	if err := os.WriteFile(walPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// A non-pristine but valid header remains part of the comparison,
+	// even when the WAL is empty.
+	writeShmHeader(t, s, testWALIndex(1))
+	if _, reason := c.IsStale(s, alwaysFresh); reason != "verified" {
+		t.Fatalf("unexpected WAL-index header reused: %s", reason)
+	}
+	writeShmHeader(t, s, testWALIndex(2))
+	if _, reason := c.IsStale(s, alwaysFresh); reason != "verified" {
+		t.Fatalf("changed WAL-index header reused: %s", reason)
+	}
+	// A torn index left after WAL removal must not match the cached
+	// state in which neither file existed.
+	if err := os.Remove(walPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(s.PBPath + "-shm"); err != nil {
+		t.Fatal(err)
+	}
+	c.IsStale(s, alwaysFresh)
+	torn := testWALIndex(1)
+	copy(torn[walIndexHeaderSize:], testWALIndex(2))
+	writeShmHeader(t, s, torn)
+	if _, reason := c.IsStale(s, alwaysFresh); reason != "verified" {
+		t.Fatalf("torn WAL-index header without a WAL reused: %s", reason)
 	}
 }
 

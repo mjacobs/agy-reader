@@ -17,7 +17,7 @@ import (
 	"github.com/mjacobs/agy-reader/internal/discovery"
 )
 
-const Version = 2
+const Version = 3
 
 // Bind persisted reuse to both native verification policies.
 const cacheProfile = completeness.Profile + "\n" + completeness.LegacyProfile
@@ -213,7 +213,7 @@ func Settled(files Files, at time.Time) bool {
 }
 
 func Fingerprint(s discovery.Session) (Files, bool) {
-	files, ok := SourceFingerprint(s.PBPath)
+	files, ok := sourceFingerprint(s.PBPath, true)
 	if !ok {
 		return Files{}, false
 	}
@@ -223,9 +223,13 @@ func Fingerprint(s discovery.Session) (Files, bool) {
 	return files, true
 }
 
-// SourceFingerprint is Fingerprint for the source alone: Sidecar stays the
-// zero File, so a source that has no sidecar still has a fingerprint.
+// SourceFingerprint returns exact source metadata for the watcher's refusal
+// handling, including an empty WAL's identity. It does not inspect the sidecar.
 func SourceFingerprint(path string) (Files, bool) {
+	return sourceFingerprint(path, false)
+}
+
+func sourceFingerprint(path string, normalizeEmptyWAL bool) (Files, bool) {
 	var files Files
 	if filepath.Ext(path) == ".pb" {
 		// A newly created SQLite source supersedes the legacy file even when
@@ -250,7 +254,30 @@ func SourceFingerprint(path string) (Files, bool) {
 		}
 		*item.out = state
 	}
-	files.WALIndex = walIndexHeader(path)
+	header, emptyIndex := walIndexHeader(path)
+	files.WALIndex = header
+	if normalizeEmptyWAL && files.WAL.Size == 0 {
+		switch {
+		case emptyIndex:
+			// A read-only SQLite connection can create an empty WAL and a
+			// pristine index. Neither holds content. Recheck the WAL and DB
+			// so a writer growing the WAL or checkpointing it during the
+			// sample does not look like harmless creation or removal.
+			wal, ok := statFile(path+"-wal", false)
+			if !ok || wal.Size != 0 {
+				return Files{}, false
+			}
+			source, ok := statFile(path, true)
+			if !ok || source != files.Source {
+				return Files{}, false
+			}
+			files.WAL = File{}
+			files.WALIndex = ""
+		case !files.WAL.Exists && header == "":
+			// An uncertain index with no WAL must not match the empty state.
+			return Files{}, false
+		}
+	}
 	return files, true
 }
 
@@ -288,14 +315,20 @@ const (
 //     after the writer is gone rebuilds the index from the WAL and can make
 //     such a commit visible without this header changing first.
 //
+// emptyIndex is true only for an absent index or SQLite's pristine index,
+// with no checkpoint or commit history in its header.
+//
 // The files are opened and closed with plain file calls. Closing any
 // descriptor releases every POSIX lock this process holds on the file, so this
 // must not run while this process has the database open through SQLite; the
 // watcher only fingerprints a source around a check, never during one.
-func walIndexHeader(path string) string {
+func walIndexHeader(path string) (headerHex string, emptyIndex bool) {
 	f, err := os.Open(path + "-shm")
+	if os.IsNotExist(err) {
+		return "", true
+	}
 	if err != nil {
-		return ""
+		return "", false
 	}
 	defer f.Close()
 	var buf [2 * walIndexHeaderSize]byte
@@ -303,18 +336,22 @@ func walIndexHeader(path string) string {
 	// that was in progress.
 	for range 3 {
 		if _, err := f.ReadAt(buf[:], 0); err != nil {
-			return ""
+			return "", false
 		}
 		header, second := buf[:walIndexHeaderSize], buf[walIndexHeaderSize:]
 		if !bytes.Equal(header, second) {
 			continue
 		}
 		if !validWALIndexHeader(header) || unpublishedFrame(path+"-wal", header) {
-			return ""
+			return "", false
 		}
-		return hex.EncodeToString(header)
+		// A newly initialized index has only iVersion, isInit and the
+		// checksum set. Retain any other valid header byte in the fingerprint.
+		pristine := [8]byte(header[4:walIndexIsInit]) == [8]byte{} &&
+			[27]byte(header[walIndexIsInit+1:walIndexChecksum]) == [27]byte{}
+		return hex.EncodeToString(header), pristine
 	}
-	return ""
+	return "", false
 }
 
 // unpublishedFrame reports whether the WAL holds a frame after the published

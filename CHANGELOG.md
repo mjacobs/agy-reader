@@ -21,6 +21,9 @@
 
 ### Fixed
 
+- Idle Linux watchers reuse verified conversations when SQLite creates or
+  removes empty WAL files during reads.
+
 - agy 1.5.19 conversations can now sync and export when a subagent message
   records where it came from or an executor records its background-task
   idle interval. The reader preserves both in offline JSON and verifies

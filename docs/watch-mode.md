@@ -38,7 +38,9 @@ On Linux, watch mode remembers successful SQLite and legacy protobuf verificatio
 and in `$XDG_CACHE_HOME/agy-reader/verification-<root-hash>.json` (normally
 `~/.cache/agy-reader/`). A later tick or watcher process can reuse a check while
 the database, WAL, rollback journal and sidecar retain the same file identity,
-size, mtime and ctime. While the WAL has content, as it does for a session agy
+size, mtime and ctime. A missing WAL and a zero-byte WAL with a fresh or
+absent WAL-index header count as the same state. SQLite can create those
+empty files during a read. While the WAL has content, as it does for a session agy
 still has open, the WAL-index header in the `-shm` file must also be unchanged,
 and the WAL must hold no frames after the ones that header publishes. SQLite
 writes a commit's WAL frames before it publishes them in that header, so a check
