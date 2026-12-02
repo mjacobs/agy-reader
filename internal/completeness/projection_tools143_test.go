@@ -223,3 +223,31 @@ func TestProjectionTools143PermissionRecordsUnsupported(t *testing.T) {
 		}
 	}
 }
+
+func TestMultiEdit1522(t *testing.T) {
+	var edit tool143Fixture
+	for _, fixture := range tool143Fixtures {
+		if fixture.name == "edit file" {
+			edit = fixture
+			break
+		}
+	}
+	edits := `[{"Target":"old","Replacement":"fixture"},{"Target":"second","Replacement":""}]`
+	arg := func(value string) string {
+		data, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	edit.args = `"Path":"/fixture/notes.txt","Edits":` + arg(edits)
+	raw, shown := edit.pair()
+	call := `"name":"edit_file","argumentsJson":` + arg(`{"Path":"/fixture/notes.txt","Edits":`+edits+`}`)
+	raw = replace1216(t, raw, `"name":"edit_file"`, call)
+	shown = replace1216(t, shown, `"name":"edit_file"`, call)
+	source := snapshot1216(t, raw)
+	require1216(t, source, raw, shown, Verified)
+	require1216(t, source, raw, replace1216(t, shown, "second", "changed"), Incomplete)
+	bad := replace1216(t, raw, `"Edits":`+arg(edits), `"Edits":"[]"`)
+	require1216(t, snapshot1216(t, bad), bad, shown, Unknown)
+}

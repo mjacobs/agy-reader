@@ -1,6 +1,7 @@
 package completeness
 
 import (
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -148,7 +149,7 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 				return nil, unsupported
 			}
 		} else if (create && (tool != "write_file" || !genericArgsAllowed(generic, "Path", "Content", "Overwrite", "ArtifactMetadata", "Append") || !createAppendPresented(generic, step, path))) ||
-			(!create && (kind.Name() != "EDIT" || tool != "edit_file" || !genericArgsAllowed(generic, "Path", "Target", "Replacement", "ArtifactMetadata"))) {
+			(!create && (kind.Name() != "EDIT" || tool != "edit_file" || !editArgsSupported(step, generic, path))) {
 			return nil, unsupported
 		}
 		if !artifactMetadata225(generic, step, p, create, overwrite) {
@@ -367,6 +368,31 @@ func overwrite1411(generic, step, payload protoreflect.Message, tool, path strin
 	value, _ := genericArg(generic, "Overwrite")
 	return tool == "write_file" && arg == path && value == "true" &&
 		genericArgsAllowed(generic, "Path", "Content", "Overwrite", "ArtifactMetadata") && argumentsPresented(generic, step)
+}
+
+func editArgsSupported(step, generic protoreflect.Message, path string) bool {
+	if _, multi := genericArg(generic, "Edits"); !multi {
+		return genericArgsAllowed(generic, "Path", "Target", "Replacement", "ArtifactMetadata")
+	}
+	// In 1.5.22 the ordinary call retains the ordered edit list, while the
+	// FileEdit payload supplies the combined diff and statistics.
+	argPath, _ := genericArg(generic, "Path")
+	if argPath != path || !exactGenericArgs(step, generic, "Path", "Edits") {
+		return false
+	}
+	called, _ := calledArguments(step)
+	var edits []map[string]json.RawMessage
+	if json.Unmarshal(called["Edits"], &edits) != nil || len(edits) == 0 {
+		return false
+	}
+	for _, edit := range edits {
+		_, target := literalString(edit["Target"])
+		_, replacement := literalString(edit["Replacement"])
+		if len(edit) != 2 || !target || !replacement {
+			return false
+		}
+	}
+	return true
 }
 
 // artifactMetadata225 qualifies the artifact creation observed in IDE 2.25.0.
