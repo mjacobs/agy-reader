@@ -21,6 +21,9 @@
 
 ### Fixed
 
+- Watch mode skips reading conversation IDs from every database on each poll.
+  A conversation that needs syncing still gets its ID from the verified source.
+
 - Idle Linux watchers reuse verified conversations when SQLite creates or
   removes empty WAL files during reads.
 

@@ -388,7 +388,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 	if ctx.Err() != nil {
 		return
 	}
-	sessions, err := discovery.ListConversationSessions(root)
+	sessions, err := discovery.ListConversationFiles(root)
 	if err != nil {
 		logger.Printf("watch: discovery error: %v", err)
 		return

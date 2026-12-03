@@ -144,7 +144,7 @@ func DefaultStoreRootsUnder(home string) []string {
 // Missing subdirs are silently skipped; a missing root returns an empty list
 // without error.
 func ListSessions(root string) ([]Session, error) {
-	return listSessions(root, subdirs)
+	return listSessions(root, subdirs, true)
 }
 
 // ListConversationSessions returns sessions the daemon can currently load via
@@ -152,10 +152,17 @@ func ListSessions(root string) ([]Session, error) {
 // conversations/, so implicit/ entries are visible to ListSessions but not
 // syncable here.
 func ListConversationSessions(root string) ([]Session, error) {
-	return listSessions(root, []string{"conversations"})
+	return listSessions(root, []string{"conversations"}, true)
 }
 
-func listSessions(root string, buckets []string) ([]Session, error) {
+// ListConversationFiles lists the same conversations without opening databases
+// to fill InternalCascadeID. Watch mode gets the persisted ID from the source
+// snapshot when it verifies and fetches a conversation.
+func ListConversationFiles(root string) ([]Session, error) {
+	return listSessions(root, []string{"conversations"}, false)
+}
+
+func listSessions(root string, buckets []string, readInternalID bool) ([]Session, error) {
 	if _, err := os.Stat(root); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return []Session{}, nil
@@ -211,8 +218,10 @@ func listSessions(root string, buckets []string) ([]Session, error) {
 						mtime = journalInfo.ModTime()
 					}
 				}
-				if idFromDB, err := ReadSQLiteCascadeID(filepath.Join(dir, name)); err == nil && idFromDB != "" && idFromDB != id {
-					internalID = idFromDB
+				if readInternalID {
+					if idFromDB, err := ReadSQLiteCascadeID(filepath.Join(dir, name)); err == nil && idFromDB != id {
+						internalID = idFromDB
+					}
 				}
 			}
 			session := Session{
