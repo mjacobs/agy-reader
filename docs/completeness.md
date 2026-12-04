@@ -2010,6 +2010,7 @@ and `SafetySignals`, with its nested results and verdict enums, from the
 binary's complete descriptor set in the
 [verified 1.5.23 schema](../artifacts/proto-snapshots/agy-1.5.23-df8abb2cbdec/snapshot.json).
 `GenerateContentResponse` and its `Metadata` are kept only as empty
-namespaces. RPC validation now also checks enum names inside a declared
+namespaces, and an `Any` payload of either type is refused rather than
+decoded without its fields. RPC validation now also checks enum names inside a declared
 extension key. Strict sync compares the saved verdicts, and offline JSON
 retains them. Any other extension remains unknown.
