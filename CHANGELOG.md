@@ -21,6 +21,12 @@
 
 ### Fixed
 
+- agy 1.5.23 conversations can now sync and export when a model response
+  carries safety verdicts. The reader previously refused them for unknown
+  stored fields. It now preserves the verdicts in offline JSON and verifies
+  them during sync. See the
+  [1.5.23 compatibility audit](docs/compatibility/agy-1.5.23.md).
+
 - Watch mode skips reading conversation IDs from every database on each poll.
   A conversation that needs syncing still gets its ID from the verified source.
 

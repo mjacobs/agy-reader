@@ -51,6 +51,7 @@ EXPECTED_MODULES = (
     "generate_search1518",
     "generate_messages1519",
     "generate_ide236",
+    "generate_safety1523",
 )
 
 

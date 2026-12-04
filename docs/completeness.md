@@ -1992,3 +1992,24 @@ also adds `backgroundTaskIdleNudgeSeconds`, which the child stored in its
 executor configuration. The reader takes these five fields and the content
 kind enum from the [verified 1.5.19 schema](../artifacts/proto-snapshots/agy-1.5.19-1030610322de/snapshot.json).
 Strict sync compares their saved values, and offline JSON retains them.
+
+### Model safety signals in agy 1.5.23
+
+The `safety1523` profile retains the safety verdicts that agy 1.5.23 saved on
+model responses. In the release exercise, three planner responses of a
+conversation forked through `agy acp` stored `Step.custom_extensions` with
+the `exa.cortex_pb.safety_signals` extension (field 113). Each held one
+introspection verdict with a classifier name, label and verdict. The daemon
+returned the same value under `"[exa.cortex_pb.safety_signals]"` in both full
+and ordinary RPC. No earlier conversation in the store used
+`custom_extensions` at all.
+
+The extension and its `SafetySignals` message already existed in agy 1.5.22
+but sit outside the trajectory closure. The reader takes the extension file
+and `SafetySignals`, with its nested results and verdict enums, from the
+binary's complete descriptor set in the
+[verified 1.5.23 schema](../artifacts/proto-snapshots/agy-1.5.23-df8abb2cbdec/snapshot.json).
+`GenerateContentResponse` and its `Metadata` are kept only as empty
+namespaces. RPC validation now also checks enum names inside a declared
+extension key. Strict sync compares the saved verdicts, and offline JSON
+retains them. Any other extension remains unknown.

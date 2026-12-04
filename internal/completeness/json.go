@@ -39,7 +39,7 @@ func validateJSONMessage(value any, md protoreflect.MessageDescriptor, depth int
 			return nil
 		}
 		mt, err := schemaTypes.FindMessageByURL(typ)
-		if err != nil {
+		if err != nil || namespaceOnly[mt.Descriptor().FullName()] {
 			return errors.New("unsupported Any JSON type")
 		}
 		nested := mt.Descriptor()
@@ -60,6 +60,9 @@ func validateJSONMessage(value any, md protoreflect.MessageDescriptor, depth int
 		fd := md.Fields().ByJSONName(key)
 		if fd == nil {
 			fd = md.Fields().ByName(protoreflect.Name(key))
+		}
+		if fd == nil {
+			fd = jsonExtension(md, key)
 		}
 		if fd == nil {
 			continue
@@ -93,6 +96,21 @@ func validateJSONMessage(value any, md protoreflect.MessageDescriptor, depth int
 	}
 	return nil
 }
+
+// jsonExtension resolves a "[full.name]" key to a declared extension of md, so
+// its enum names are validated like those of an ordinary field. Undeclared
+// extension keys stay RPC-only and are discarded by protojson as before.
+func jsonExtension(md protoreflect.MessageDescriptor, key string) protoreflect.FieldDescriptor {
+	if len(key) < 3 || key[0] != '[' || key[len(key)-1] != ']' || schemaTypes == nil {
+		return nil
+	}
+	xt, err := schemaTypes.FindExtensionByName(protoreflect.FullName(key[1 : len(key)-1]))
+	if err != nil || xt.TypeDescriptor().ContainingMessage().FullName() != md.FullName() {
+		return nil
+	}
+	return xt.TypeDescriptor()
+}
+
 func validateJSONValue(value any, fd protoreflect.FieldDescriptor, depth int) error {
 	if value == nil {
 		return nil
