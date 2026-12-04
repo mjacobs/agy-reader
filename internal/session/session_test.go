@@ -1,8 +1,10 @@
 package session
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -240,5 +242,33 @@ func TestCompletenessInvalidatesPreviousProfile(t *testing.T) {
 	}
 	if stale, _ := IsStale(s); !stale {
 		t.Fatal("expected IsStale to return true for older profile")
+	}
+}
+
+func TestCompletenessClassifiedWithAndIsStaleWith(t *testing.T) {
+	_, s, _ := testFixture(t)
+	deferredRead := func(context.Context, string) (*completeness.Snapshot, error) {
+		return nil, ErrDeferred
+	}
+	res, class := CompletenessClassifiedWith(s, deferredRead)
+	if res.State != completeness.Unknown || class != SourceUnreadable {
+		t.Fatalf("deferred CompletenessClassifiedWith = (%+v, %v), want (Unknown, SourceUnreadable)", res, class)
+	}
+	stale, deferred, reason := IsStaleWith(s, deferredRead)
+	if !deferred || stale || reason == "" {
+		t.Fatalf("deferred IsStaleWith = (stale=%v, deferred=%v, reason=%q)", stale, deferred, reason)
+	}
+
+	errBoom := errors.New("custom read failure")
+	stale, deferred, reason = IsStaleWith(s, func(context.Context, string) (*completeness.Snapshot, error) {
+		return nil, errBoom
+	})
+	if deferred || !stale || reason != errBoom.Error() {
+		t.Fatalf("error IsStaleWith = (stale=%v, deferred=%v, reason=%q)", stale, deferred, reason)
+	}
+
+	stale, deferred, _ = IsStaleWith(s, completeness.ReadSyncSnapshot)
+	if deferred || !stale {
+		t.Fatalf("live missing sidecar IsStaleWith = (stale=%v, deferred=%v)", stale, deferred)
 	}
 }

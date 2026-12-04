@@ -36,6 +36,7 @@ type HeldRefusal struct {
 	// A bounded capture retry can use the discovery mtime on platforms
 	// without file fingerprints. Endpoint, profile and sidecar checks still apply.
 	MtimeOnlyRetry  bool
+	LiveOpenFailed  bool
 	SourceFiles     vcache.Files
 	DigestMatchedAt time.Time
 }
@@ -69,11 +70,15 @@ func HeldSourceDigest(path string) string {
 func heldSourceDigest(path string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	snapshot, err := completeness.ReadSyncSnapshot(ctx, path)
+	snapshot, _, err := vcache.ReadSnapshot(ctx, path, refusalNow(), vcache.PrivateSnapshotMax)
 	if err != nil {
 		return "", err
 	}
 	return snapshot.Digest, nil
+}
+
+func liveSourceDigest(path string) (string, error) {
+	return (*vcache.Poll)(nil).LiveSourceDigest(path)
 }
 
 // HoldableRefusal reports whether err is an unknown refusal that the source and
@@ -122,10 +127,14 @@ func (m RefusalMemo) Prune(sessions []discovery.Session) {
 // frames before readers can see them, so a read in that gap sees the previous
 // content under the new metadata.
 func (m RefusalMemo) Holds(s discovery.Session, endpoint string) bool {
-	return m.holds(s, endpoint, heldSourceDigest)
+	return m.holdsWith(s, endpoint, heldSourceDigest, liveSourceDigest)
 }
 
 func (m RefusalMemo) holds(s discovery.Session, endpoint string, readDigest func(string) (string, error)) bool {
+	return m.holdsWith(s, endpoint, readDigest, readDigest)
+}
+
+func (m RefusalMemo) holdsWith(s discovery.Session, endpoint string, readDigest, liveDigest func(string) (string, error)) bool {
 	held, ok := m[s.PBPath]
 	if !ok {
 		return false
@@ -145,6 +154,21 @@ func (m RefusalMemo) holds(s discovery.Session, endpoint string, readDigest func
 		}
 		return true
 	}
+	// When Fetch failed before RPC because live SQLite could not open the
+	// source (for instance a read-only conversations directory blocking WAL
+	// creation while private reads still succeed), confirm live readability
+	// directly rather than dropping the hold on a private digest.
+	if held.LiveOpenFailed {
+		digest, err := liveDigest(s.PBPath)
+		if errors.Is(err, session.ErrDeferred) {
+			return true
+		}
+		if held.SourceDigest != digest {
+			delete(m, s.PBPath)
+			return false
+		}
+		return true
+	}
 	before, stable := vcache.SourceFingerprint(s.PBPath)
 	stable = stable && (held.SourceDigest != "" || filepath.Ext(s.PBPath) == ".pb") && before.WAL.Size == 0 && before.Journal.Size == 0
 	now := refusalNow()
@@ -154,6 +178,22 @@ func (m RefusalMemo) holds(s discovery.Session, endpoint string, readDigest func
 		}
 	}
 	digest, err := readDigest(s.PBPath)
+	if errors.Is(err, session.ErrDeferred) {
+		return true
+	}
+	if held.SourceDigest == "" && filepath.Ext(s.PBPath) == ".db" && err == nil && digest != "" {
+		liveDig, liveErr := liveDigest(s.PBPath)
+		if errors.Is(liveErr, session.ErrDeferred) {
+			return true
+		}
+		if liveErr != nil || liveDig == "" {
+			held.LiveOpenFailed = true
+			held.SourceFiles, held.DigestMatchedAt = vcache.Files{}, time.Time{}
+			m[s.PBPath] = held
+			return true
+		}
+		digest = liveDig
+	}
 	// Transient failures can recover without any file metadata changing.
 	// Re-read them each tick without repeating the refusal log. Only
 	// format/schema refusals may reuse an empty digest from metadata.

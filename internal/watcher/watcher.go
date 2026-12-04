@@ -124,8 +124,8 @@ func (w *Watcher) Tick() (idleExpired bool) {
 	w.AuthBlocked = authBlocked
 	cacheNote := ""
 	if w.Verification != nil {
-		reused, checked := w.Verification.Stats()
-		cacheNote = fmt.Sprintf(" (verification: %d reused, %d checked)", reused, checked)
+		reused, checked, private, deferred := w.Verification.DetailedStats()
+		cacheNote = fmt.Sprintf(" (verification: %d reused, %d checked (%d private, %d deferred))", reused, checked, private, deferred)
 	}
 	w.Logger.Printf("tick: %d synced, %d skipped, %d up-to-date, %d failed%s", synced, skipped, upToDate, failed, cacheNote)
 	return w.UpdateIdle(w.ConsecutiveFailures > 0)
@@ -413,17 +413,28 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 	if verifier != nil {
 		verifier.order(sessions)
 	}
+	poll := verified.BeginPoll()
+	heldReader := heldSourceDigest
+	liveReader := liveSourceDigest
+	if poll != nil {
+		heldReader = poll.ReadSourceDigest
+		liveReader = poll.LiveSourceDigest
+	}
 
 	for _, s := range sessions {
 		if ctx.Err() != nil {
 			return
 		}
-		if held.Holds(s, client.BaseURL) {
+		if held.holdsWith(s, client.BaseURL, heldReader, liveReader) {
 			skipped++
 			continue
 		}
-		stale, reason := verified.IsStale(s, session.IsStale)
-		if !stale {
+		status, reason := poll.Check(s, session.IsStaleWith)
+		switch status {
+		case vcache.CheckDeferred:
+			skipped++
+			continue
+		case vcache.CheckFresh:
 			upToDate++
 			continue
 		}
@@ -494,6 +505,11 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			}
 			if digest, ok := HoldableRefusal(err); ok && held != nil && ctx.Err() == nil {
 				held.Hold(s, endpoint, digest)
+				if digest == "" && filepath.Ext(s.PBPath) == ".db" && !completeness.IsUnsupported(err) && poll.PrivateDecoded(s.PBPath) {
+					h := held[s.PBPath]
+					h.LiveOpenFailed = true
+					held[s.PBPath] = h
+				}
 				logger.Printf("watch: skip %s (%v); not retrying until its source or the daemon endpoint changes", s.CascadeID, err)
 			} else if verifierFailed && held != nil && ctx.Err() == nil {
 				held.holdUntilRetry(s, endpoint, captureRetryDelay)

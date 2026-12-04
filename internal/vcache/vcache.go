@@ -2,10 +2,12 @@ package vcache
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/mjacobs/agy-reader/internal/completeness"
 	"github.com/mjacobs/agy-reader/internal/discovery"
+	"github.com/mjacobs/agy-reader/internal/session"
 )
 
 const Version = 3
@@ -26,14 +29,59 @@ const cacheProfile = completeness.Profile + "\n" + completeness.LegacyProfile
 // Doctor and one-shot reads always use the content verifier. Only successful
 // checks are remembered, and metadata reuse expires (ReuseLimit): within five
 // minutes for a session that changed recently, and always within six hours.
+// PrivateSnapshotMax is the largest database file read into memory for a
+// guarded private snapshot. Larger files fall back to the live read.
+const PrivateSnapshotMax int64 = 128 << 20
+
+const (
+	sqliteHeader     = "SQLite format 3\x00"
+	sqliteHeaderSize = 100
+	maxDeferrals     = 3
+)
+
+// ErrDeferred reports that a private snapshot check could not verify the source
+// because it was unsettled or raced, and the check was deferred.
+var ErrDeferred = session.ErrDeferred
+
+// Outcome reports whether QuietImage produced a guarded in-memory snapshot.
+type Outcome int
+
+const (
+	NotEligible Outcome = iota
+	Private
+	Unsettled
+)
+
+// CheckStatus reports the result of a verification cache check.
+type CheckStatus int
+
+const (
+	CheckFresh CheckStatus = iota
+	CheckStale
+	CheckDeferred
+)
+
+var (
+	beforePrivateRead func(string)
+	afterPrivateRead  func(string)
+	errSizeChanged    = errors.New("source size changed during read")
+	errNotWALHeader   = errors.New("source header is not WAL format")
+)
+
 type Cache struct {
-	path            string
-	boot            string
-	root            string
-	entries         map[string]Entry
-	dirty           bool
-	now             func() time.Time
-	reused, checked int
+	path              string
+	boot              string
+	root              string
+	entries           map[string]Entry
+	deferrals         map[string]int
+	dirty             bool
+	now               func() time.Time
+	reused, checked   int
+	private, deferred int
+	maxPrivateSize    int64
+	hasMaxPrivateSize bool
+	beforeRead        func(string)
+	afterRead         func(string)
 }
 
 type File struct {
@@ -52,6 +100,7 @@ type Files struct {
 type Entry struct {
 	Files     Files
 	CheckedAt time.Time
+	Read      string `json:",omitempty"`
 }
 
 type DiskCache struct {
@@ -70,7 +119,13 @@ func New(root string) *Cache {
 
 func Open(root, dir, boot string) *Cache {
 	root, err := filepath.Abs(root)
-	c := &Cache{root: root, boot: boot, entries: make(map[string]Entry), now: time.Now}
+	c := &Cache{
+		root:      root,
+		boot:      boot,
+		entries:   make(map[string]Entry),
+		deferrals: make(map[string]int),
+		now:       time.Now,
+	}
 	if err != nil || dir == "" || boot == "" {
 		return c
 	}
@@ -100,6 +155,31 @@ func (c *Cache) SetNow(now func() time.Time) {
 	}
 }
 
+// SetPrivateSnapshotMax overrides the maximum file size eligible for a private
+// snapshot (useful in tests; values below sqliteHeaderSize disable it).
+func (c *Cache) SetPrivateSnapshotMax(n int64) {
+	if c != nil {
+		c.maxPrivateSize = n
+		c.hasMaxPrivateSize = true
+	}
+}
+
+// SetPrivateReadHooks installs test seams called between the first sample and
+// the read, and between the read and the second sample.
+func (c *Cache) SetPrivateReadHooks(before, after func(string)) {
+	if c != nil {
+		c.beforeRead = before
+		c.afterRead = after
+	}
+}
+
+func (c *Cache) effectiveMaxPrivate() int64 {
+	if c != nil && c.hasMaxPrivateSize {
+		return c.maxPrivateSize
+	}
+	return PrivateSnapshotMax
+}
+
 // Stats returns the number of reused and checked entries.
 func (c *Cache) Stats() (reused, checked int) {
 	if c == nil {
@@ -108,10 +188,19 @@ func (c *Cache) Stats() (reused, checked int) {
 	return c.reused, c.checked
 }
 
-// ResetStats resets the counters for reused and checked entries.
+// DetailedStats returns reused, checked, private, and deferred counts for the
+// current tick.
+func (c *Cache) DetailedStats() (reused, checked, private, deferred int) {
+	if c == nil {
+		return 0, 0, 0, 0
+	}
+	return c.reused, c.checked, c.private, c.deferred
+}
+
+// ResetStats resets the per-tick verification counters.
 func (c *Cache) ResetStats() {
 	if c != nil {
-		c.reused, c.checked = 0, 0
+		c.reused, c.checked, c.private, c.deferred = 0, 0, 0, 0
 	}
 }
 
@@ -241,12 +330,19 @@ func sourceFingerprint(path string, normalizeEmptyWAL bool) (Files, bool) {
 		files.Source, ok = statFile(path, true)
 		return files, ok
 	}
+	// SQLite's Unix VFS resolves symlinks before deriving companion -wal, -shm,
+	// and -journal paths, so fingerprint the resolved target path rather than
+	// looking beside an unresolved symlink.
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return Files{}, false
+	}
 	for _, item := range []struct {
 		path     string
 		out      *File
 		required bool
 	}{
-		{path, &files.Source, true}, {path + "-wal", &files.WAL, false}, {path + "-journal", &files.Journal, false},
+		{resolved, &files.Source, true}, {resolved + "-wal", &files.WAL, false}, {resolved + "-journal", &files.Journal, false},
 	} {
 		state, ok := statFile(item.path, item.required)
 		if !ok {
@@ -254,7 +350,7 @@ func sourceFingerprint(path string, normalizeEmptyWAL bool) (Files, bool) {
 		}
 		*item.out = state
 	}
-	header, emptyIndex := walIndexHeader(path)
+	header, emptyIndex := walIndexHeader(resolved)
 	files.WALIndex = header
 	if normalizeEmptyWAL && files.WAL.Size == 0 {
 		switch {
@@ -263,11 +359,11 @@ func sourceFingerprint(path string, normalizeEmptyWAL bool) (Files, bool) {
 			// pristine index. Neither holds content. Recheck the WAL and DB
 			// so a writer growing the WAL or checkpointing it during the
 			// sample does not look like harmless creation or removal.
-			wal, ok := statFile(path+"-wal", false)
+			wal, ok := statFile(resolved+"-wal", false)
 			if !ok || wal.Size != 0 {
 				return Files{}, false
 			}
-			source, ok := statFile(path, true)
+			source, ok := statFile(resolved, true)
 			if !ok || source != files.Source {
 				return Files{}, false
 			}
@@ -424,6 +520,14 @@ func statFile(path string, required bool) (File, bool) {
 	return verificationStat(info)
 }
 
+func lstatFile(path string) (File, bool) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return File{}, false
+	}
+	return verificationStat(info)
+}
+
 // reusable reports whether file metadata may stand in for a content check.
 // SQLite commits in WAL mode in two steps: it writes the new frames to the WAL,
 // then publishes them in the WAL-index header in -shm. A check between the two
@@ -438,20 +542,312 @@ func reusable(f Files) bool {
 	return f.Journal.Size == 0 && (f.WAL.Size == 0 || f.WALIndex != "")
 }
 
+// QuietImage returns a guarded in-memory copy of a quiet WAL-format SQLite
+// main file when the source is settled and its raw metadata is identical before
+// and after the copy.
+func QuietImage(path string, now time.Time, maxSize int64) ([]byte, Outcome) {
+	return quietImage(path, now, maxSize, beforePrivateRead, afterPrivateRead)
+}
+
+func quietImage(path string, now time.Time, maxSize int64, beforeRead, afterRead func(string)) ([]byte, Outcome) {
+	if filepath.Ext(path) != ".db" || maxSize < sqliteHeaderSize {
+		return nil, NotEligible
+	}
+	before, ok := SourceFingerprint(path)
+	if !ok || before.WAL.Size > 0 || before.Journal.Size > 0 || before.Source.Size < sqliteHeaderSize || before.Source.Size > maxSize {
+		return nil, NotEligible
+	}
+	resolvedBefore, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, NotEligible
+	}
+	linkBefore, ok := lstatFile(path)
+	if !ok {
+		return nil, NotEligible
+	}
+	// Check the 100-byte SQLite header before checking Settled or allocating the
+	// full buffer so rollback-format files fall back to live SQLite without a
+	// full-file read.
+	hdr, err := readPrivateHeader(resolvedBefore)
+	if err != nil || !hasWALHeader(hdr[:]) {
+		return nil, NotEligible
+	}
+	if !Settled(before, now) {
+		return nil, Unsettled
+	}
+	if beforeRead != nil {
+		beforeRead(path)
+	}
+	image, err := readPrivateBytes(resolvedBefore, before.Source.Size)
+	if err != nil {
+		if errors.Is(err, errSizeChanged) {
+			return nil, Unsettled
+		}
+		return nil, NotEligible
+	}
+	if afterRead != nil {
+		afterRead(path)
+	}
+	resolvedAfter, err := filepath.EvalSymlinks(path)
+	if err != nil || resolvedAfter != resolvedBefore {
+		return nil, Unsettled
+	}
+	linkAfter, ok := lstatFile(path)
+	if !ok || linkAfter != linkBefore {
+		return nil, Unsettled
+	}
+	after, ok := SourceFingerprint(path)
+	if !ok || after != before {
+		return nil, Unsettled
+	}
+	return image, Private
+}
+
+func hasWALHeader(b []byte) bool {
+	return len(b) >= sqliteHeaderSize && string(b[:len(sqliteHeader)]) == sqliteHeader && b[18] == 2 && b[19] == 2
+}
+
+func readPrivateHeader(path string) ([sqliteHeaderSize]byte, error) {
+	var hdr [sqliteHeaderSize]byte
+	f, err := openPrivateSource(path)
+	if err != nil {
+		return hdr, err
+	}
+	defer f.Close()
+	_, err = io.ReadFull(f, hdr[:])
+	return hdr, err
+}
+
+func readPrivateBytes(path string, wantSize int64) ([]byte, error) {
+	if wantSize < sqliteHeaderSize {
+		return nil, errSizeChanged
+	}
+	f, err := openPrivateSource(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var hdr [sqliteHeaderSize]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, errSizeChanged
+		}
+		return nil, err
+	}
+	if !hasWALHeader(hdr[:]) {
+		return nil, errNotWALHeader
+	}
+	buf := make([]byte, wantSize)
+	copy(buf[:sqliteHeaderSize], hdr[:])
+	if _, err := io.ReadFull(f, buf[sqliteHeaderSize:]); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, errSizeChanged
+		}
+		return nil, err
+	}
+	var extra [1]byte
+	nExtra, extraErr := f.Read(extra[:])
+	if nExtra > 0 {
+		return nil, errSizeChanged
+	}
+	if extraErr != nil && !errors.Is(extraErr, io.EOF) {
+		return nil, extraErr
+	}
+	return buf, nil
+}
+
+func combineHooks(a, b func(string)) func(string) {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	return func(path string) {
+		a(path)
+		b(path)
+	}
+}
+
+// ReadSnapshot reads a quiet WAL-format source via QuietImage and
+// ReadPrivateSyncSnapshot, falling back to completeness.ReadSyncSnapshot when
+// the source is ineligible or cannot be opened privately. It returns ErrDeferred
+// when QuietImage reports Unsettled.
+func ReadSnapshot(ctx context.Context, path string, now time.Time, maxSize int64) (*completeness.Snapshot, string, error) {
+	return readSnapshotGuarded(ctx, path, now, maxSize, beforePrivateRead, afterPrivateRead)
+}
+
+func readSnapshotGuarded(ctx context.Context, path string, now time.Time, maxSize int64, beforeRead, afterRead func(string)) (*completeness.Snapshot, string, error) {
+	image, outcome := quietImage(path, now, maxSize, beforeRead, afterRead)
+	switch outcome {
+	case Private:
+		snap, err := completeness.ReadPrivateSyncSnapshot(ctx, image)
+		if !errors.Is(err, completeness.ErrPrivateOpen) {
+			return snap, "private", err
+		}
+	case Unsettled:
+		return nil, "", ErrDeferred
+	}
+	snap, err := completeness.ReadSyncSnapshot(ctx, path)
+	return snap, "live", err
+}
+
+// Poll scopes per-poll deferral limits across held-refusal re-reads and
+// verification checks of the same source.
+type Poll struct {
+	cache           *Cache
+	deferred        map[string]bool
+	privateReadable map[string]bool
+	liveProbed      map[string]bool
+}
+
+// BeginPoll starts a poll scope on c. A nil *Cache returns nil.
+func (c *Cache) BeginPoll() *Poll {
+	if c == nil {
+		return nil
+	}
+	return &Poll{
+		cache:           c,
+		deferred:        make(map[string]bool),
+		privateReadable: make(map[string]bool),
+		liveProbed:      make(map[string]bool),
+	}
+}
+
+// PrivateDecoded reports whether path was decoded cleanly via a private
+// snapshot during this poll.
+func (p *Poll) PrivateDecoded(path string) bool {
+	return p != nil && p.privateReadable != nil && p.privateReadable[path]
+}
+
+func (p *Poll) readSyncSnapshot(ctx context.Context, path string) (*completeness.Snapshot, string, error) {
+	c := p.cache
+	if c == nil || filepath.Ext(path) != ".db" || c.effectiveMaxPrivate() < sqliteHeaderSize {
+		if c != nil {
+			delete(c.deferrals, path)
+		}
+		snap, err := completeness.ReadSyncSnapshot(ctx, path)
+		return snap, "live", err
+	}
+	if p.deferred != nil && p.deferred[path] {
+		return nil, "", ErrDeferred
+	}
+	live := c.deferrals != nil && c.deferrals[path] >= maxDeferrals
+	if p.liveProbed != nil && p.liveProbed[path] {
+		delete(p.liveProbed, path)
+		live = true
+	}
+	if live {
+		delete(c.deferrals, path)
+		snap, err := completeness.ReadSyncSnapshot(ctx, path)
+		return snap, "live", err
+	}
+	snap, mode, err := readSnapshotGuarded(
+		ctx,
+		path,
+		c.now(),
+		c.effectiveMaxPrivate(),
+		combineHooks(beforePrivateRead, c.beforeRead),
+		combineHooks(afterPrivateRead, c.afterRead),
+	)
+	if errors.Is(err, ErrDeferred) {
+		if c.deferrals == nil {
+			c.deferrals = make(map[string]int)
+		}
+		c.deferrals[path]++
+		c.deferred++
+		if p.deferred != nil {
+			p.deferred[path] = true
+		}
+		return nil, "", ErrDeferred
+	}
+	delete(c.deferrals, path)
+	if mode == "private" {
+		c.private++
+		if err == nil && snap != nil {
+			if p.privateReadable == nil {
+				p.privateReadable = make(map[string]bool)
+			}
+			p.privateReadable[path] = true
+		}
+	}
+	return snap, mode, err
+}
+
+// ReadSourceDigest reads the snapshot digest of path using the poll's private
+// snapshot and deferral state.
+func (p *Poll) ReadSourceDigest(path string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var (
+		snap *completeness.Snapshot
+		err  error
+	)
+	if p == nil || p.cache == nil {
+		snap, _, err = ReadSnapshot(ctx, path, time.Now(), PrivateSnapshotMax)
+	} else {
+		snap, _, err = p.readSyncSnapshot(ctx, path)
+	}
+	if err != nil {
+		return "", err
+	}
+	return snap.Digest, nil
+}
+
+// LiveSourceDigest reads the snapshot digest of path directly through live
+// SQLite so held-refusal re-reads can confirm live readability without leaving
+// the same poll's verification check deferred by the empty WAL it creates.
+func (p *Poll) LiveSourceDigest(path string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	snap, err := completeness.ReadSyncSnapshot(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	if p != nil && snap != nil && snap.Digest != "" {
+		if p.liveProbed == nil {
+			p.liveProbed = make(map[string]bool)
+		}
+		p.liveProbed[path] = true
+	}
+	return snap.Digest, nil
+}
+
+func (c *Cache) lookupEntry(path string, before Files, ok bool, now time.Time) bool {
+	if c.boot == "" {
+		return false
+	}
+	if entry, found := c.entries[path]; found {
+		age := now.Sub(entry.CheckedAt)
+		if ok && reusable(before) && entry.Files == before && !entry.CheckedAt.IsZero() && age >= 0 && age < ReuseLimit(path, entry.Files, entry.CheckedAt) {
+			c.reused++
+			return true
+		}
+		delete(c.entries, path)
+		c.dirty = true
+	}
+	return false
+}
+
+func (c *Cache) storeEntry(s discovery.Session, before Files, ok bool, now time.Time, readMode string) {
+	if !ok || c.boot == "" {
+		return
+	}
+	after, stable := Fingerprint(s)
+	if stable && before == after && reusable(after) && Settled(before, now) {
+		c.entries[s.PBPath] = Entry{Files: after, CheckedAt: now, Read: readMode}
+		c.dirty = true
+	}
+}
+
 func (c *Cache) IsStale(s discovery.Session, checkStale func(discovery.Session) (bool, string)) (bool, string) {
 	if c == nil || c.boot == "" || (filepath.Ext(s.PBPath) != ".db" && filepath.Ext(s.PBPath) != ".pb") {
 		return checkStale(s)
 	}
 	before, ok := Fingerprint(s)
 	now := c.now()
-	if entry, found := c.entries[s.PBPath]; found {
-		age := now.Sub(entry.CheckedAt)
-		if ok && reusable(before) && entry.Files == before && !entry.CheckedAt.IsZero() && age >= 0 && age < ReuseLimit(s.PBPath, entry.Files, entry.CheckedAt) {
-			c.reused++
-			return false, "verified-cached"
-		}
-		delete(c.entries, s.PBPath)
-		c.dirty = true
+	if c.lookupEntry(s.PBPath, before, ok, now) {
+		return false, "verified-cached"
 	}
 	c.checked++
 	stale, reason := checkStale(s)
@@ -459,14 +855,58 @@ func (c *Cache) IsStale(s discovery.Session, checkStale func(discovery.Session) 
 	// metadata captured after a concurrent change. Rewrites after this check
 	// invalidate the next lookup, including atomic sidecar replacement, unless
 	// they land in the tick of a change just before it, which Settled rules out.
-	if !stale && ok {
-		after, stable := Fingerprint(s)
-		if stable && before == after && reusable(after) && Settled(before, now) {
-			c.entries[s.PBPath] = Entry{Files: after, CheckedAt: now}
-			c.dirty = true
-		}
+	if !stale {
+		c.storeEntry(s, before, ok, now, "")
 	}
 	return stale, reason
+}
+
+// Check verifies s through check, using a guarded private snapshot for quiet
+// WAL-format databases and returning CheckDeferred when deferred.
+func (c *Cache) Check(s discovery.Session, check func(discovery.Session, func(context.Context, string) (*completeness.Snapshot, error)) (stale bool, deferred bool, reason string)) (CheckStatus, string) {
+	return c.BeginPoll().Check(s, check)
+}
+
+// Check verifies s within poll p, sharing deferral limits with held-refusal
+// re-reads in the same poll.
+func (p *Poll) Check(s discovery.Session, check func(discovery.Session, func(context.Context, string) (*completeness.Snapshot, error)) (stale bool, deferred bool, reason string)) (CheckStatus, string) {
+	var c *Cache
+	if p != nil {
+		c = p.cache
+	}
+	if c == nil || (filepath.Ext(s.PBPath) != ".db" && filepath.Ext(s.PBPath) != ".pb") {
+		stale, deferred, reason := check(s, completeness.ReadSyncSnapshot)
+		if deferred {
+			return CheckDeferred, reason
+		}
+		if stale {
+			return CheckStale, reason
+		}
+		return CheckFresh, reason
+	}
+	before, ok := Fingerprint(s)
+	now := c.now()
+	if c.lookupEntry(s.PBPath, before, ok, now) {
+		return CheckFresh, "verified-cached"
+	}
+	var readMode string
+	read := func(ctx context.Context, path string) (*completeness.Snapshot, error) {
+		snap, mode, err := p.readSyncSnapshot(ctx, path)
+		readMode = mode
+		return snap, err
+	}
+	stale, deferred, reason := check(s, read)
+	if deferred {
+		return CheckDeferred, reason
+	}
+	c.checked++
+	if !stale {
+		c.storeEntry(s, before, ok, now, readMode)
+	}
+	if stale {
+		return CheckStale, reason
+	}
+	return CheckFresh, reason
 }
 
 func (c *Cache) Prune(sessions []discovery.Session) {
@@ -481,6 +921,11 @@ func (c *Cache) Prune(sessions []discovery.Session) {
 		if !present[path] {
 			delete(c.entries, path)
 			c.dirty = true
+		}
+	}
+	for path := range c.deferrals {
+		if !present[path] {
+			delete(c.deferrals, path)
 		}
 	}
 }

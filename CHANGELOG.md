@@ -21,6 +21,8 @@
 
 ### Fixed
 
+- Idle watchers no longer create empty WAL and shared-memory files beside unchanged conversations when a verification check expires.
+
 - agy 1.5.23 conversations can now sync and export when a model response
   carries safety verdicts. The reader previously refused them for unknown
   stored fields. It now preserves the verdicts in offline JSON and verifies

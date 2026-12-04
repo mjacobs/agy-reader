@@ -50,15 +50,35 @@ next connection to open the database makes the commit visible with no change on
 disk. A session whose WAL has content is checked in full on every tick while its
 header cannot be read consistently or its WAL holds unpublished frames. A
 session whose rollback journal has content is always checked in full. Logs
-distinguish `verification: N reused, M checked`;
+distinguish `verification: N reused, M checked (P private, D deferred)`;
 reused checks mean previously verified content with unchanged file metadata,
-not a new content comparison. Both SQLite and legacy `.pb` checks are counted;
-held unsupported sources are excluded. Legacy reuse tracks the source and
+not a new content comparison. Both SQLite and legacy `.pb` checks are counted in
+`reused` and `checked`; held unsupported sources are excluded from those counts,
+while private or deferred reads during held-refusal re-reads are counted in
+`private` and `deferred`. Legacy reuse tracks the source and
 sidecar, and stops if a sibling SQLite file appears. A held unsupported source gets the
 same reuse in memory: after one full read confirms its content is unchanged, it
 is not read again until its file metadata changes or that confirmation expires
 under the rule below. A held source whose WAL or rollback journal has content is
 read on every tick.
+
+On Linux and macOS, when a verification check misses the cache (an expired or
+absent record) or re-reads a held refusal on a quiet WAL-format database, the
+watcher reads a guarded in-memory copy of the main `.db` file instead of
+opening the database through SQLite in place, so unchanged conversations get no
+new `-wal` or `-shm` files and no `-shm` modifications. A `.db` source is quiet
+when its SQLite header is WAL-format (bytes 18 and 19 are both `2`), its `-wal`
+and `-journal` files are absent or empty, its size is at most 128 MiB, and its
+raw metadata has been settled for more than two seconds. On Linux the copy opens
+the file with `O_NOATIME` where permitted and rejects the snapshot if raw source
+metadata changes during the read. Rollback-format databases, sources with WAL or
+journal content, and files above 128 MiB keep the live read. If a quiet-shape
+source changed within two seconds or a writer or reader raced the copy, the
+check is deferred for that poll (counted as skipped, and held refusals stay held
+without refreshing their match timestamp); after three consecutive deferrals of
+the same source, the next check uses the live read and resets the count. Sync
+fetches, provisional refusal captures, `doctor`, one-shot reads, and the paired
+copy verifier always read the database live.
 
 How long a check is reused depends on how long the session had been quiet when
 it was checked, counted from the latest mtime or ctime of the database, a WAL or
@@ -74,7 +94,8 @@ could go unnoticed. ctime is set by the kernel and cannot be set back, so
 backdating a file's mtime cannot lengthen reuse. Entries are discarded
 across reboots or verification-profile/cache-format changes. Only full successful
 checks create entries; errors and incomplete results remain retryable. The cache
-contains paths and file metadata, not transcript content or credentials. It is
+contains paths, file metadata, and an optional `Read` diagnostic (`"private"` or
+`"live"`), not transcript content or credentials. It is
 written atomically with private permissions; missing or damaged cache files cause
 full checks, and write failures leave the watcher working with its memory cache.
 Deleting the cache files is safe. Other platforms retain full checks.

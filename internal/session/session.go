@@ -197,33 +197,53 @@ const (
 	SourceUnreadable
 )
 
+// ErrDeferred reports that reading the source snapshot was deferred because
+// the source changed recently or a writer raced the snapshot copy.
+var ErrDeferred = errors.New("source check deferred")
+
 // CompletenessClassified also reports which class a result falls in.
 // A result is unsupported only on the profile's own refusal
 // (completeness.IsUnsupported); an Unknown result alone is not enough.
 func CompletenessClassified(s discovery.Session) (res completeness.Result, class SourceClass) {
+	return CompletenessClassifiedWith(s, completeness.ReadSyncSnapshot)
+}
+
+// CompletenessClassifiedWith classifies s using read to obtain the snapshot.
+func CompletenessClassifiedWith(s discovery.Session, read func(context.Context, string) (*completeness.Snapshot, error)) (res completeness.Result, class SourceClass) {
+	res, class, _ = completenessClassifiedWith(s, read)
+	return res, class
+}
+
+func completenessClassifiedWith(s discovery.Session, read func(context.Context, string) (*completeness.Snapshot, error)) (res completeness.Result, class SourceClass, deferred bool) {
+	if read == nil {
+		read = completeness.ReadSyncSnapshot
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	snapshot, err := completeness.ReadSyncSnapshot(ctx, s.PBPath)
+	snapshot, err := read(ctx, s.PBPath)
 	if err != nil {
 		res = completeness.Result{State: completeness.Unknown, Reason: err.Error()}
-		if completeness.IsUnsupported(err) {
-			return res, SourceUnsupported
+		if errors.Is(err, ErrDeferred) {
+			return res, SourceUnreadable, true
 		}
-		return res, SourceUnreadable
+		if completeness.IsUnsupported(err) {
+			return res, SourceUnsupported, false
+		}
+		return res, SourceUnreadable, false
 	}
 	// Checked before the sidecar: watch never writes a sidecar for a source
 	// with no persisted identity or a projection the profile refuses
 	// (Fetch), so neither a missing nor an old one is watch work.
 	if err = snapshot.Refusal(); err != nil {
-		return completeness.Result{State: completeness.Unknown, Reason: err.Error()}, SourceUnsupported
+		return completeness.Result{State: completeness.Unknown, Reason: err.Error()}, SourceUnsupported, false
 	}
 	raw, err := os.ReadFile(s.SidecarPath)
 	if err != nil {
-		return completeness.Result{State: completeness.Unknown, Reason: "sidecar unavailable"}, SourceRepairable
+		return completeness.Result{State: completeness.Unknown, Reason: "sidecar unavailable"}, SourceRepairable, false
 	}
 	// With a supported projection, an Unknown here is missing, obsolete or
 	// malformed evidence, which the next verified fetch replaces.
-	return snapshot.CheckAttestation(raw, completeness.ReadAttestation(raw)), SourceRepairable
+	return snapshot.CheckAttestation(raw, completeness.ReadAttestation(raw)), SourceRepairable, false
 }
 
 func FetchDisk(ctx context.Context, conn discovery.Connection, root string, s discovery.Session) (*daemon.Trajectory, error) {
@@ -243,10 +263,20 @@ func FetchDisk(ctx context.Context, conn discovery.Connection, root string, s di
 
 // IsStale rechecks native content and its attestation for both source formats.
 func IsStale(s discovery.Session) (bool, string) {
-	result := Completeness(s)
-	reason := result.Reason
+	stale, _, reason := IsStaleWith(s, completeness.ReadSyncSnapshot)
+	return stale, reason
+}
+
+// IsStaleWith rechecks native content using read to obtain the snapshot.
+// When read returns ErrDeferred, deferred is true and stale is false.
+func IsStaleWith(s discovery.Session, read func(context.Context, string) (*completeness.Snapshot, error)) (stale bool, deferred bool, reason string) {
+	result, _, deferred := completenessClassifiedWith(s, read)
+	if deferred {
+		return false, true, result.Reason
+	}
+	reason = result.Reason
 	if reason == "" {
 		reason = string(result.State)
 	}
-	return result.State != completeness.Verified, reason
+	return result.State != completeness.Verified, false, reason
 }

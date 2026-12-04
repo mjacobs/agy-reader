@@ -91,7 +91,7 @@ func readBoundedSnapshot(ctx context.Context, path string) (*Snapshot, error) {
 	return s, err
 }
 
-func readSnapshot(ctx context.Context, path string, allowTranscript bool) (_ *Snapshot, resultErr error) {
+func readSnapshot(ctx context.Context, path string, allowTranscript bool) (*Snapshot, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -109,7 +109,16 @@ func readSnapshot(ctx context.Context, path string, allowTranscript bool) (_ *Sn
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	return readSnapshotConn(ctx, conn, allowTranscript)
+}
+
+func readSnapshotConn(ctx context.Context, conn *sql.Conn, allowTranscript bool) (_ *Snapshot, resultErr error) {
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("read-only source snapshot: %w", err)
 	}

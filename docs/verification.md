@@ -2,7 +2,12 @@
 
 A successful daemon response can still contain an old in-memory trajectory.
 For supported SQLite sessions, the reader compares a full raw RPC response
-against a read-only database snapshot, including committed WAL data. It also
+against a read-only database snapshot, including committed WAL data. When a watch
+check misses the verification cache or re-reads a held refusal on a quiet
+WAL-format database (see [Watch mode](watch-mode.md)), it reads that snapshot
+from a guarded in-memory copy of the main file rather than opening the source
+in place; sync fetches, `doctor`, and one-shot reads always open the source
+directly. It also
 checks the ordinary RPC response against the supported display projection and
 rechecks the source before writing. Equal step counts and matching timestamps
 alone cannot pass these checks.
