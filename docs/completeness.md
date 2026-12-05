@@ -156,7 +156,7 @@ This index summarizes the active projection, comparison, and source-only rules u
 | `swarm` / `read_board` / `post_message` / `swarm_wait` | `tools155`, `tools156`, `runtime157` | All stay generic (`GENERIC` wrapper) with bounded argument sets and preserved text, output URI, and render info. `swarm` admits `status`, `models` (and `all=true` via `runtime157`), `title`, `kill`, `model`, and `add` (`inherit`/`share`/`branch`, positive `n` or nonempty `tasks`, `fork`); failed mid-turn `model`/`add` errors and canceled `coordinator` branch forks have bounded rules (`tools156`). `read_board` admits empty args, `status=true`, `since`/`limit` combinations, and single/list `seqs`; `post_message` requires nonempty `text`; `swarm_wait` admits `since` and boolean `mentions_only`. |
 | `call_mcp_tool` | `tools158` | Completed `call_mcp_tool` with `McpTool` payload (`server_name`, `tool_call`, `result_string`) projects to native `MCP_TOOL` (`tools158`); matching `call_id` and JSON arguments are required, with optional `TYPE_EFFECTIVE_GRANT` paired `permissions`/`completed_interactions` kept on the cloned step. User-configured deny-rule `ERROR` stays generic with its exact resource error (`tools158`); historical embedded `gemini_coder.Step` outer-error pass-through remains supported. |
 | `mcp_<server>_<tool>` (T3 Code ACP) | `acp1516` | Stays generic. Payload-free `DONE` (timestamped result) and `ERROR` (repeated error, render-only result) calls with `toolSummary` keep a `TYPE_DEFAULT_FALLBACK` approval whose `<server>/<tool>` target rebuilds the tool name. |
-| `enter_plan_mode` / `exit_plan_mode` / `run_workflow` | `workflow159` | All stay generic (`GENERIC` wrapper). Completed `enter_plan_mode` (`reason`) and `exit_plan_mode` (`plan`) require `DONE` and timestamped body (`Plan mode is on.` / `Plan mode is off.`). `run_workflow` requires `Description`, either `Script` or verbatim `ScriptPath`, optional verbatim `Cwd`, JSON-object `Args`, or `WaitMsBeforeAsync=10000`, and either `DONE` timestamped completion output or `ERROR` matching `workflow execution failed (line N): ...` with `step_render_info`. Child `ToolSourceMetadata.title` (field 4) is preserved. |
+| `enter_plan_mode` / `exit_plan_mode` / `run_workflow` | `workflow159` | All stay generic (`GENERIC` wrapper). Completed `enter_plan_mode` (`reason`) and `exit_plan_mode` (`plan`) require `DONE` and the body `Plan mode is on.` / `Plan mode is off.`, after `Created At` and `Completed At` lines or, from agy 1.5.24 (`plans1524`), alone. `run_workflow` requires `Description`, either `Script` or verbatim `ScriptPath`, optional verbatim `Cwd`, JSON-object `Args`, or `WaitMsBeforeAsync=10000`, and either `DONE` timestamped completion output or `ERROR` matching `workflow execution failed (line N): ...` with `step_render_info`. Child `ToolSourceMetadata.title` (field 4) is preserved. |
 | `send_message` | `history2`, `sendmessage149` | Stays generic (`GENERIC` wrapper). Completed `SendMessage` payload calls require nonempty matching `Recipient`/`Message` (no `Priority`) and add `recipient`/`recipient_name` metadata (`sendmessage149`). `INVALID` `Priority: high` additional-property rejections stay generic unchanged (`sendmessage149`). Historical payload-free `DONE` calls keep `Message`/`Priority`/`Recipient` bounds (`history2`). |
 | Checkpoints & media | `compaction146`, `replay147`, `media149`, `media1410`, `parentmsgs1410`, `images155` | Native `CortexStepCheckpoint` retains `captured_user_requests` (text + `Media`, `compaction146`), `captured_parent_messages` (`parentmsgs1410`), and `CheckpointConfig` settings (`context_window`, `max_user_request_media_tokens`). `CortexStepPlannerResponse.media` and `GenericStepResult.result_value` are declared (`media149`); populated `result_value` still fails closed. Image `read_file` accepts inline JPEG/PNG/WebP (`replay147`), downscaled `image/png` stored as `image/jpeg` (`media1410`), and two-timestamp headers (`images155`). |
 | Declared source-only fields | `planner50`, `prompt23`, `legacychoices156` | Three bounded historical allowances dropped by daemon RPC: (1) `CascadePlannerConfig` field 50 (`ContextEngineConfig`, empty or varint fields 2/4=0) at `generator_metadata[].planner_config` and `executor_metadatas[].cascade_config.planner_config` (`planner50`); (2) `ChatMessagePrompt` field 23 (`google.protobuf.Struct` shape matching a `GREP_SEARCH` step) on `CortexStepGeneratorMetadata.chat_model.message_prompts[]` (`prompt23`); (3) retired `SubagentModelOption` fields 1 (`name`) and 2 (`model`) in `invoke_subagent.model_options.options[]` when omitted by RPC (`legacychoices156`). All three remain hashed in `sourceDigest` and recorded under `sourceOnly` / `sourceOnlyFields`. |
@@ -2014,3 +2014,33 @@ namespaces, and an `Any` payload of either type is refused rather than
 decoded without its fields. RPC validation now also checks enum names inside a declared
 extension key. Strict sync compares the saved verdicts, and offline JSON
 retains them. Any other extension remains unknown.
+
+### Customization scope and plan-mode results in agy 1.5.24
+
+The `scope1524` profile retains the customization scope that agy 1.5.24
+saves on every loaded customization. In the release exercise, each of the
+162 `ExecutorMetadata.loaded_customizations.customizations` entries stored
+`LoadedCustomization.customization_scope` (field 10, enum
+`CustomizationScope`) with value 1 (`CUSTOMIZATION_SCOPE_USER_GLOBAL`). Both
+RPC verbosities returned it as `customizationScope`. The reader takes the
+field from the
+[verified 1.5.24 schema](../artifacts/proto-snapshots/agy-1.5.24-4ac9bb6eb481/snapshot.json);
+the enum was already declared. Strict sync compares the saved scope, and
+offline JSON retains it. The release also adds `Status` values 5
+(`STATUS_FORCE_DISABLED`) and 6 (`STATUS_DEMOTED`) to the same message. No
+conversation stored them, so they remain unsupported.
+
+The same profile declares presence for `CortexStepPlannerResponse.raw_thinking`
+(field 16) and `ChatMessagePrompt.raw_thinking` (field 17), which agy 1.5.24
+made `optional`. An explicitly empty raw-thinking string is now kept in offline
+JSON and compared in strict sync, instead of decoding as absent. No conversation
+in the audited corpus stored either field, and no daemon response presented
+`rawThinking`.
+
+The `plans1524` profile accepts completed `enter_plan_mode` and
+`exit_plan_mode` calls whose saved result is only `Plan mode is on.` or
+`Plan mode is off.`. Earlier releases saved the same text after
+`Created At` and `Completed At` lines; agy 1.5.24 saved one `enter_plan_mode`
+and three `exit_plan_mode` results without them, and both RPC verbosities
+returned the bare text. Every other condition of the `workflow159` rule
+still applies, and a single timestamp line or any other text is refused.

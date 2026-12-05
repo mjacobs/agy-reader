@@ -18,6 +18,7 @@ if descriptor_pb2 is not None:
     import generate_search1518
     import generate_ide236
     import generate_safety1523
+    import generate_scope1524
     import generate_messages1519
     import generate_features1513
     import generate_refs1511
@@ -29,7 +30,7 @@ class Workflow159(unittest.TestCase):
     def production(self):
         bundle = descriptor_pb2.FileDescriptorSet.FromString(gzip.decompress(
             (REPO / 'internal/completeness/schema.pb.gz').read_bytes()))
-        bundle = generate_messages1519.strip(generate_ide236.strip(generate_safety1523.strip(bundle)))
+        bundle = generate_messages1519.strip(generate_ide236.strip(generate_safety1523.strip(generate_scope1524.strip(bundle))))
         bundle = generate_search1518.strip(bundle)
         bundle = generate_config1517.strip(generate_subagents1518.strip(bundle))
         bundle = generate_snapshot1515.strip(generate_steps1516.strip(bundle))

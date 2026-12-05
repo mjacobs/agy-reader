@@ -23,6 +23,14 @@
 
 - Idle watchers no longer create empty WAL and shared-memory files beside unchanged conversations when a verification check expires.
 
+- agy 1.5.24 conversations that load skills, rules or other customizations
+  can now sync and export. The reader refused them for an unknown stored
+  field: the scope agy now saves on each loaded customization. Plan-mode
+  steps whose saved result no longer carries timestamps no longer block
+  offline export or sync. An explicitly empty raw-thinking value, which
+  1.5.24 can now save, is kept rather than dropped. See the
+  [1.5.24 compatibility audit](docs/compatibility/agy-1.5.24.md).
+
 - agy 1.5.23 conversations can now sync and export when a model response
   carries safety verdicts. The reader previously refused them for unknown
   stored fields. It now preserves the verdicts in offline JSON and verifies

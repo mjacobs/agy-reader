@@ -52,6 +52,7 @@ EXPECTED_MODULES = (
     "generate_messages1519",
     "generate_ide236",
     "generate_safety1523",
+    "generate_scope1524",
 )
 
 

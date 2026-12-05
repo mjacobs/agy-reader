@@ -27,6 +27,10 @@ func qualifyWorkflow159(step, generic, result protoreflect.Message) error {
 		}
 		plan, _ := genericArg(generic, argument)
 		body, ok := timestampedBody159(text)
+		// agy 1.5.24 saves the bare result, without the two timestamp lines.
+		if !ok && text == expected {
+			body, ok = text, true
+		}
 		if statusName(step) != "CORTEX_STEP_STATUS_DONE" ||
 			!onlyFields(step, fieldSet("type", "status", "metadata", "generic")) ||
 			!onlyFields(result, fieldSet("result", "full_output_uri")) ||

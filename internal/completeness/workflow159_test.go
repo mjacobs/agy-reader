@@ -22,7 +22,7 @@ func workflow159Pair(t *testing.T, name string) (string, string) {
 }
 
 func TestWorkflow159CapturedPresentations(t *testing.T) {
-	for _, name := range []string{"enter-plan", "exit-plan", "inline", "agents", "failed"} {
+	for _, name := range []string{"enter-plan", "exit-plan", "enter-plan-1524", "exit-plan-1524", "inline", "agents", "failed"} {
 		t.Run(name, func(t *testing.T) {
 			raw, shown := workflow159Pair(t, name)
 			path := filepath.Join(t.TempDir(), "source.db")
@@ -69,7 +69,13 @@ func TestWorkflow159RejectsUnqualifiedShapes(t *testing.T) {
 		{"array args", "inline", func(s map[string]any) { setArgument(s, "Args", "[]", json.RawMessage(`[]`)) }},
 		{"wrong result", "inline", func(s map[string]any) { result159(s)["result"] = "Workflow completed." }},
 		{"no output URI", "inline", func(s map[string]any) { delete(result159(s), "fullOutputUri") }},
-		{"wrong plan result", "exit-plan", func(s map[string]any) { result159(s)["result"] = "Plan mode is off." }},
+		{"wrong plan result", "exit-plan", func(s map[string]any) { result159(s)["result"] = "Plan mode is on." }},
+		{"one plan timestamp", "exit-plan", func(s map[string]any) {
+			result159(s)["result"] = "Completed At: 2026-11-14T13:36:34-08:00\nPlan mode is off."
+		}},
+		{"bare result of the other tool", "exit-plan-1524", func(s map[string]any) { result159(s)["result"] = "Plan mode is on." }},
+		{"bare result with newline", "exit-plan-1524", func(s map[string]any) { result159(s)["result"] = "Plan mode is off.\n" }},
+		{"bare result without output URI", "enter-plan-1524", func(s map[string]any) { delete(result159(s), "fullOutputUri") }},
 		{"empty reason", "enter-plan", func(s map[string]any) { setArgument(s, "reason", "", json.RawMessage(`""`)) }},
 		{"different errors", "failed", func(s map[string]any) { s["error"].(map[string]any)["fullError"] = "different" }},
 		{"no failure display", "failed", func(s map[string]any) { delete(result159(s), "stepRenderInfo") }},
