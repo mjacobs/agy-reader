@@ -58,13 +58,12 @@ func DetectSurface(root string) Surface {
 	return SurfaceCLI
 }
 
-// isDefaultIDELocation reports whether root is the default IDE store, by its
-// spelling or by the directory it resolves to. A store is identified by its
-// real directory: another path to it, such as the default CLI path linked to
-// the IDE store, names the same store, which the IDE daemon serves. The real
-// directory must itself sit at the default IDE location (after resolving the
-// links above it), so a default IDE path that links to another store does
-// not make that other store the IDE's.
+// isDefaultIDELocation reports whether root names the default IDE location
+// directly or reaches it through symlinks. A root whose real directory sits at
+// the default IDE location is the IDE's store. If the IDE location is itself a
+// symlink, the root's chain of links must pass through that link: comparing
+// resolved directories alone would make a default IDE path that links to
+// another store (such as the CLI store) claim that store for the IDE.
 func isDefaultIDELocation(root, ideRoot string) bool {
 	if filepath.Clean(root) == ideRoot {
 		return true
@@ -81,7 +80,54 @@ func isDefaultIDELocation(root, ideRoot string) bool {
 	if err != nil {
 		return false
 	}
-	return resolved == filepath.Join(parent, filepath.Base(ideRoot))
+	ideLocation := filepath.Join(parent, filepath.Base(ideRoot))
+	if resolved == ideLocation {
+		return true
+	}
+
+	seen := make(map[string]bool)
+	for {
+		// A link target may end in a separator or a "." element
+		// ("antigravity/", "antigravity/."); drop them so the last element
+		// names the link itself rather than the directory it resolves to.
+		for {
+			trimmed := strings.TrimRight(abs, string(filepath.Separator))
+			if trimmed == "" {
+				trimmed = string(filepath.Separator)
+			}
+			// Remove a trailing "." as text: filepath.Dir would also clean
+			// any ".." lexically, which the walk leaves to EvalSymlinks.
+			if strings.HasSuffix(trimmed, string(filepath.Separator)+".") {
+				trimmed = trimmed[:len(trimmed)-1]
+			}
+			if trimmed == abs {
+				break
+			}
+			abs = trimmed
+		}
+		dir, name := filepath.Split(abs)
+		dir, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return false
+		}
+		path := filepath.Join(dir, name)
+		if path == ideLocation {
+			return true
+		}
+		if seen[path] {
+			return false
+		}
+		seen[path] = true
+		target, err := os.Readlink(path)
+		if err != nil {
+			return false
+		}
+		abs = target
+		if !filepath.IsAbs(target) {
+			// Leave any ".." in the target for EvalSymlinks to interpret.
+			abs = filepath.Dir(path) + string(filepath.Separator) + target
+		}
+	}
 }
 
 // IDELogsDir returns the Antigravity IDE's log directory for this OS,
