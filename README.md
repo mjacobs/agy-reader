@@ -20,10 +20,12 @@ read, search, commit, or feed to other tools.
 
 ```bash
 agy-reader --list
-agy-reader export-offline --out=transcript.md ~/.gemini/antigravity-cli/conversations/SESSION_ID.db
+ls ~/.gemini/antigravity-cli/conversations/SESSION_ID.*
+agy-reader export-offline --out=transcript.md /path/to/session-file
 ```
 
-`SESSION_ID` is a conversation id from the list.
+`SESSION_ID` is a conversation id from the list. Replace `/path/to/session-file`
+with the `.db` file shown by `ls`, or the `.pb` file for an older conversation.
 
 ## What a transcript looks like
 
@@ -134,10 +136,13 @@ agy-reader --list
 
 ### Offline export
 
-Export a session file directly. Nothing else needs to be running:
+Export a session file directly. Nothing else needs to be running.
+Use an id from `agy-reader --list` and replace `/path/to/session-file` with
+the matching filename. Current conversations end in `.db` and older ones end in `.pb`.
 
 ```bash
-agy-reader export-offline ~/.gemini/antigravity-cli/conversations/SESSION_ID.db
+ls ~/.gemini/antigravity-cli/conversations/SESSION_ID.*
+agy-reader export-offline /path/to/session-file
 agy-reader export-offline --format=json ~/.gemini/antigravity/conversations/SESSION_ID.db
 agy-reader export-offline --with-children --out=transcript.md /path/to/session.db
 ```
