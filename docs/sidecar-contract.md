@@ -20,7 +20,9 @@ for step timestamps.
 
 ## Machine-enforceable JSON schema & contract verification
 
-The sidecar format and the `agyReader` metadata block are formally defined by a [Draft 2020-12 JSON Schema](../schema/trajectory-sidecar.schema.json).
+Consumers should use [schema/trajectory-sidecar.schema.json](../schema/trajectory-sidecar.schema.json)
+as the Draft 2020-12 JSON Schema for the sidecar format and the `agyReader`
+metadata block. The CLI embeds a byte-identical copy from `internal/contract/`.
 
 Consumers and local CI pipelines can verify that recorded sidecars adhere to the schema before release:
 

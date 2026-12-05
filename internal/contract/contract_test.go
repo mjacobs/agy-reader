@@ -1,6 +1,7 @@
 package contract_test
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,17 @@ import (
 
 	"github.com/mjacobs/agy-reader/internal/contract"
 )
+
+func TestPublishedSchemaMatchesEmbeddedSchema(t *testing.T) {
+	path := filepath.Join("..", "..", "schema", "trajectory-sidecar.schema.json")
+	published, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(published, contract.SchemaBytes) {
+		t.Fatalf("%s differs from the embedded trajectory-sidecar.schema.json", path)
+	}
+}
 
 func TestRecordedRenderFixturesValidateAgainstSchema(t *testing.T) {
 	testdataDir := filepath.Join("..", "render", "testdata")
