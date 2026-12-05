@@ -257,11 +257,38 @@ func TestRunListDefaultRootsWarnsOnUnreadableT3WhenCLINotCreatedYet(t *testing.T
 		t.Skip("the current account can stat through a mode-000 directory")
 	}
 
+	// The CLI root does not exist yet, so no store was read: the listing
+	// fails instead of reporting an empty store, after warning about the
+	// unreadable one.
 	var out, msg bytes.Buffer
-	if err := Run([]string{"--list"}, &out, &msg); err != nil {
-		t.Fatalf("bare --list failed: %v\nstderr:\n%s", err, msg.String())
+	if err := Run([]string{"--list"}, &out, &msg); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("bare --list = %v, want permission denied\nstderr:\n%s", err, msg.String())
 	}
 	if !strings.Contains(msg.String(), "warning:") || !strings.Contains(msg.String(), t3Root) {
 		t.Fatalf("expected warning naming unreadable store %s, got:\n%s", t3Root, msg.String())
+	}
+}
+
+// A T3 Code-only install whose conversations/ cannot be read lists nothing:
+// the absent CLI root kept for watch mode does not count as a readable store.
+func TestRunListDefaultRootsFailsWhenOnlyT3ConversationsUnreadable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
+	conv := filepath.Join(home, ".t3", "userdata", "providers", "antigravity", "abcd", "antigravity-acp", "conversations")
+	if err := os.MkdirAll(conv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(conv, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(conv, 0o755) })
+	if _, err := os.ReadDir(conv); err == nil {
+		t.Skip("the current account can read a mode-000 directory")
+	}
+
+	var out, msg bytes.Buffer
+	if err := Run([]string{"--list"}, &out, &msg); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("bare --list = %v, want permission denied\nstderr:\n%s", err, msg.String())
 	}
 }

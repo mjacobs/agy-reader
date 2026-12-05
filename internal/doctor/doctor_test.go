@@ -838,3 +838,32 @@ func TestRunDoctorBoundsStalledACPDaemonIdentification(t *testing.T) {
 		t.Fatalf("doctor took %v with a stalled listener, want about %v", elapsed, doctorDiscoveryTimeout)
 	}
 }
+
+// The absent CLI root kept for watch mode must not make doctor healthy when
+// the only installed store cannot be read.
+func TestRunDoctorFailsWhenOnlyExistingStoreUnreadable(t *testing.T) {
+	t.Setenv("PATH", "")
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	home := t.TempDir()
+	conv := filepath.Join(home, ".t3", "userdata", "providers", "antigravity", "abcd", "antigravity-acp", "conversations")
+	if err := os.MkdirAll(conv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(conv, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(conv, 0o755) })
+	if _, err := os.ReadDir(conv); err == nil {
+		t.Skip("the current account can read a mode-000 directory")
+	}
+	roots := discovery.DefaultStoreRootsUnder(home)
+	if len(roots) != 2 {
+		t.Fatalf("DefaultStoreRootsUnder = %v, want the absent CLI root and the T3 Code store", roots)
+	}
+
+	var buf bytes.Buffer
+	if code := RunTo(&buf, roots, false); code != 1 {
+		t.Fatalf("doctor exit = %d, want 1:\n%s", code, buf.String())
+	}
+}

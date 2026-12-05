@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,6 +63,7 @@ type Report struct {
 	PinnedURL                             string            // ANTIGRAVITY_DAEMON_URL value, if the user pinned one
 	CSRFFound                             bool              // a CSRF token was discovered (or pinned) for the daemon
 	ACPDiscoveryErr                       error             // actionable T3 daemon discovery failure
+	Absent                                bool              // the root does not exist on disk
 	PinnedCSRF                            bool              // ANTIGRAVITY_CSRF_TOKEN is explicitly pinned
 	AuthRejected                          bool              // reachable CLI endpoint rejected a read-only RPC
 	AgyVer                                string            // "" when agy not found
@@ -102,6 +104,7 @@ func WriteReport(w io.Writer, r Report) int {
 func WriteMultiReport(w io.Writer, reports []Report, explicit bool) int {
 	multi := len(reports) > 1
 	unhealthy := 0
+	present, unhealthyPresent := 0, 0
 	authRejected := false
 	for i, r := range reports {
 		if multi {
@@ -110,12 +113,25 @@ func WriteMultiReport(w io.Writer, reports []Report, explicit bool) int {
 			}
 			fmt.Fprintf(w, "%s:\n", r.Root)
 		}
-		if WriteReportBody(w, r) > 0 {
+		bad := WriteReportBody(w, r) > 0
+		if bad {
 			unhealthy++
+		}
+		if !r.Absent {
+			present++
+			if bad {
+				unhealthyPresent++
+			}
 		}
 		authRejected = authRejected || r.AuthRejected || r.Incomplete > 0 || r.Unknown > 0 || r.SavedUnverified > 0 || r.UnreadableSidecars > 0
 	}
 	fail := unhealthy == len(reports)
+	// A default root that does not exist yet (such as the CLI root kept for
+	// watch mode) is no evidence of health: with any store on disk, fail when
+	// every existing store is unhealthy.
+	if present > 0 {
+		fail = unhealthyPresent == present
+	}
 	if explicit {
 		fail = unhealthy > 0
 	}
@@ -632,6 +648,9 @@ func BuildReport(root string) Report {
 		AgyVer:      AgyVersion(),
 		PinnedURL:   strings.TrimSpace(os.Getenv("ANTIGRAVITY_DAEMON_URL")),
 		PinnedCSRF:  pinnedCSRF,
+	}
+	if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
+		r.Absent = true
 	}
 	if conn, err := ReachableDaemonConnection(root); err == nil {
 		r.DaemonURL = conn.BaseURL

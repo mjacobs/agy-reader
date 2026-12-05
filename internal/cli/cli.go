@@ -308,7 +308,10 @@ func RunListToPolicy(out, msg io.Writer, roots []string, includeImplicit, skipUn
 			}
 			return err
 		}
-		read++
+		// An absent store lists nothing and proves nothing was readable.
+		if _, statErr := os.Stat(root); statErr == nil || !errors.Is(statErr, fs.ErrNotExist) {
+			read++
+		}
 		surface := discovery.DetectSurface(root)
 		for _, s := range found {
 			sessions = append(sessions, ListedSession{Session: s, Surface: surface})

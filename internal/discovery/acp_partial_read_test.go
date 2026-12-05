@@ -193,3 +193,44 @@ func TestDefaultStoreRootsUnderKeepsCLIFallbackWhenT3ConversationsUnreadable(t *
 		t.Fatalf("DefaultStoreRootsUnder = %v, want %v", got, want)
 	}
 }
+
+// A file where conversations/ belongs, or a store that can be read but not
+// searched, cannot stand in for the default CLI root either.
+func TestDefaultStoreRootsUnderKeepsCLIFallbackWhenT3StoreUnusable(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, store string)
+	}{
+		{"conversations is a file", func(t *testing.T, store string) {
+			if err := os.WriteFile(filepath.Join(store, "conversations"), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"store readable but not searchable", func(t *testing.T, store string) {
+			if err := os.Mkdir(filepath.Join(store, "conversations"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(store, 0o400); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(store, 0o755) })
+			if _, err := os.ReadDir(filepath.Join(store, "conversations")); err == nil {
+				t.Skip("the current account can search a mode-0400 directory")
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			cli := filepath.Join(home, DefaultRootSubpath)
+			store := filepath.Join(home, acpProvidersSubpath, "abcd", "antigravity-acp")
+			if err := os.MkdirAll(store, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, store)
+			got := DefaultStoreRootsUnder(home)
+			if want := []string{cli, store}; !slices.Equal(got, want) {
+				t.Fatalf("DefaultStoreRootsUnder = %v, want %v", got, want)
+			}
+		})
+	}
+}
