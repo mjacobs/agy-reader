@@ -81,6 +81,40 @@ replace example.org/unlicensed => ./unlicensed
 	if !bytes.Contains(failure.Stderr, []byte("no license file for example.org/unlicensed v0.0.0")) {
 		t.Fatalf("unexpected license error: %s", failure.Stderr)
 	}
+
+	workspace := filepath.Join(other, "workspace")
+	app := filepath.Join(workspace, "app")
+	lib := filepath.Join(workspace, "lib")
+	for _, dir := range []string{app, lib} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("workspace/go.work", "go 1.18\n\nuse (\n\t./app\n\t./lib\n)\n")
+	write("workspace/app/go.mod", "module example.org/app\n\ngo 1.18\n")
+	write("workspace/app/app.go", "package app\nimport _ \"example.org/lib\"\n")
+	write("workspace/lib/go.mod", "module example.org/lib\n\ngo 1.18\n")
+	write("workspace/lib/lib.go", "package lib\n")
+	const libLicense = "License notice for the workspace library.\n"
+	write("workspace/lib/LICENSE", libLicense)
+	t.Setenv("GOWORK", filepath.Join(workspace, "go.work"))
+	got := output(licenses(app, "."))
+	const libSection = "\nexample.org/lib: LICENSE\n================================================================================\n\n" + libLicense
+	if !bytes.Contains(got, []byte(libSection)) {
+		t.Fatalf("missing workspace library license section in output with headers:\n%s", headers(bytes.Split(got, []byte("\n"))))
+	}
+
+	if err := os.Remove(filepath.Join(lib, "LICENSE")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = licenses(app, ".").Output()
+	failure, ok = err.(*exec.ExitError)
+	if !ok {
+		t.Fatalf("expected the unlicensed workspace dependency to fail the script, got %v", err)
+	}
+	if !bytes.Contains(failure.Stderr, []byte("no license file for example.org/lib in ")) {
+		t.Fatalf("unexpected workspace license error: %s", failure.Stderr)
+	}
 }
 
 // firstDifference describes the first line where two outputs differ, with

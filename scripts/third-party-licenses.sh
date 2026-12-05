@@ -5,9 +5,10 @@
 # Usage: GOOS=linux GOARCH=amd64 scripts/third-party-licenses.sh ./cmd/agy-reader
 #
 # GOOS and GOARCH select the dependency set, which differs by platform. The
-# module files are read from the Go module cache, so run `go mod download`
-# (or any build) first. A dependency with no license file is an error: a
-# release archive must not ship without its notice.
+# module files are read from the Go module cache or local module directories.
+# Run `go mod download` (or any build) first to populate the cache. A dependency
+# with no license file is an error: a release archive must not ship without its
+# notice.
 set -eu
 
 package=${1:?usage: third-party-licenses.sh PACKAGE}
@@ -38,14 +39,20 @@ deps=$(go list -deps -f "{{with .Module}}{{.Path}}${tab}{{.Version}}${tab}{{.Dir
 modules=$(printf '%s\n' "$deps" | sort -u)
 [ -n "$modules" ] || { echo "third-party-licenses: no modules found for $package" >&2; exit 1; }
 
-printf '%s\n' "$modules" | while IFS="$tab" read -r path version dir; do
+# Split the tabs explicitly so an empty workspace module version keeps its field.
+printf '%s\n' "$modules" | while IFS= read -r module; do
+	path=${module%%"$tab"*}
 	[ "$path" = "$main" ] && continue
-	[ -d "$dir" ] || { echo "third-party-licenses: $path $version is not in the module cache" >&2; exit 1; }
+	version_and_dir=${module#*"$tab"}
+	version=${version_and_dir%%"$tab"*}
+	dir=${version_and_dir#*"$tab"}
+	name=$path${version:+ $version}
+	[ -d "$dir" ] || { echo "third-party-licenses: $name is not in the module cache" >&2; exit 1; }
 	found=0
 	for file in "$dir"/LICENSE* "$dir"/LICENCE* "$dir"/COPYING* "$dir"/NOTICE* "$dir"/PATENTS*; do
 		[ -f "$file" ] || continue
 		found=1
-		section "$path $version: $(basename "$file")" "$file"
+		section "$name: $(basename "$file")" "$file"
 	done
-	[ "$found" = 1 ] || { echo "third-party-licenses: no license file for $path $version in $dir" >&2; exit 1; }
+	[ "$found" = 1 ] || { echo "third-party-licenses: no license file for $name in $dir" >&2; exit 1; }
 done
