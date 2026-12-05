@@ -649,9 +649,7 @@ func BuildReport(root string) Report {
 		PinnedURL:   strings.TrimSpace(os.Getenv("ANTIGRAVITY_DAEMON_URL")),
 		PinnedCSRF:  pinnedCSRF,
 	}
-	if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
-		r.Absent = true
-	}
+
 	if conn, err := ReachableDaemonConnection(root); err == nil {
 		r.DaemonURL = conn.BaseURL
 		client := session.NewDaemonClient(root, conn)
@@ -670,6 +668,10 @@ func BuildReport(root string) Report {
 	}
 	PopulateSidecarCoverage(&r, root)
 	r.WatchRunning, r.WatchKnown = WatchRunningForRoot(root)
+	// Checked last, so a store created while doctor ran counts as present.
+	if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
+		r.Absent = true
+	}
 	return r
 }
 

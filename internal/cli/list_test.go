@@ -3,11 +3,14 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mjacobs/agy-reader/internal/discovery"
 )
 
 // Single-root --list output is a live contract with existing CLI users'
@@ -290,5 +293,44 @@ func TestRunListDefaultRootsFailsWhenOnlyT3ConversationsUnreadable(t *testing.T)
 	var out, msg bytes.Buffer
 	if err := Run([]string{"--list"}, &out, &msg); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("bare --list = %v, want permission denied\nstderr:\n%s", err, msg.String())
+	}
+}
+
+// A store that listed sessions was read, even if it is gone by the time the
+// listing finishes.
+func TestRunListToPolicyCountsStoreThatMovedAfterListing(t *testing.T) {
+	healthy := t.TempDir()
+	seedPB(t, healthy, "conversations", "moved-session", time.Now())
+	moved := healthy + ".moved"
+	orig := listSessionsForDisplayHook
+	t.Cleanup(func() { listSessionsForDisplayHook = orig })
+	listSessionsForDisplayHook = func(root string, includeImplicit bool) ([]discovery.Session, error) {
+		found, err := orig(root, includeImplicit)
+		if err == nil && root == healthy {
+			if renameErr := os.Rename(healthy, moved); renameErr != nil {
+				t.Fatal(renameErr)
+			}
+			t.Cleanup(func() { _ = os.Rename(moved, healthy) })
+		}
+		return found, err
+	}
+	unreadable := filepath.Join(t.TempDir(), "absent-then-error")
+	listSessionsForDisplayHook = wrapUnreadable(listSessionsForDisplayHook, unreadable)
+
+	var out, msg bytes.Buffer
+	if err := RunListToPolicy(&out, &msg, []string{healthy, unreadable}, false, true); err != nil {
+		t.Fatalf("RunListToPolicy = %v, want the listed session\nstderr:\n%s", err, msg.String())
+	}
+	if !strings.Contains(out.String(), "moved-session") {
+		t.Fatalf("missing listed session:\n%s", out.String())
+	}
+}
+
+func wrapUnreadable(next func(string, bool) ([]discovery.Session, error), unreadable string) func(string, bool) ([]discovery.Session, error) {
+	return func(root string, includeImplicit bool) ([]discovery.Session, error) {
+		if root == unreadable {
+			return nil, fmt.Errorf("stat root: %w", os.ErrPermission)
+		}
+		return next(root, includeImplicit)
 	}
 }

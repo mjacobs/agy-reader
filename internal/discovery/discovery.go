@@ -150,7 +150,7 @@ func DefaultStoreRootsUnder(home string) []string {
 }
 
 // storeReadable reports whether root and its conversations/ directory, when
-// present, can be listed. A store whose top level opens but whose
+// present, can be listed and searched. A store whose top level opens but whose
 // conversations/ cannot be listed (no permission, or a file in its place)
 // cannot stand in for the default CLI root.
 func storeReadable(root string) bool {
@@ -162,10 +162,17 @@ func storeReadable(root string) bool {
 			}
 			return false
 		}
-		_, err = f.Readdirnames(1)
+		names, err := f.Readdirnames(1)
 		_ = f.Close()
 		if err != nil && !errors.Is(err, io.EOF) {
 			return false
+		}
+		// Listing needs read permission, reaching an entry needs search
+		// permission too.
+		if len(names) > 0 {
+			if _, err := os.Lstat(filepath.Join(dir, names[0])); err != nil {
+				return false
+			}
 		}
 	}
 	return true

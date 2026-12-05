@@ -206,6 +206,22 @@ func TestDefaultStoreRootsUnderKeepsCLIFallbackWhenT3StoreUnusable(t *testing.T)
 				t.Fatal(err)
 			}
 		}},
+		{"conversations readable but not searchable", func(t *testing.T, store string) {
+			conv := filepath.Join(store, "conversations")
+			if err := os.Mkdir(conv, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(conv, "example.pb"), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(conv, 0o400); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(conv, 0o755) })
+			if _, err := os.Lstat(filepath.Join(conv, "example.pb")); err == nil {
+				t.Skip("the current account can search a mode-0400 directory")
+			}
+		}},
 		{"store readable but not searchable", func(t *testing.T, store string) {
 			if err := os.Mkdir(filepath.Join(store, "conversations"), 0o755); err != nil {
 				t.Fatal(err)

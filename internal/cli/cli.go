@@ -299,7 +299,7 @@ func RunListToPolicy(out, msg io.Writer, roots []string, includeImplicit, skipUn
 	read := 0
 	var lastErr error
 	for _, root := range roots {
-		found, err := ListSessionsForDisplay(root, includeImplicit)
+		found, err := listSessionsForDisplayHook(root, includeImplicit)
 		if err != nil {
 			if skipUnreadable {
 				fmt.Fprintf(msg, "warning: skipping unreadable store %s: %v\n", root, err)
@@ -308,8 +308,9 @@ func RunListToPolicy(out, msg io.Writer, roots []string, includeImplicit, skipUn
 			}
 			return err
 		}
-		// An absent store lists nothing and proves nothing was readable.
-		if _, statErr := os.Stat(root); statErr == nil || !errors.Is(statErr, fs.ErrNotExist) {
+		// An absent store lists nothing and proves nothing was readable; a
+		// store that listed sessions was read even if it moved since.
+		if _, statErr := os.Stat(root); len(found) > 0 || statErr == nil || !errors.Is(statErr, fs.ErrNotExist) {
 			read++
 		}
 		surface := discovery.DetectSurface(root)
@@ -342,6 +343,9 @@ func RunListToPolicy(out, msg io.Writer, roots []string, includeImplicit, skipUn
 	fmt.Fprintf(msg, "\n(* = sidecar present)\n")
 	return nil
 }
+
+// listSessionsForDisplayHook is ListSessionsForDisplay, replaceable in tests.
+var listSessionsForDisplayHook = ListSessionsForDisplay
 
 func ListSessionsForDisplay(root string, includeImplicit bool) ([]discovery.Session, error) {
 	if includeImplicit {
