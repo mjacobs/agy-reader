@@ -51,6 +51,11 @@ jobs:
             exit 1
           fi
 
+      - name: Download the module graph
+        # As in CI: TestThirdPartyLicensesWorkspace lists packages offline inside a
+        # go.work and needs every module go.mod names in the cache.
+        run: go mod download
+
       - name: Go tests
         run: go test -count=1 ./...
 
