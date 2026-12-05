@@ -94,6 +94,12 @@ func acpModernPermissions1516(step, generic, payload protoreflect.Message, name 
 		target := tool143Get(payload, "command_line").String()
 		return command == target && acpApproval1516(step, generic, acpCommandKind1516(target, tool143Get(payload, "shell_name").String()))
 	case "exa.cortex.core.tools.FileEdit":
+		// Observed ACP FileEdit calls omit both shared metadata arguments.
+		_, hasAction := genericArg(generic, "toolAction")
+		_, hasSummary := genericArg(generic, "toolSummary")
+		if hasAction || hasSummary {
+			return false
+		}
 		path, _ := genericArg(generic, "Path")
 		target := tool143Get(payload, "path").String()
 		tool := genericToolName(step)

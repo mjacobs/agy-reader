@@ -45,6 +45,7 @@ func TestACP1516Captures(t *testing.T) {
 			// The permission records stay on the presented step and are compared.
 			require1216(t, s, raw, strings.Replace(shown, `"stepIndex": `, `"stepIndex": 9`, 1), Incomplete)
 			require1216(t, s, raw, `{"cascadeId":"fixture-parent","steps":[]}`, Incomplete)
+			// An argument in the wrapper alone disagrees with the recorded call.
 			bad := replace1216(t, raw, `"args": {`, `"args": {"Unexpected":"value",`)
 			require1216(t, snapshot1216(t, bad), bad, shown, Unknown)
 		})
@@ -88,6 +89,99 @@ func TestACP1516Boundaries(t *testing.T) {
 				bad = strings.Replace(raw, tc.before, tc.after, 1)
 			}
 			require1216(t, snapshot1216(t, bad), bad, shown, Unknown)
+		})
+	}
+}
+
+// changeACP1516Argument keeps the tool call and any generic wrapper in sync.
+// A nil value removes the argument. The same change goes into both fixtures.
+func changeACP1516Argument(t *testing.T, fixture, name string, value json.RawMessage) string {
+	t.Helper()
+	var trajectory map[string]any
+	decoder := json.NewDecoder(strings.NewReader(fixture))
+	decoder.UseNumber()
+	if err := decoder.Decode(&trajectory); err != nil {
+		t.Fatal(err)
+	}
+	step := trajectory["steps"].([]any)[0].(map[string]any)
+	metadata := step["metadata"].(map[string]any)
+	call := metadata["toolCall"].(map[string]any)
+	var called map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(call["argumentsJson"].(string)), &called); err != nil {
+		t.Fatal(err)
+	}
+	if value == nil {
+		if _, ok := called[name]; !ok {
+			t.Fatalf("tool call has no %q argument to remove", name)
+		}
+		delete(called, name)
+	} else {
+		called[name] = value
+	}
+	encoded, err := json.Marshal(called)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call["argumentsJson"] = string(encoded)
+	if generic, ok := step["generic"].(map[string]any); ok {
+		args := generic["args"].(map[string]any)
+		if value == nil {
+			delete(args, name)
+		} else {
+			text := string(value)
+			if value[0] == '"' {
+				if err := json.Unmarshal(value, &text); err != nil {
+					t.Fatal(err)
+				}
+			}
+			args[name] = text
+		}
+	}
+	encoded, err = json.Marshal(trajectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+func TestACP1516ArgumentSets(t *testing.T) {
+	for _, tc := range []struct {
+		fixture, argument string
+		value             json.RawMessage
+	}{
+		{"command", "BypassSandbox", json.RawMessage(`false`)},
+		{"command", "Cwd", json.RawMessage(`"/fixture/path8"`)},
+		{"command", "RunPersistent", json.RawMessage(`false`)},
+		{"command", "RequestedTerminalID", json.RawMessage(`"fixture-terminal"`)},
+		{"command", "Unexpected", json.RawMessage(`"value"`)},
+		{"command", "CommandLine", nil},
+		{"command", "WaitMsBeforeAsync", nil},
+		{"command", "toolSummary", nil},
+		{"edit", "toolAction", json.RawMessage(`"edit"`)},
+		{"edit", "toolSummary", json.RawMessage(`"value"`)},
+		{"suggested-edit", "toolAction", json.RawMessage(`"edit"`)},
+		{"suggested-edit", "toolSummary", json.RawMessage(`"value"`)},
+		{"write", "toolAction", json.RawMessage(`"write"`)},
+		{"write", "toolSummary", json.RawMessage(`"value"`)},
+		{"suggested-write", "toolAction", json.RawMessage(`"write"`)},
+		{"suggested-write", "toolSummary", json.RawMessage(`"value"`)},
+		{"failed-edit", "toolAction", json.RawMessage(`"edit"`)},
+		{"failed-edit", "toolSummary", json.RawMessage(`"value"`)},
+		{"failed-edit", "Path", nil},
+		{"failed-edit", "Target", nil},
+		{"failed-edit", "Replacement", nil},
+		{"mcp-done", "toolSummary", nil},
+		{"mcp-error", "toolSummary", nil},
+	} {
+		operation := "add"
+		if tc.value == nil {
+			operation = "drop"
+		}
+		t.Run(tc.fixture+"/"+operation+"/"+tc.argument, func(t *testing.T) {
+			raw, shown := acp1516Pair(t, tc.fixture)
+			raw = changeACP1516Argument(t, raw, tc.argument, tc.value)
+			shown = changeACP1516Argument(t, shown, tc.argument, tc.value)
+			require1216(t, snapshot1216(t, raw), raw, shown, Unknown)
 		})
 	}
 }
