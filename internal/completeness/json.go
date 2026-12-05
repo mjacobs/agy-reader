@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -56,15 +58,24 @@ func validateJSONMessage(value any, md protoreflect.MessageDescriptor, depth int
 	if !ok {
 		return errors.New("invalid RPC message JSON")
 	}
+	fields := md.Fields()
 	for key, item := range obj {
-		fd := md.Fields().ByJSONName(key)
+		fd := fields.ByJSONName(key)
 		if fd == nil {
-			fd = md.Fields().ByName(protoreflect.Name(key))
+			fd = fields.ByName(protoreflect.Name(key))
 		}
 		if fd == nil {
 			fd = jsonExtension(md, key)
 		}
 		if fd == nil {
+			// encoding/json can bind these keys to Go struct fields even
+			// though protojson discards them as unknown.
+			for i := 0; i < fields.Len(); i++ {
+				field := fields.Get(i)
+				if strings.EqualFold(key, field.JSONName()) || strings.EqualFold(key, string(field.Name())) {
+					return fmt.Errorf("incorrect case for RPC field %q", key)
+				}
+			}
 			continue
 		}
 		if item == nil {

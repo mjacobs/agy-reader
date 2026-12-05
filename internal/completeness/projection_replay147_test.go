@@ -27,13 +27,14 @@ func TestCommandWaitPresentations147(t *testing.T) {
 	for _, value := range []string{"5001", "10000", "0", "18446744073709551615"} {
 		require1216(t, s, raw, strings.Replace(current, `"waitMsBeforeAsync":"5000"`, `"waitMsBeforeAsync":"`+value+`"`, 1), Incomplete)
 	}
-	// Unknown differently-cased keys must not confuse presence detection.
+	// A key that matches a trajectory field only after case folding is refused
+	// (agy-reader#5n6c), whether or not the presented wait is right.
 	zero := strings.Replace(current, `"waitMsBeforeAsync":"5000"`, `"waitMsBeforeAsync":"0"`, 1)
 	for _, extra := range []string{`"Steps":true`, `"Steps":null`, `"STEPS":[]`} {
 		bad := strings.Replace(zero, `{`, `{`+extra+`,`, 1)
-		require1216(t, s, raw, bad, Incomplete)
+		require1216(t, s, raw, bad, Unknown)
 		valid := strings.Replace(current, `{`, `{`+extra+`,`, 1)
-		require1216(t, s, raw, valid, Verified)
+		require1216(t, s, raw, valid, Unknown)
 	}
 	require1216(t, s, strings.Replace(raw, `"WaitMsBeforeAsync":"5000"`, `"WaitMsBeforeAsync":"10000"`, 1), current, Incomplete)
 	exported, err := s.OfflineJSON()
