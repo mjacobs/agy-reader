@@ -2,6 +2,9 @@ package cli
 
 import (
 	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -100,5 +103,155 @@ func TestListSessionsForDisplayRequiresExplicitImplicitOptIn(t *testing.T) {
 	}
 	if got[0].CascadeID != "implicit" || got[0].Bucket != "implicit" {
 		t.Fatalf("expected newest implicit session first with opt-in, got %+v", got)
+	}
+}
+
+// agy-reader#q2by: bare --list (default roots) warns and skips unreadable
+// stores so healthy stores remain listed, while explicit --root and
+// ANTIGRAVITY_CLI_ROOT keep failing.
+func TestRunListDefaultRootsWarnsAndSkipsUnreadableStore(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
+
+	cliRoot := filepath.Join(home, ".gemini", "antigravity-cli")
+	seedPB(t, cliRoot, "conversations", "cli-session", time.Now())
+
+	t3Root := filepath.Join(home, ".t3", "userdata", "providers", "antigravity", "abcd", "antigravity-acp")
+	if err := os.MkdirAll(filepath.Join(t3Root, "conversations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(t3Root, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(t3Root, 0o755) })
+	if _, err := os.ReadDir(filepath.Join(t3Root, "conversations")); err == nil {
+		t.Skip("the current account can read a mode-000 directory")
+	}
+
+	var out, msg bytes.Buffer
+	if err := Run([]string{"--list"}, &out, &msg); err != nil {
+		t.Fatalf("bare --list failed on unreadable default store: %v\nstderr:\n%s", err, msg.String())
+	}
+	if !strings.Contains(out.String(), "cli-session") {
+		t.Fatalf("healthy CLI session missing from stdout:\n%s", out.String())
+	}
+	if !strings.Contains(msg.String(), "warning:") || !strings.Contains(msg.String(), t3Root) {
+		t.Fatalf("expected warning naming unreadable store %s, got:\n%s", t3Root, msg.String())
+	}
+
+	for _, pin := range []string{"--root", "ANTIGRAVITY_CLI_ROOT"} {
+		t.Run(pin, func(t *testing.T) {
+			var pinOut, pinMsg bytes.Buffer
+			args := []string{"--list"}
+			if pin == "--root" {
+				args = append(args, "--root", cliRoot, "--root", t3Root)
+			} else {
+				t.Setenv(pin, t3Root)
+			}
+			err := Run(args, &pinOut, &pinMsg)
+			if !errors.Is(err, os.ErrPermission) {
+				t.Fatalf("explicit %s --list error = %v, want permission denied", pin, err)
+			}
+		})
+	}
+}
+
+func TestRunListToPolicyUnreadableStore(t *testing.T) {
+	healthy := t.TempDir()
+	seedPB(t, healthy, "conversations", "healthy-session", time.Now())
+
+	unreadable := t.TempDir()
+	convDir := filepath.Join(unreadable, "conversations")
+	if err := os.MkdirAll(convDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(convDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(convDir, 0o755) })
+	if _, err := os.ReadDir(convDir); err == nil {
+		t.Skip("the current account can read a mode-000 directory")
+	}
+
+	var out, msg bytes.Buffer
+	if err := RunListToPolicy(&out, &msg, []string{healthy, unreadable}, false, true); err != nil {
+		t.Fatalf("RunListToPolicy(skipUnreadable=true): %v", err)
+	}
+	if !strings.Contains(out.String(), "healthy-session") {
+		t.Fatalf("missing healthy session:\n%s", out.String())
+	}
+	if !strings.Contains(msg.String(), unreadable) {
+		t.Fatalf("missing warning for unreadable store %s:\n%s", unreadable, msg.String())
+	}
+
+	var strictOut, strictMsg bytes.Buffer
+	if err := RunListTo(&strictOut, &strictMsg, []string{healthy, unreadable}, false); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("RunListTo error = %v, want permission denied", err)
+	}
+}
+
+// rv-kkpy.4: when an ACP instance directory (abcd) itself is mode 000,
+// DefaultRoots must still report its antigravity-acp path so bare --list
+// warns to stderr about the unreadable store instead of silently dropping it.
+func TestRunListDefaultRootsWarnsWhenACPInstanceDirUnreadable(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
+
+	cliRoot := filepath.Join(home, ".gemini", "antigravity-cli")
+	seedPB(t, cliRoot, "conversations", "cli-session", time.Now())
+
+	instanceDir := filepath.Join(home, ".t3", "userdata", "providers", "antigravity", "abcd")
+	t3Root := filepath.Join(instanceDir, "antigravity-acp")
+	if err := os.MkdirAll(filepath.Join(t3Root, "conversations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(instanceDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(instanceDir, 0o755) })
+	if _, err := os.Stat(t3Root); err == nil {
+		t.Skip("the current account can stat through a mode-000 directory")
+	}
+
+	var out, msg bytes.Buffer
+	if err := Run([]string{"--list"}, &out, &msg); err != nil {
+		t.Fatalf("bare --list failed on unreadable ACP instance dir: %v\nstderr:\n%s", err, msg.String())
+	}
+	if !strings.Contains(out.String(), "cli-session") {
+		t.Fatalf("healthy CLI session missing from stdout:\n%s", out.String())
+	}
+	if !strings.Contains(msg.String(), "warning:") || !strings.Contains(msg.String(), t3Root) {
+		t.Fatalf("expected warning naming unreadable store %s, got:\n%s", t3Root, msg.String())
+	}
+}
+
+// agy-reader#tj5e: when no CLI/IDE store exists yet and only an unreadable T3
+// Code instance exists, bare --list still warns about the unreadable T3 store.
+func TestRunListDefaultRootsWarnsOnUnreadableT3WhenCLINotCreatedYet(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
+
+	instanceDir := filepath.Join(home, ".t3", "userdata", "providers", "antigravity", "abcd")
+	t3Root := filepath.Join(instanceDir, "antigravity-acp")
+	if err := os.MkdirAll(filepath.Join(t3Root, "conversations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(instanceDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(instanceDir, 0o755) })
+	if _, err := os.Stat(t3Root); err == nil {
+		t.Skip("the current account can stat through a mode-000 directory")
+	}
+
+	var out, msg bytes.Buffer
+	if err := Run([]string{"--list"}, &out, &msg); err != nil {
+		t.Fatalf("bare --list failed: %v\nstderr:\n%s", err, msg.String())
+	}
+	if !strings.Contains(msg.String(), "warning:") || !strings.Contains(msg.String(), t3Root) {
+		t.Fatalf("expected warning naming unreadable store %s, got:\n%s", t3Root, msg.String())
 	}
 }

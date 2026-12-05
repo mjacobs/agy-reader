@@ -58,3 +58,113 @@ func TestDefaultStoreRootsUnderProvidersReadErrorBeforeAnyEntry(t *testing.T) {
 		t.Fatalf("DefaultStoreRootsUnder = %v, want %v", got, want)
 	}
 }
+
+// Even when an ACP store directory is mode 000, a searchable parent still lets
+// os.Stat succeed so DefaultStoreRootsUnder returns it alongside the CLI store;
+// listing/watching then handle skipping it on default roots.
+func TestDefaultStoreRootsUnderKeepsUnreadableListedStoreBeforeReadError(t *testing.T) {
+	home := t.TempDir()
+	cli := filepath.Join(home, DefaultRootSubpath)
+	if err := os.MkdirAll(cli, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	providers := filepath.Join(home, acpProvidersSubpath)
+	store := filepath.Join(providers, "abcd", "antigravity-acp")
+	if err := os.MkdirAll(filepath.Join(store, "conversations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(store, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(store, 0o755) })
+	failProvidersRead(t, providers, 1)
+
+	got := DefaultStoreRootsUnder(home)
+	if want := []string{cli, store}; !slices.Equal(got, want) {
+		t.Fatalf("DefaultStoreRootsUnder = %v, want %v", got, want)
+	}
+}
+
+// When the ACP instance directory (abcd) itself is mode 000, os.Stat on
+// abcd/antigravity-acp returns EACCES. DefaultStoreRootsUnder must retain the
+// candidate so default-root callers warn instead of silently dropping it,
+// while still skipping missing stores and non-directory provider entries.
+func TestDefaultStoreRootsUnderKeepsUnstatableACPInstanceDir(t *testing.T) {
+	home := t.TempDir()
+	cli := filepath.Join(home, DefaultRootSubpath)
+	if err := os.MkdirAll(cli, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	providers := filepath.Join(home, acpProvidersSubpath)
+	instanceDir := filepath.Join(providers, "abcd")
+	store := filepath.Join(instanceDir, "antigravity-acp")
+	if err := os.MkdirAll(store, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(providers, "missing-acp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(providers, ".DS_Store"), []byte("junk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(instanceDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(instanceDir, 0o755) })
+	if _, err := os.Stat(store); err == nil {
+		t.Skip("the current account can stat through a mode-000 directory")
+	}
+
+	got := DefaultStoreRootsUnder(home)
+	if want := []string{cli, store}; !slices.Equal(got, want) {
+		t.Fatalf("DefaultStoreRootsUnder = %v, want %v", got, want)
+	}
+}
+
+// agy-reader#tj5e: when neither ~/.gemini/antigravity-cli nor
+// ~/.gemini/antigravity exists yet and the only T3 Code ACP candidate is
+// unreadable (mode 000 on the instance dir or store dir), DefaultStoreRootsUnder
+// must still include the CLI fallback root alongside the unreadable T3 store so
+// --watch picks up the first CLI session and --list warns about the T3 store.
+func TestDefaultStoreRootsUnderKeepsCLIFallbackWhenOnlyUnreadableT3StoresExist(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		chmodSelf bool
+	}{
+		{name: "unstatable instance dir", chmodSelf: false},
+		{name: "unreadable store dir", chmodSelf: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			cli := filepath.Join(home, DefaultRootSubpath)
+			instanceDir := filepath.Join(home, acpProvidersSubpath, "abcd")
+			store := filepath.Join(instanceDir, "antigravity-acp")
+			if err := os.MkdirAll(store, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			target := instanceDir
+			if tc.chmodSelf {
+				target = store
+			}
+			if err := os.Chmod(target, 0o000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(target, 0o755) })
+			if tc.chmodSelf {
+				if f, err := os.Open(store); err == nil {
+					_ = f.Close()
+					t.Skip("the current account can open a mode-000 directory")
+				}
+			} else {
+				if _, err := os.Stat(store); err == nil {
+					t.Skip("the current account can stat through a mode-000 directory")
+				}
+			}
+
+			got := DefaultStoreRootsUnder(home)
+			if want := []string{cli, store}; !slices.Equal(got, want) {
+				t.Fatalf("DefaultStoreRootsUnder = %v, want %v", got, want)
+			}
+		})
+	}
+}

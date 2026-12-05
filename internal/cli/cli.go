@@ -120,7 +120,7 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 		return watcher.Run(roots, watchIntervalFlag, watchIdleTimeoutFlag, !explicitRoots)
 	}
 	if listFlag {
-		return RunListTo(stdout, stderr, roots, includeImplicitFlag)
+		return RunListToPolicy(stdout, stderr, roots, includeImplicitFlag, !explicitRoots)
 	}
 
 	args := fs.Args()
@@ -146,7 +146,7 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	traj, sidecarPath, err := FetchByID(ctx, roots, id)
+	traj, sidecarPath, err := FetchByIDPolicy(ctx, roots, id, !explicitRoots, stderr)
 	if err != nil {
 		return err
 	}
@@ -257,11 +257,15 @@ Env:
 }
 
 func RequireDaemonConnection(root string) (discovery.Connection, error) {
+	return RequireDaemonConnectionContext(context.Background(), root)
+}
+
+func RequireDaemonConnectionContext(ctx context.Context, root string) (discovery.Connection, error) {
 	v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_DAEMON_URL"))
 	if v != "" {
 		return discovery.Connection{BaseURL: v}, nil
 	}
-	discovered, err := discovery.DiscoverConnection(root)
+	discovered, err := discovery.DiscoverConnectionContext(ctx, root)
 	if err == nil {
 		return discovered, nil
 	}
@@ -287,10 +291,18 @@ type ListedSession struct {
 }
 
 func RunListTo(out, msg io.Writer, roots []string, includeImplicit bool) error {
+	return RunListToPolicy(out, msg, roots, includeImplicit, false)
+}
+
+func RunListToPolicy(out, msg io.Writer, roots []string, includeImplicit, skipUnreadable bool) error {
 	sessions := []ListedSession{}
 	for _, root := range roots {
 		found, err := ListSessionsForDisplay(root, includeImplicit)
 		if err != nil {
+			if skipUnreadable {
+				fmt.Fprintf(msg, "warning: skipping unreadable store %s: %v\n", root, err)
+				continue
+			}
 			return err
 		}
 		surface := discovery.DetectSurface(root)
@@ -329,13 +341,37 @@ func ListSessionsForDisplay(root string, includeImplicit bool) ([]discovery.Sess
 }
 
 func FetchByID(ctx context.Context, roots []string, id string) (*daemon.Trajectory, string, error) {
-	root, sess, found, err := FindSessionRoot(roots, id)
+	return FetchByIDPolicy(ctx, roots, id, false, os.Stderr)
+}
+
+func FetchByIDPolicy(ctx context.Context, roots []string, id string, skipUnreadable bool, warn io.Writer) (*daemon.Trajectory, string, error) {
+	if warn == nil {
+		warn = os.Stderr
+	}
+	id = strings.TrimSuffix(id, ".pb")
+	id = strings.TrimSuffix(id, ".db")
+	root, sess, found, skipped, err := findSessionRootPolicy(roots, id, skipUnreadable, warn)
 	if err != nil {
 		return nil, "", err
 	}
 	if found {
-		conn, err := RequireDaemonConnection(root)
+		conn, err := RequireDaemonConnectionContext(ctx, root)
 		if err != nil {
+			if ctx != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return nil, "", ctxErr
+				}
+			}
+			if cached, cacheErr := cache.Read(sess.SidecarPath); cacheErr == nil {
+				if !session.SidecarMatchesSession(cached, sess) {
+					fmt.Fprintf(warn, "warning: ignoring cached sidecar %s: cascadeId %q does not match session %q\n", sess.SidecarPath, cached.CascadeID, session.ExpectedCascadeID(sess))
+				} else {
+					fmt.Fprintf(warn, "warning: daemon unreachable (%v); using cached sidecar without refreshing it\n", err)
+					return cached, sess.SidecarPath, nil
+				}
+			} else if !errors.Is(cacheErr, fs.ErrNotExist) {
+				fmt.Fprintf(warn, "warning: sidecar read failed: %v\n", cacheErr)
+			}
 			return nil, "", err
 		}
 		traj, err := session.FetchDisk(ctx, conn, root, sess)
@@ -344,20 +380,31 @@ func FetchByID(ctx context.Context, roots []string, id string) (*daemon.Trajecto
 
 	var errs []error
 	for _, r := range roots {
+		if skipped[r] {
+			continue
+		}
 		traj, err := FetchFromRootDaemon(ctx, r, id)
 		if err == nil {
 			return traj, "", nil
+		}
+		if ctx != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, "", ctxErr
+			}
 		}
 		if len(roots) == 1 {
 			return nil, "", err
 		}
 		errs = append(errs, fmt.Errorf("%s: %w", r, err))
 	}
+	if len(errs) == 0 {
+		return nil, "", fmt.Errorf("no readable stores found for %s", id)
+	}
 	return nil, "", errors.Join(errs...)
 }
 
 func FetchFromRootDaemon(ctx context.Context, root, id string) (*daemon.Trajectory, error) {
-	conn, err := RequireDaemonConnection(root)
+	conn, err := RequireDaemonConnectionContext(ctx, root)
 	if err != nil {
 		return nil, err
 	}
@@ -369,6 +416,11 @@ func FetchTrajectory(ctx context.Context, conn discovery.Connection, root, sidec
 	traj, daemonErr := client.FetchTrajectoryWithFallback(ctx, id, fallbackID)
 	if daemonErr == nil {
 		return traj, nil
+	}
+	if ctx != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 	}
 
 	if sidecarPath != "" {

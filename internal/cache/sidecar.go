@@ -382,6 +382,10 @@ func Read(sidecarPath string) (*daemon.Trajectory, error) {
 	if err != nil {
 		return nil, err
 	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, fmt.Errorf("unmarshal sidecar: expected JSON object")
+	}
 	var t daemon.Trajectory
 	if err := json.Unmarshal(data, &t); err != nil {
 		return nil, fmt.Errorf("unmarshal sidecar: %w", err)

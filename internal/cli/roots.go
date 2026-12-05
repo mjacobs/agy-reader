@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 
@@ -22,16 +24,38 @@ func (f *RootsFlag) Set(v string) error {
 // means no root has the id on disk; fetchByID then probes each root's daemon
 // instead.
 func FindSessionRoot(roots []string, id string) (root string, s discovery.Session, found bool, err error) {
+	return FindSessionRootPolicy(roots, id, false, nil)
+}
+
+// FindSessionRootPolicy is FindSessionRoot with optional skipUnreadable
+// handling for default-root scans: when skipUnreadable is true, unreadable
+// stores emit a warning to warn and are skipped rather than aborting the scan.
+func FindSessionRootPolicy(roots []string, id string, skipUnreadable bool, warn io.Writer) (root string, s discovery.Session, found bool, err error) {
+	root, s, found, _, err = findSessionRootPolicy(roots, id, skipUnreadable, warn)
+	return root, s, found, err
+}
+
+func findSessionRootPolicy(roots []string, id string, skipUnreadable bool, warn io.Writer) (root string, s discovery.Session, found bool, skipped map[string]bool, err error) {
 	for _, r := range roots {
 		s, found, err = discovery.FindByID(r, id)
 		if err != nil {
-			return "", discovery.Session{}, false, err
+			if skipUnreadable {
+				if warn != nil {
+					fmt.Fprintf(warn, "warning: skipping unreadable store %s: %v\n", r, err)
+				}
+				if skipped == nil {
+					skipped = map[string]bool{}
+				}
+				skipped[r] = true
+				continue
+			}
+			return "", discovery.Session{}, false, nil, err
 		}
 		if found {
-			return r, s, true, nil
+			return r, s, true, skipped, nil
 		}
 	}
-	return "", discovery.Session{}, false, nil
+	return "", discovery.Session{}, false, skipped, nil
 }
 
 // ResolveRoots turns explicit --root values into the ordered list of session

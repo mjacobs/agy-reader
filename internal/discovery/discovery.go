@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/mjacobs/agy-reader/internal/daemon"
@@ -119,15 +120,31 @@ func acpStoreRootsUnder(home string) []string {
 func DefaultStoreRootsUnder(home string) []string {
 	cli := filepath.Join(home, DefaultRootSubpath)
 	roots := []string{}
+	foundExisting := false
 	candidates := []string{cli, filepath.Join(home, DefaultIDERootSubpath)}
 	candidates = append(candidates, acpStoreRootsUnder(home)...)
 	for _, root := range candidates {
-		if info, err := os.Stat(root); err == nil && info.IsDir() {
+		info, err := os.Stat(root)
+		if err == nil {
+			if info.IsDir() {
+				roots = append(roots, root)
+				if f, openErr := os.Open(root); openErr == nil {
+					_ = f.Close()
+					foundExisting = true
+				}
+			}
+			continue
+		}
+		// Keep candidates that failed for reasons other than absence or a
+		// non-directory path component (such as EACCES on a mode-000 ACP
+		// instance directory) so default-root callers can warn and skip
+		// instead of silently omitting the store.
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
 			roots = append(roots, root)
 		}
 	}
-	if len(roots) == 0 {
-		roots = []string{cli}
+	if !foundExisting && !slices.Contains(roots, cli) {
+		roots = append([]string{cli}, roots...)
 	}
 	return roots
 }
@@ -259,16 +276,38 @@ func listSessions(root string, buckets []string, readInternalID bool) ([]Session
 func FindByID(root, id string) (Session, bool, error) {
 	id = strings.TrimSuffix(id, ".pb")
 	id = strings.TrimSuffix(id, ".db")
-	sessions, err := ListSessions(root)
+	// Check conversations/ before implicit/ so a readable conversations/<id>
+	// match succeeds even if implicit/ is unreadable.
+	convSessions, err := listSessions(root, []string{"conversations"}, true)
 	if err != nil {
 		return Session{}, false, err
 	}
-	for _, s := range sessions {
+	for _, s := range convSessions {
 		if s.CascadeID == id {
 			return s, true, nil
 		}
 	}
-	for _, s := range sessions {
+	impSessions, impErr := listSessions(root, []string{"implicit"}, true)
+	if impErr != nil {
+		for _, s := range convSessions {
+			if s.InternalCascadeID != "" && s.InternalCascadeID == id {
+				return s, true, nil
+			}
+		}
+		return Session{}, false, impErr
+	}
+	for _, s := range impSessions {
+		if s.CascadeID == id {
+			return s, true, nil
+		}
+	}
+	combined := make([]Session, 0, len(convSessions)+len(impSessions))
+	combined = append(combined, convSessions...)
+	combined = append(combined, impSessions...)
+	slices.SortFunc(combined, func(a, b Session) int {
+		return b.ModTime.Compare(a.ModTime)
+	})
+	for _, s := range combined {
 		if s.InternalCascadeID != "" && s.InternalCascadeID == id {
 			return s, true, nil
 		}
@@ -290,6 +329,12 @@ type Connection struct {
 // commands unauthenticated and watchers blocked until another tool appears.
 // Callers that already hold an endpoint use DiscoverCSRFTokenForURL instead.
 func DiscoverConnection(root string) (Connection, error) {
+	return DiscoverConnectionContext(context.Background(), root)
+}
+
+// DiscoverConnectionContext is DiscoverConnection bound to ctx for daemon
+// identification probes.
+func DiscoverConnectionContext(ctx context.Context, root string) (Connection, error) {
 	if DetectSurface(root) == SurfaceIDE {
 		logsDir, err := IDELogsDir()
 		if err != nil {
@@ -311,7 +356,7 @@ func DiscoverConnection(root string) (Connection, error) {
 				return Connection{}, logErr
 			}
 			if log != "" {
-				base, err = daemonURLFromACPLog(log)
+				base, err = daemonURLFromACPLog(ctx, log)
 			}
 		}
 		if err != nil {
@@ -372,12 +417,12 @@ type DaemonNotRunningError struct {
 func (e *DaemonNotRunningError) Error() string { return e.cause.Error() }
 func (e *DaemonNotRunningError) Unwrap() error { return e.cause }
 
-func daemonURLFromACPLog(log string) (string, error) {
+func daemonURLFromACPLog(ctx context.Context, log string) (string, error) {
 	base, err := daemonURLFromLog(log)
 	if err != nil {
 		return "", fmt.Errorf("%w from %s: %w", ErrUnverifiedACPDaemon, log, err)
 	}
-	if err := daemon.IdentifyDaemon(context.Background(), base); err != nil {
+	if err := daemon.IdentifyDaemon(ctx, base); err != nil {
 		// An unidentified HTTP service controls its response body. Include
 		// the address and source log in the diagnostic, not that body.
 		return "", fmt.Errorf("%w at %s from %s: expected a tokenless trajectory listing", ErrUnverifiedACPDaemon, base, log)

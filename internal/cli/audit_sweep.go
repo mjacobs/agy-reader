@@ -125,8 +125,11 @@ func RunAuditSweepTo(ctx context.Context, args []string, out io.Writer) error {
 		}
 		seen[s.CascadeID] = true
 	}
-	conn, err := RequireDaemonConnection(absRoot)
+	conn, err := RequireDaemonConnectionContext(ctx, absRoot)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return err
 	}
 	if err := os.Mkdir(*dest, 0o700); err != nil {

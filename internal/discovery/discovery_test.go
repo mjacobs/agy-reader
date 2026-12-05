@@ -473,3 +473,31 @@ func TestEvictedSourceLeavesSidecarOutOfDiscovery(t *testing.T) {
 		t.Fatal("discovery removed archived transcript")
 	}
 }
+
+// agy-reader#pxpp: FindByID must return a readable conversations/<id> match
+// without touching implicit/, so an unreadable implicit/ dir does not hide a
+// conversation session.
+func TestFindByIDChecksConversationsBeforeImplicit(t *testing.T) {
+	root := t.TempDir()
+	const id = "pxpp-conv-id"
+	writeFile(t, filepath.Join(root, "conversations", id+".db"), "db", time.Now())
+	impDir := filepath.Join(root, "implicit")
+	if err := os.MkdirAll(impDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(impDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(impDir, 0o755) })
+	if _, err := os.ReadDir(impDir); err == nil {
+		t.Skip("the current account can read a mode-000 directory")
+	}
+
+	got, found, err := discovery.FindByID(root, id)
+	if err != nil || !found {
+		t.Fatalf("FindByID(%q) = (%+v, %v, %v), want found without touching implicit/", id, got, found, err)
+	}
+	if got.Bucket != "conversations" {
+		t.Fatalf("Bucket = %q, want conversations", got.Bucket)
+	}
+}

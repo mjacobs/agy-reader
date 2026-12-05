@@ -5,6 +5,7 @@ package watcher
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -328,5 +329,68 @@ func TestRunLoopDoesNotIdleOutOnIDEStoreReachedThroughCLISymlink(t *testing.T) {
 			}
 			return
 		}
+	}
+}
+
+// agy-reader#8q1j: a circular symlink at
+// ~/.t3/userdata/providers/antigravity/abcd/antigravity-acp -> antigravity-acp
+// (syscall.ELOOP) is retained by DefaultStoreRootsUnder. In default-root watch
+// mode (retryUnwritable=true), the watcher must warn and skip/retry the broken
+// store instead of exiting and stopping healthy default stores. Explicit
+// RunLoop (retryUnwritable=false) still fails on ELOOP.
+func TestRunLoopDefaultRootsSkipsCircularSymlinkT3Store(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+
+	cliRoot := filepath.Join(home, discovery.DefaultRootSubpath)
+	seedPB(t, cliRoot, "conversations", "aaa", time.Now().Add(-time.Hour))
+	srv := fakeDaemon(t, nil)
+	defer srv.Close()
+	advertiseCLIDaemon(t, cliRoot, srv.URL)
+
+	acpInstance := filepath.Join(home, ".t3", "userdata", "providers", "antigravity", "abcd")
+	if err := os.MkdirAll(acpInstance, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	circularRoot := filepath.Join(acpInstance, "antigravity-acp")
+	if err := os.Symlink("antigravity-acp", circularRoot); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	roots := discovery.DefaultStoreRootsUnder(home)
+	if len(roots) < 2 {
+		t.Fatalf("DefaultStoreRootsUnder = %v, expected both CLI and circular T3 store", roots)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- runLoop(ctx, roots, 10*time.Millisecond, 0, true)
+	}()
+
+	sidecar := filepath.Join(cliRoot, "conversations", "aaa.trajectory.json")
+	waitForWatchFile(t, sidecar, "\"sourceDigest\"")
+	select {
+	case err := <-done:
+		t.Fatalf("watcher exited on circular T3 symlink while healthy CLI store was alive: %v", err)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("expected nil after cancel, got %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("watcher did not exit after cancel")
+	}
+
+	if err := RunLoop(t.Context(), []string{circularRoot}, 10*time.Millisecond, 0); !errors.Is(err, syscall.ELOOP) {
+		t.Fatalf("explicit RunLoop on circular symlink = %v, want ELOOP", err)
 	}
 }

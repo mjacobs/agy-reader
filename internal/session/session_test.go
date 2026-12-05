@@ -272,3 +272,227 @@ func TestCompletenessClassifiedWithAndIsStaleWith(t *testing.T) {
 		t.Fatalf("live missing sidecar IsStaleWith = (stale=%v, deferred=%v)", stale, deferred)
 	}
 }
+
+func TestSidecarMatchesSessionAndFetchDiskCaseInsensitiveUUID(t *testing.T) {
+	const (
+		oldID      = "11111111-1111-4111-8111-111111111111"
+		restoredID = "22222222-aaaa-4222-bbbb-222222222222"
+	)
+
+	t.Run("SidecarMatchesSession", func(t *testing.T) {
+		sess := discovery.Session{
+			CascadeID:         oldID,
+			InternalCascadeID: restoredID,
+		}
+		if SidecarMatchesSession(&daemon.Trajectory{CascadeID: oldID}, sess) {
+			t.Fatal("stale oldID sidecar must not match restored session")
+		}
+		if !SidecarMatchesSession(&daemon.Trajectory{CascadeID: restoredID}, sess) {
+			t.Fatal("exact restoredID sidecar should match")
+		}
+		if !SidecarMatchesSession(&daemon.Trajectory{CascadeID: strings.ToUpper(restoredID)}, sess) {
+			t.Fatal("uppercase restoredID sidecar should match case-insensitively")
+		}
+	})
+
+	t.Run("FetchDisk fallback validates expected ID case-insensitively", func(t *testing.T) {
+		root := t.TempDir()
+		raw, err := json.Marshal(daemon.Trajectory{
+			CascadeID: restoredID,
+			Steps:     []daemon.Step{{Type: "CORTEX_STEP_TYPE_USER_INPUT", UserInput: &daemon.UserInput{UserResponse: "restored"}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		dbPath := filepath.Join(root, "conversations", oldID+".db")
+		db := testfixture.Source(t, dbPath, raw)
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		sidecarPath := filepath.Join(root, "conversations", oldID+".trajectory.json")
+		sess := discovery.Session{
+			CascadeID:         oldID,
+			InternalCascadeID: restoredID,
+			PBPath:            dbPath,
+			SidecarPath:       sidecarPath,
+			Bucket:            "conversations",
+		}
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		// Stale <oldID> sidecar must be rejected even when accessed via restored sess.
+		if err := os.WriteFile(sidecarPath, []byte(`{"cascadeId":"`+oldID+`","steps":[]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if traj, err := FetchDisk(t.Context(), discovery.Connection{BaseURL: srv.URL}, root, sess); err == nil || traj != nil {
+			t.Fatalf("FetchDisk returned stale oldID sidecar: traj=%+v err=%v", traj, err)
+		}
+
+		// Valid <RESTORED_ID> sidecar (uppercase UUID) must be accepted.
+		if err := os.WriteFile(sidecarPath, []byte(`{"cascadeId":"`+strings.ToUpper(restoredID)+`","steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"restored"}}]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		traj, err := FetchDisk(t.Context(), discovery.Connection{BaseURL: srv.URL}, root, sess)
+		if err != nil {
+			t.Fatalf("FetchDisk rejected valid uppercase-UUID sidecar: %v", err)
+		}
+		if traj == nil || !traj.FromCache || !strings.EqualFold(traj.CascadeID, restoredID) {
+			t.Fatalf("unexpected fallback trajectory: %+v", traj)
+		}
+	})
+}
+
+// agy-reader#47r0: an internal http.Client.Timeout expiration while the
+// caller's ctx is still active (ctx.Err() == nil) must still allow fallback to
+// a matching saved sidecar, while canceling ctx must block fallback.
+func TestFetchDiskFallsBackOnHTTPClientTimeoutUnlessCtxCanceled(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+
+	root, s, db := testFixture(t)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.SidecarPath, testPayload("saved sidecar"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reqStarted := make(chan struct{})
+	srvDone := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-reqStarted:
+		default:
+			close(reqStarted)
+		}
+		select {
+		case <-srvDone:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(srvDone)
+
+	t.Run("http client timeout with uncanceled ctx falls back to sidecar", func(t *testing.T) {
+		client := daemon.NewClient(srv.URL)
+		client.HTTP.Timeout = 30 * time.Millisecond
+
+		traj, err := fetchDiskWithClient(t.Context(), client, root, s)
+		if err != nil {
+			t.Fatalf("fetchDiskWithClient should fall back on http.Client.Timeout when ctx.Err()==nil: %v", err)
+		}
+		if traj == nil || !traj.FromCache || traj.CascadeID != testCascadeID {
+			t.Fatalf("unexpected fallback trajectory: %+v", traj)
+		}
+	})
+
+	t.Run("canceled ctx blocks sidecar fallback", func(t *testing.T) {
+		client := daemon.NewClient(srv.URL)
+		client.HTTP.Timeout = 5 * time.Second
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		type res struct {
+			traj *daemon.Trajectory
+			err  error
+		}
+		ch := make(chan res, 1)
+		go func() {
+			traj, err := fetchDiskWithClient(ctx, client, root, s)
+			ch <- res{traj, err}
+		}()
+
+		select {
+		case <-reqStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("request never reached server")
+		}
+		cancel()
+
+		select {
+		case got := <-ch:
+			if !errors.Is(got.err, context.Canceled) {
+				t.Fatalf("err = %v, want context.Canceled", got.err)
+			}
+			if got.traj != nil {
+				t.Fatalf("canceled fetch must not return saved sidecar, got %+v", got.traj)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("fetchDiskWithClient did not return promptly after cancel")
+		}
+	})
+}
+
+// agy-reader#qk5h: when discovery's fast reader leaves InternalCascadeID empty
+// (e.g. a restored DB with steps created before trajectory_meta),
+// ExpectedCascadeID and SidecarMatchesSession must still consult SQLite's
+// trajectory_meta table before checking cached sidecars.
+func TestSidecarMatchesSessionReadsSQLiteWhenInternalIDEmpty(t *testing.T) {
+	const (
+		oldID      = "11111111-1111-4111-8111-111111111111"
+		restoredID = "22222222-2222-4222-8222-222222222222"
+	)
+	root := t.TempDir()
+	dbPath := filepath.Join(root, "conversations", oldID+".db")
+	lines := strings.Split(testfixture.Schema, "\n")
+	lines[1], lines[2] = lines[2], lines[1] // steps before trajectory_meta
+	raw, err := json.Marshal(daemon.Trajectory{
+		CascadeID: restoredID,
+		Steps:     []daemon.Step{{Type: "CORTEX_STEP_TYPE_USER_INPUT", UserInput: &daemon.UserInput{UserResponse: "restored"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := testfixture.SourceWithSchema(t, dbPath, raw, strings.Join(lines, "\n"))
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if fastID, err := discovery.ReadSQLiteCascadeID(dbPath); err != nil || fastID != "" {
+		t.Fatalf("fixture should bypass fast reader, got id=%q err=%v", fastID, err)
+	}
+
+	sess := discovery.Session{
+		CascadeID:         oldID,
+		InternalCascadeID: "",
+		PBPath:            dbPath,
+		SidecarPath:       filepath.Join(root, "conversations", oldID+".trajectory.json"),
+		Bucket:            "conversations",
+	}
+	if got := ExpectedCascadeID(sess); got != restoredID {
+		t.Fatalf("ExpectedCascadeID = %q, want %q", got, restoredID)
+	}
+	if SidecarMatchesSession(&daemon.Trajectory{CascadeID: oldID}, sess) {
+		t.Fatal("stale oldID sidecar must be rejected when SQLite stores restoredID")
+	}
+	if !SidecarMatchesSession(&daemon.Trajectory{CascadeID: restoredID}, sess) {
+		t.Fatal("valid restoredID sidecar should be accepted")
+	}
+}
+
+// agy-reader#s7fh: FetchDisk offline fallback must reject a damaged `null`
+// sidecar and return the daemon error instead of returning a nil/empty payload.
+func TestFetchDiskRejectsNullSidecar(t *testing.T) {
+	root, s, db := testFixture(t)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.SidecarPath, []byte("null\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if SidecarMatchesSession(&daemon.Trajectory{RawJSON: []byte("null")}, s) {
+		t.Fatal("SidecarMatchesSession accepted non-object RawJSON")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	traj, err := FetchDisk(t.Context(), discovery.Connection{BaseURL: srv.URL}, root, s)
+	if err == nil || traj != nil {
+		t.Fatalf("FetchDisk = (%+v, %v), want error for damaged null sidecar", traj, err)
+	}
+}

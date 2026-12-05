@@ -33,19 +33,24 @@ func (c *Client) ReachesDaemon(ctx context.Context) error {
 // RPCResponds sends the Client.CheckResponds probe through client, with a
 // short timeout and without following redirects.
 func RPCResponds(ctx context.Context, client *Client) error {
-	return probeListing(ctx, client, false)
+	return probeListing(ctx, client, false, 2*time.Second)
 }
 
 // IdentifyDaemon probes an untrusted log address without credentials. An
 // empty protobuf message is valid for an empty store, but only an explicit
-// trajectorySummaries map identifies this RPC on an unknown port.
+// trajectorySummaries map identifies this RPC on an unknown port. Unlike
+// RPCResponds, it keeps the client's regular RPC timeout and caller context
+// deadline so slow full-store listings do not block fetching a single session.
 func IdentifyDaemon(ctx context.Context, baseURL string) error {
-	return probeListing(ctx, NewClient(baseURL), true)
+	return probeListing(ctx, NewClient(baseURL), true, 0)
 }
 
-func probeListing(ctx context.Context, client *Client, requireSummaries bool) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
+func probeListing(ctx context.Context, client *Client, requireSummaries bool, timeout time.Duration) error {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	httpClient := http.Client{}
 	if client.HTTP != nil {
 		httpClient = *client.HTTP

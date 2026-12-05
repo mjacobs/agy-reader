@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -36,18 +37,34 @@ func RunBackfillParentLinksTo(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	explicitRoots := len(rootFlags) > 0 || os.Getenv("ANTIGRAVITY_CLI_ROOT") != ""
+	scanned := 0
+	skipped := 0
+	var lastErr error
 	for _, root := range roots {
 		dir := filepath.Join(root, "conversations")
 		report, err := subagent.BackfillWithOptions(dir, out, subagent.BackfillOptions{Repair: *repair})
 		if err != nil {
+			if !explicitRoots {
+				fmt.Fprintf(out, "warning: skipping unreadable store %s: %v\n", root, err)
+				skipped++
+				if lastErr == nil || !errors.Is(err, os.ErrNotExist) {
+					lastErr = err
+				}
+				continue
+			}
 			return fmt.Errorf("backfill parent links under %s: %w", root, err)
 		}
+		scanned++
 		if _, err := fmt.Fprintf(out,
 			"backfill-parent-links: root=%s scanned=%d stamped=%d cleared=%d unchanged=%d unresolved=%d diagnostics=%d\n",
 			root, report.Scanned, report.Stamped, report.Cleared, report.Unchanged, report.Unresolved, len(report.Diagnostics),
 		); err != nil {
 			return fmt.Errorf("write backfill summary: %w", err)
 		}
+	}
+	if !explicitRoots && scanned == 0 && skipped > 0 {
+		return fmt.Errorf("no readable stores found: %w", lastErr)
 	}
 	return nil
 }

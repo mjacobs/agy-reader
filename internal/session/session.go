@@ -1,10 +1,12 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -119,10 +121,16 @@ func Fetch(ctx context.Context, client *daemon.Client, s discovery.Session) (*da
 // FetchRecover tries a finite scan of existing root-owned candidates
 // after a content mismatch. It never falls back from an explicitly pinned URL.
 func FetchRecover(ctx context.Context, client *daemon.Client, root string, s discovery.Session, pinned bool) (*daemon.Trajectory, error) {
-	return FetchCandidates(ctx, client, root, s, pinned, discovery.Connections)
+	return FetchCandidatesContext(ctx, client, root, s, pinned, discovery.ConnectionsContext)
 }
 
 func FetchCandidates(ctx context.Context, client *daemon.Client, root string, s discovery.Session, pinned bool, candidates func(string) []discovery.Connection) (*daemon.Trajectory, error) {
+	return FetchCandidatesContext(ctx, client, root, s, pinned, func(_ context.Context, r string) []discovery.Connection {
+		return candidates(r)
+	})
+}
+
+func FetchCandidatesContext(ctx context.Context, client *daemon.Client, root string, s discovery.Session, pinned bool, candidates func(context.Context, string) []discovery.Connection) (*daemon.Trajectory, error) {
 	traj, err := Fetch(ctx, client, s)
 	var contentErr *CompletenessError
 	if err == nil || pinned || !errors.As(err, &contentErr) || contentErr.Result.State != completeness.Incomplete {
@@ -130,7 +138,7 @@ func FetchCandidates(ctx context.Context, client *daemon.Client, root string, s 
 	}
 	seen := map[string]bool{client.BaseURL: true}
 	attempts := 0
-	for _, conn := range candidates(root) {
+	for _, conn := range candidates(ctx, root) {
 		if seen[conn.BaseURL] {
 			continue
 		}
@@ -246,17 +254,61 @@ func completenessClassifiedWith(s discovery.Session, read func(context.Context, 
 	return snapshot.CheckAttestation(raw, completeness.ReadAttestation(raw)), SourceRepairable, false
 }
 
+// ExpectedCascadeID returns the session's authoritative cascade ID on disk
+// (the internal SQLite cascade_id when distinct from the filename, otherwise
+// the filename cascade ID).
+func ExpectedCascadeID(s discovery.Session) string {
+	if s.InternalCascadeID != "" {
+		return s.InternalCascadeID
+	}
+	if s.PBPath != "" && strings.EqualFold(filepath.Ext(s.PBPath), ".db") {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if id, err := completeness.ReadCascadeID(ctx, s.PBPath); err == nil && id != "" {
+			return id
+		}
+	}
+	return s.CascadeID
+}
+
+// SidecarMatchesSession reports whether a cached sidecar trajectory's cascade
+// identity matches the session's authoritative cascade ID on disk.
+func SidecarMatchesSession(cached *daemon.Trajectory, s discovery.Session) bool {
+	if cached == nil {
+		return false
+	}
+	if len(cached.RawJSON) > 0 {
+		trimmed := bytes.TrimSpace(cached.RawJSON)
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			return false
+		}
+	}
+	expectedID := ExpectedCascadeID(s)
+	return cached.CascadeID == "" || expectedID == "" || strings.EqualFold(cached.CascadeID, expectedID)
+}
+
 func FetchDisk(ctx context.Context, conn discovery.Connection, root string, s discovery.Session) (*daemon.Trajectory, error) {
-	client := NewDaemonClient(root, conn)
+	return fetchDiskWithClient(ctx, NewDaemonClient(root, conn), root, s)
+}
+
+func fetchDiskWithClient(ctx context.Context, client *daemon.Client, root string, s discovery.Session) (*daemon.Trajectory, error) {
 	traj, err := FetchRecover(ctx, client, root, s, strings.TrimSpace(os.Getenv("ANTIGRAVITY_DAEMON_URL")) != "")
 	if err == nil {
 		return traj, nil
 	}
+	if ctx != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+	}
 	if cached, cacheErr := cache.Read(s.SidecarPath); cacheErr == nil {
-		// A cached fallback remains useful for reading, but never grants write
-		// authority or claims the current source is complete.
-		fmt.Fprintf(os.Stderr, "warning: daemon fetch not verified (%v); using cached sidecar without refreshing it\n", err)
-		return cached, nil
+		if SidecarMatchesSession(cached, s) {
+			// A cached fallback remains useful for reading, but never grants write
+			// authority or claims the current source is complete.
+			fmt.Fprintf(os.Stderr, "warning: daemon fetch not verified (%v); using cached sidecar without refreshing it\n", err)
+			return cached, nil
+		}
+		fmt.Fprintf(os.Stderr, "warning: ignoring cached sidecar %s: cascadeId %q does not match session %q\n", s.SidecarPath, cached.CascadeID, ExpectedCascadeID(s))
 	}
 	return nil, err
 }

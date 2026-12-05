@@ -1,13 +1,16 @@
 package daemon
 
 import (
+	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDaemonDialAddrDefaultsThePort(t *testing.T) {
@@ -58,4 +61,67 @@ func TestAuthenticationErrorsPreserveClassificationWithoutResponseSecrets(t *tes
 			t.Fatalf("expected sanitized, classifiable error for HTTP %d", status)
 		}
 	}
+}
+
+// agy-reader#1vnn: a full conversation listing slower than RPCResponds's 2s
+// liveness timeout must still succeed in IdentifyDaemon, while RPCResponds
+// keeps its 2s short timeout and IdentifyDaemon respects caller deadlines.
+func TestIdentifyDaemonAllowsSlowListingWhileRPCRespondsKeepsShortTimeout(t *testing.T) {
+	t.Run("slow listing succeeds", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get(CSRFHeader) != "" {
+				t.Error("IdentifyDaemon must not send CSRF credentials")
+			}
+			select {
+			case <-time.After(2200 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = io.WriteString(w, `{"trajectorySummaries":{}}`)
+		}))
+		defer srv.Close()
+
+		if err := IdentifyDaemon(t.Context(), srv.URL); err != nil {
+			t.Fatalf("IdentifyDaemon rejected a slow listing: %v", err)
+		}
+	})
+
+	t.Run("RPCResponds keeps 2s timeout", func(t *testing.T) {
+		t.Parallel()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(2500 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = io.WriteString(w, `{"trajectorySummaries":{}}`)
+		}))
+		defer srv.Close()
+
+		err := RPCResponds(t.Context(), NewClient(srv.URL))
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("RPCResponds error = %v, want context.DeadlineExceeded", err)
+		}
+	})
+
+	t.Run("IdentifyDaemon honors caller deadline", func(t *testing.T) {
+		t.Parallel()
+		done := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-done:
+			case <-r.Context().Done():
+			}
+		}))
+		defer srv.Close()
+		defer close(done)
+
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		err := IdentifyDaemon(ctx, srv.URL)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("IdentifyDaemon error = %v, want context.DeadlineExceeded", err)
+		}
+	})
 }

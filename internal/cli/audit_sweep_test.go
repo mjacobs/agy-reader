@@ -331,3 +331,58 @@ func TestSweepPublishesOversizedTranscriptWithoutQualifyingFullSource(t *testing
 		t.Fatal(m)
 	}
 }
+
+// agy-reader#k5sd: canceling ctx while audit-sweep is waiting on a slow ACP
+// daemon listing must abort promptly without creating --out.
+func TestAuditSweepCanceledDuringSlowACPListingDoesNotCreateOut(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+
+	root := t.TempDir()
+	seedPB(t, root, "conversations", sweepTestID, time.Now())
+
+	probeStarted := make(chan struct{})
+	srvDone := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-probeStarted:
+		default:
+			close(probeStarted)
+		}
+		select {
+		case <-srvDone:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(srvDone)
+	writeACPLog(t, root, "acp-server-20260101_000000-111.log", srv.URL, time.Now())
+
+	dest := filepath.Join(t.TempDir(), "sweep-out")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- RunAuditSweepTo(ctx, []string{"--root", root, "--out", dest}, &bytes.Buffer{})
+	}()
+
+	select {
+	case <-probeStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ACP probe never started")
+	}
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("RunAuditSweepTo err = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunAuditSweepTo did not abort promptly after cancel")
+	}
+	if _, statErr := os.Stat(dest); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("canceled audit-sweep created --out %s (stat err=%v)", dest, statErr)
+	}
+}

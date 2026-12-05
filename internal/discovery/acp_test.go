@@ -1,6 +1,8 @@
 package discovery_test
 
 import (
+	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -199,5 +201,73 @@ func mkdirAll(t *testing.T, path string) {
 	t.Helper()
 	if err := os.MkdirAll(path, 0o755); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// agy-reader#1vnn: a live ACP daemon whose full trajectory listing exceeds 2s
+// must still be verified and selected without probing older logs or sending
+// credentials during identification.
+func TestDiscoverConnectionAllowsSlowACPListingAndPreservesMYWR(t *testing.T) {
+	now := time.Now()
+	var olderProbes atomic.Int32
+	older := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		olderProbes.Add(1)
+		_, _ = io.WriteString(w, `{"trajectorySummaries":{}}`)
+	}))
+	defer older.Close()
+
+	const token = "fixture-token"
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", token)
+
+	var newestProbes atomic.Int32
+	done := make(chan struct{})
+	newest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		newestProbes.Add(1)
+		if r.Header.Get(daemon.CSRFHeader) != "" {
+			t.Error("identity check included a credential")
+		}
+		select {
+		case <-time.After(2200 * time.Millisecond):
+		case <-done:
+			return
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = io.WriteString(w, `{"trajectorySummaries":{}}`)
+	}))
+	defer newest.Close()
+	defer close(done)
+
+	root := t.TempDir()
+	newLog := filepath.Join(root, "log", "acp-server-20260102_000000-222.log")
+	newPort := newest.Listener.Addr().(*net.TCPAddr).Port
+	oldPort := older.Listener.Addr().(*net.TCPAddr).Port
+	writeFile(t, filepath.Join(root, "log", "acp-server-20260101_000000-111.log"), acpLog(strconv.Itoa(oldPort)), now.Add(-time.Hour))
+	writeFile(t, newLog, acpLog(strconv.Itoa(newPort)), now)
+
+	conn, err := discovery.DiscoverConnection(root)
+	if err != nil {
+		t.Fatalf("DiscoverConnection rejected slow ACP listing: %v", err)
+	}
+	if conn.BaseURL != newest.URL || conn.Token != token {
+		t.Fatalf("got %+v, want BaseURL=%q Token=%q", conn, newest.URL, token)
+	}
+	if newestProbes.Load() != 1 || olderProbes.Load() != 0 {
+		t.Fatalf("got %d newest probes, %d older probes", newestProbes.Load(), olderProbes.Load())
+	}
+
+	// A cancelled/expired context must refuse the newest log (naming port and
+	// log) and never fall back to the older log.
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	conn, err = discovery.DiscoverConnectionContext(ctx, root)
+	if !errors.Is(err, discovery.ErrUnverifiedACPDaemon) || conn != (discovery.Connection{}) {
+		t.Fatalf("got conn=%+v err=%v, want ErrUnverifiedACPDaemon", conn, err)
+	}
+	if !strings.Contains(err.Error(), newLog) || !strings.Contains(err.Error(), strconv.Itoa(newPort)) {
+		t.Fatalf("refusal %q must name newest log %q and port %d", err, newLog, newPort)
+	}
+	if olderProbes.Load() != 0 {
+		t.Fatalf("fell back to older log (%d probes)", olderProbes.Load())
 	}
 }

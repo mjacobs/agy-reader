@@ -75,12 +75,42 @@ func NewWatcher(
 	}
 }
 
+const daemonDiscoveryTimeout = 2 * time.Second
+
+func discoverDaemonConnection(ctx context.Context, root string) (discovery.Connection, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, daemonDiscoveryTimeout)
+	defer cancel()
+	return discovery.DiscoverConnectionContext(probeCtx, root)
+}
+
+func discoverRecoveryConnections(ctx context.Context, root string) []discovery.Connection {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, daemonDiscoveryTimeout)
+	defer cancel()
+	return discovery.ConnectionsContext(probeCtx, root)
+}
+
 // Tick performs one watch iteration: (re)discover the daemon URL when needed,
 // then sync stale sidecars.
 func (w *Watcher) Tick() (idleExpired bool) {
+	ctx := w.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return false
+	}
 	haveScannedToken := false
 	if (w.ConsecutiveFailures > 0 || w.AuthBlocked || w.BaseURL == "") && !w.UrlPinned {
-		next, moved := RediscoverDaemonConnection(w.Root, w.BaseURL, w.Logger)
+		next, moved := RediscoverDaemonConnectionContext(ctx, w.Root, w.BaseURL, w.Logger)
+		if ctx.Err() != nil {
+			return false
+		}
 		switch {
 		case moved:
 			w.BaseURL = next.BaseURL
@@ -106,7 +136,7 @@ func (w *Watcher) Tick() (idleExpired bool) {
 	if w.Verification != nil {
 		w.Verification.ResetStats()
 	}
-	synced, skipped, upToDate, failed, authBlocked := watchTickCachedPolicy(w.Ctx, w.Client, w.Root, w.Logger, &w.ConsecutiveFailures, w.UrlPinned, w.Held, w.Verification, w.verifier)
+	synced, skipped, upToDate, failed, authBlocked := watchTickCachedPolicy(ctx, w.Client, w.Root, w.Logger, &w.ConsecutiveFailures, w.UrlPinned, w.Held, w.Verification, w.verifier)
 	if w.Verification != nil {
 		if err := w.Verification.Save(); err != nil {
 			if !w.VerificationSaveFailed {
@@ -206,6 +236,9 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 		}
 	}()
 	for i, root := range roots {
+		if ctx.Err() != nil {
+			break
+		}
 		key, err := filepath.Abs(root)
 		if err != nil {
 			return err
@@ -221,10 +254,13 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 		conn := discovery.Connection{}
 		if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_DAEMON_URL")); v != "" {
 			conn.BaseURL = v
-		} else if discovered, err := discovery.DiscoverConnection(root); err == nil {
+		} else if discovered, err := discoverDaemonConnection(ctx, root); err == nil {
 			conn = discovered
-		} else {
+		} else if ctx.Err() == nil {
 			logger.Printf("watch: daemon not running yet; starting with auto-discovery pending: %v", err)
+		}
+		if ctx.Err() != nil {
+			break
 		}
 		logger.Printf("watch: root=%s daemon=%s interval=%s idle-timeout=%s", root, conn.BaseURL, interval, idleTimeout)
 
@@ -247,9 +283,12 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 	tickAll := func() (allIdleExpired bool, err error) {
 		allIdleExpired = true
 		for _, w := range watchers {
+			if ctx.Err() != nil {
+				return false, nil
+			}
 			if w.watchLock == nil {
 				lock, err := acquireWatchLock(w.Root)
-				if retryUnwritable && unwritableLockFile(err) {
+				if retryUnwritable && retryableDefaultLockError(w.Root, err) {
 					if !w.lockUnwritable {
 						w.Logger.Printf("watch: cannot write store lock for %s; retrying: %v", w.Root, err)
 					}
@@ -298,10 +337,18 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 	exitLine := func() {
 		processLogger.Printf("watch: all roots idle for ~%s; exiting (a path-triggered unit relaunches on the next agy/IDE activity)", idleTimeout)
 	}
+	if ctx.Err() != nil {
+		processLogger.Printf("watch: shutdown signal received")
+		return nil
+	}
 
 	allIdle, err := tickAll()
 	if err != nil {
 		return err
+	}
+	if ctx.Err() != nil {
+		processLogger.Printf("watch: shutdown signal received")
+		return nil
 	}
 	if allIdle {
 		exitLine()
@@ -319,6 +366,10 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 			if err != nil {
 				return err
 			}
+			if ctx.Err() != nil {
+				processLogger.Printf("watch: shutdown signal received")
+				return nil
+			}
 			if allIdle {
 				exitLine()
 				return nil
@@ -333,20 +384,44 @@ func (w *Watcher) idleWhileLockUnwritable() bool {
 	if w.IdleTimeout <= 0 {
 		return false
 	}
+	ctx := w.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return false
+	}
 	conn := discovery.Connection{BaseURL: w.BaseURL}
 	if !w.UrlPinned {
 		var err error
-		conn, err = discovery.DiscoverConnection(w.Root)
+		conn, err = discoverDaemonConnection(ctx, w.Root)
 		if err != nil {
+			if ctx.Err() != nil {
+				return false
+			}
 			return w.UpdateIdle(true)
 		}
 	}
 	client := session.NewDaemonClient(w.Root, conn)
-	return w.UpdateIdle(daemon.ReachesDaemon(w.Ctx, client) != nil)
+	err := daemon.ReachesDaemon(ctx, client)
+	if ctx.Err() != nil {
+		return false
+	}
+	return w.UpdateIdle(err != nil)
 }
 
 func RediscoverDaemonConnection(root, current string, logger *log.Logger) (discovery.Connection, bool) {
-	next, err := discovery.DiscoverConnection(root)
+	return RediscoverDaemonConnectionContext(context.Background(), root, current, logger)
+}
+
+func RediscoverDaemonConnectionContext(ctx context.Context, root, current string, logger *log.Logger) (discovery.Connection, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	next, err := discoverDaemonConnection(ctx, root)
+	if ctx.Err() != nil {
+		return discovery.Connection{}, false
+	}
 	if errors.Is(err, discovery.ErrUnverifiedACPDaemon) {
 		logger.Printf("watch: %v", err)
 		// Discard the previous endpoint before this tick can use it again.
@@ -439,7 +514,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			continue
 		}
 		endpoint := client.BaseURL
-		traj, err := session.FetchRecover(ctx, client, root, s, pinned)
+		traj, err := session.FetchCandidatesContext(ctx, client, root, s, pinned, discoverRecoveryConnections)
 		verifierFailed := false
 		if verifier != nil && canVerifyCopy(s, err) && ctx.Err() == nil {
 			if triedVerifier {

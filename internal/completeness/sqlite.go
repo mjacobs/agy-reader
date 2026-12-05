@@ -91,10 +91,10 @@ func readBoundedSnapshot(ctx context.Context, path string) (*Snapshot, error) {
 	return s, err
 }
 
-func readSnapshot(ctx context.Context, path string, allowTranscript bool) (*Snapshot, error) {
+func openReadOnlySQLite(ctx context.Context, path string) (*sql.DB, *sql.Conn, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	uri := sqliteSourceURI(path, runtime.GOOS)
 	q := uri.Query()
@@ -105,14 +105,64 @@ func readSnapshot(ctx context.Context, path string, allowTranscript bool) (*Snap
 	uri.RawQuery = q.Encode()
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	defer db.Close()
 	db.SetMaxOpenConns(1)
 	conn, err := db.Conn(ctx)
 	if err != nil {
+		db.Close()
+		return nil, nil, err
+	}
+	return db, conn, nil
+}
+
+// ReadCascadeID reads the persisted cascade_id from trajectory_meta using
+// SQLite directly, independent of table rootpage layout.
+func ReadCascadeID(ctx context.Context, path string) (string, error) {
+	db, conn, err := openReadOnlySQLite(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	defer db.Close()
+	defer func() { _ = conn.Close() }()
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, "SELECT cascade_id FROM trajectory_meta")
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var id string
+	count := 0
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			return "", err
+		}
+		id = c
+		count++
+		if count > 1 {
+			return "", nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if count != 1 {
+		return "", nil
+	}
+	return id, nil
+}
+
+func readSnapshot(ctx context.Context, path string, allowTranscript bool) (*Snapshot, error) {
+	db, conn, err := openReadOnlySQLite(ctx, path)
+	if err != nil {
 		return nil, err
 	}
+	defer db.Close()
 	defer func() { _ = conn.Close() }()
 	return readSnapshotConn(ctx, conn, allowTranscript)
 }

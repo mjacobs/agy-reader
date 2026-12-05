@@ -21,6 +21,25 @@ func unwritableLockFile(err error) bool {
 		(errors.Is(pe.Err, os.ErrPermission) || errors.Is(pe.Err, syscall.EROFS))
 }
 
+// For default roots, an unreadable or unstatable store (such as a mode-000
+// directory, circular symlink ELOOP, or non-directory component) is warned and
+// retried instead of aborting monitoring for healthy stores. Locking primitive
+// failures on a reachable store still fail fast.
+func retryableDefaultLockError(root string, err error) bool {
+	if unwritableLockFile(err) {
+		return true
+	}
+	var pe *os.PathError
+	if !errors.As(err, &pe) || pe.Op != "open" {
+		return false
+	}
+	if errors.Is(pe.Err, syscall.ELOOP) || errors.Is(pe.Err, syscall.ENOTDIR) {
+		return true
+	}
+	_, statErr := os.Stat(root)
+	return statErr != nil && !errors.Is(statErr, os.ErrNotExist)
+}
+
 // acquireWatchLock returns nil, nil when another process owns the store.
 // Ownership lasts until the returned file is closed or the process exits.
 // A per-tick lock would still let different verification profiles repeatedly

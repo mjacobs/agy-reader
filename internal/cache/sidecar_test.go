@@ -690,3 +690,29 @@ func TestWriteRefusesDuplicateKeysInConstructedTrajectory(t *testing.T) {
 		t.Fatalf("refused write left a sidecar behind: %v", statErr)
 	}
 }
+
+// agy-reader#s7fh: damaged sidecars that are valid non-object JSON (such as
+// `null` or `[]`) or empty must be rejected by cache.Read rather than parsed
+// into an empty Trajectory.
+func TestSidecarReadRejectsNonObjectJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"null", "null\n"},
+		{"whitespace null", "  null  "},
+		{"empty", ""},
+		{"array", "[]"},
+		{"string", `"hello"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "bad.trajectory.json")
+			if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if traj, err := cache.Read(path); err == nil || traj != nil {
+				t.Fatalf("cache.Read(%q) = (%+v, %v), want error", tc.body, traj, err)
+			}
+		})
+	}
+}
