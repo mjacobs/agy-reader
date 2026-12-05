@@ -168,3 +168,28 @@ func TestDefaultStoreRootsUnderKeepsCLIFallbackWhenOnlyUnreadableT3StoresExist(t
 		})
 	}
 }
+
+// A T3 Code store whose top level opens but whose conversations/ does not is
+// not a readable store, so the default CLI root is still watched.
+func TestDefaultStoreRootsUnderKeepsCLIFallbackWhenT3ConversationsUnreadable(t *testing.T) {
+	home := t.TempDir()
+	cli := filepath.Join(home, DefaultRootSubpath)
+	store := filepath.Join(home, acpProvidersSubpath, "abcd", "antigravity-acp")
+	conv := filepath.Join(store, "conversations")
+	if err := os.MkdirAll(conv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(conv, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(conv, 0o755) })
+	if f, err := os.Open(conv); err == nil {
+		_ = f.Close()
+		t.Skip("the current account can open a mode-000 directory")
+	}
+
+	got := DefaultStoreRootsUnder(home)
+	if want := []string{cli, store}; !slices.Equal(got, want) {
+		t.Fatalf("DefaultStoreRootsUnder = %v, want %v", got, want)
+	}
+}

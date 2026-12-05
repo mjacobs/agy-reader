@@ -296,15 +296,19 @@ func RunListTo(out, msg io.Writer, roots []string, includeImplicit bool) error {
 
 func RunListToPolicy(out, msg io.Writer, roots []string, includeImplicit, skipUnreadable bool) error {
 	sessions := []ListedSession{}
+	read := 0
+	var lastErr error
 	for _, root := range roots {
 		found, err := ListSessionsForDisplay(root, includeImplicit)
 		if err != nil {
 			if skipUnreadable {
 				fmt.Fprintf(msg, "warning: skipping unreadable store %s: %v\n", root, err)
+				lastErr = err
 				continue
 			}
 			return err
 		}
+		read++
 		surface := discovery.DetectSurface(root)
 		for _, s := range found {
 			sessions = append(sessions, ListedSession{Session: s, Surface: surface})
@@ -313,6 +317,9 @@ func RunListToPolicy(out, msg io.Writer, roots []string, includeImplicit, skipUn
 	slices.SortStableFunc(sessions, func(a, b ListedSession) int {
 		return b.ModTime.Compare(a.ModTime)
 	})
+	if read == 0 && lastErr != nil {
+		return fmt.Errorf("no readable stores found: %w", lastErr)
+	}
 	if len(sessions) == 0 {
 		fmt.Fprintf(msg, "no sessions found under %s\n", strings.Join(roots, ", "))
 		return nil

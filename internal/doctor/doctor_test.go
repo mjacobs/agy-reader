@@ -807,3 +807,34 @@ func TestUnreadableSidecarKeepsOtherCounts(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+// A listener that accepts and never answers must not hold doctor for the
+// regular RPC timeout.
+func TestRunDoctorBoundsStalledACPDaemonIdentification(t *testing.T) {
+	t.Setenv("PATH", "")
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	release := make(chan struct{})
+	stalled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer stalled.Close()
+	defer close(release)
+	_, port, err := net.SplitHostPort(stalled.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	writeFileT(t, filepath.Join(root, "log", "acp-server-test.log"),
+		[]byte(fmt.Sprintf("listening on random port at %s for HTTP\n", port)))
+
+	start := time.Now()
+	var buf bytes.Buffer
+	RunTo(&buf, []string{root}, true)
+	if elapsed := time.Since(start); elapsed > doctorDiscoveryTimeout+3*time.Second {
+		t.Fatalf("doctor took %v with a stalled listener, want about %v", elapsed, doctorDiscoveryTimeout)
+	}
+}

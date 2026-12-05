@@ -189,6 +189,16 @@ func TestRunListToPolicyUnreadableStore(t *testing.T) {
 	if err := RunListTo(&strictOut, &strictMsg, []string{healthy, unreadable}, false); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("RunListTo error = %v, want permission denied", err)
 	}
+
+	// When every store is skipped, nothing was listed: fail instead of
+	// reporting an empty store.
+	var allOut, allMsg bytes.Buffer
+	if err := RunListToPolicy(&allOut, &allMsg, []string{unreadable}, false, true); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("RunListToPolicy with only unreadable stores = %v, want permission denied", err)
+	}
+	if !strings.Contains(allMsg.String(), unreadable) {
+		t.Fatalf("missing warning for unreadable store %s:\n%s", unreadable, allMsg.String())
+	}
 }
 
 // rv-kkpy.4: when an ACP instance directory (abcd) itself is mode 000,

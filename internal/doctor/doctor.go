@@ -612,8 +612,14 @@ func ReachableDaemonConnection(root string) (discovery.Connection, error) {
 		}
 		return discovery.Connection{BaseURL: v}, nil
 	}
-	return discovery.DiscoverConnection(root)
+	// A stalled listener must not hold the report for the regular RPC timeout.
+	ctx, cancel := context.WithTimeout(context.Background(), doctorDiscoveryTimeout)
+	defer cancel()
+	return discovery.DiscoverConnectionContext(ctx, root)
 }
+
+// doctorDiscoveryTimeout bounds daemon discovery per store, as in watch mode.
+const doctorDiscoveryTimeout = 2 * time.Second
 
 // BuildReport gathers daemon reachability, agy-version compatibility, and
 // sidecar coverage for root into a Report.

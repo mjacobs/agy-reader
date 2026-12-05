@@ -272,7 +272,8 @@ func ExpectedCascadeID(s discovery.Session) string {
 }
 
 // SidecarMatchesSession reports whether a cached sidecar trajectory's cascade
-// identity matches the session's authoritative cascade ID on disk.
+// identity matches the session's authoritative cascade ID on disk. A sidecar
+// with no cascadeId, such as a damaged "{}", identifies no session.
 func SidecarMatchesSession(cached *daemon.Trajectory, s discovery.Session) bool {
 	if cached == nil {
 		return false
@@ -284,7 +285,7 @@ func SidecarMatchesSession(cached *daemon.Trajectory, s discovery.Session) bool 
 		}
 	}
 	expectedID := ExpectedCascadeID(s)
-	return cached.CascadeID == "" || expectedID == "" || strings.EqualFold(cached.CascadeID, expectedID)
+	return cached.CascadeID != "" && (expectedID == "" || strings.EqualFold(cached.CascadeID, expectedID))
 }
 
 func FetchDisk(ctx context.Context, conn discovery.Connection, root string, s discovery.Session) (*daemon.Trajectory, error) {

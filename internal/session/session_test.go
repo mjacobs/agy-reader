@@ -496,3 +496,25 @@ func TestFetchDiskRejectsNullSidecar(t *testing.T) {
 		t.Fatalf("FetchDisk = (%+v, %v), want error for damaged null sidecar", traj, err)
 	}
 }
+
+func TestFetchDiskRejectsSidecarWithoutCascadeID(t *testing.T) {
+	root, s, db := testFixture(t)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.SidecarPath, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if SidecarMatchesSession(&daemon.Trajectory{RawJSON: []byte("{}")}, s) {
+		t.Fatal("SidecarMatchesSession accepted a sidecar with no cascadeId")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	traj, err := FetchDisk(t.Context(), discovery.Connection{BaseURL: srv.URL}, root, s)
+	if err == nil || traj != nil {
+		t.Fatalf("FetchDisk = (%+v, %v), want error for a sidecar with no cascadeId", traj, err)
+	}
+}

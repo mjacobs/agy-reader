@@ -184,7 +184,7 @@ func cliEndpointsFromProc(proc, root, wantedURL string) []Connection {
 
 // parseGRPCPorts returns every port the log names in a "listening on random
 // port at <port> for HTTPS (gRPC)" line, including a final line truncated
-// after "for HTTPS". The gRPC listener does not speak the JSON dialect, so
+// anywhere after "for HTTPS". The gRPC listener does not speak the JSON dialect, so
 // a port named there is never taken as the HTTP listener, even after the log
 // has lost its HTTP line.
 func parseGRPCPorts(data string) map[string]bool {
@@ -200,8 +200,10 @@ func parseGRPCPorts(data string) map[string]bool {
 		}
 		rest := line[idx+len(marker):]
 		endIdx := strings.Index(rest, grpcSuffix)
-		if endIdx == -1 && i == len(lines)-1 && strings.HasSuffix(rest, httpsSuffix) {
-			endIdx = len(rest) - len(httpsSuffix)
+		// The final line may be cut anywhere inside " (gRPC)".
+		if j := strings.Index(rest, httpsSuffix); endIdx == -1 && i == len(lines)-1 && j != -1 &&
+			strings.HasPrefix(grpcSuffix[len(httpsSuffix):], rest[j+len(httpsSuffix):]) {
+			endIdx = j
 		}
 		if endIdx == -1 {
 			continue

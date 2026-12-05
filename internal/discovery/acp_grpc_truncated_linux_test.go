@@ -29,3 +29,20 @@ func TestACPEndpointRefusesSoleToolTokenOnTruncatedGRPCPort(t *testing.T) {
 		t.Fatalf("got %+v, want the listener absent from the truncated log with its tool token", got)
 	}
 }
+
+func TestParseGRPCPortsFinalLineCutInsideGRPCSuffix(t *testing.T) {
+	for _, tail := range []string{"", " ", " (", " (gR", " (gRPC"} {
+		log := "Language server listening on random port at 41111 for HTTP\nLanguage server listening on random port at 41110 for HTTPS" + tail
+		if got := parseGRPCPorts(log); !got["41110"] || got["41111"] {
+			t.Errorf("tail %q: parseGRPCPorts = %v, want only 41110", tail, got)
+		}
+	}
+	// Only the final line may be cut; an earlier line must carry the full suffix.
+	if got := parseGRPCPorts("listening on random port at 41110 for HTTPS (gR\nnext\n"); got["41110"] {
+		t.Errorf("non-final cut line counted as gRPC: %v", got)
+	}
+	// Text that is not a prefix of " (gRPC)" is not the gRPC listener.
+	if got := parseGRPCPorts("listening on random port at 41110 for HTTPS (x"); got["41110"] {
+		t.Errorf("unrelated suffix counted as gRPC: %v", got)
+	}
+}

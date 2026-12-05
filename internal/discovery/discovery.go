@@ -128,8 +128,7 @@ func DefaultStoreRootsUnder(home string) []string {
 		if err == nil {
 			if info.IsDir() {
 				roots = append(roots, root)
-				if f, openErr := os.Open(root); openErr == nil {
-					_ = f.Close()
+				if storeReadable(root) {
 					foundExisting = true
 				}
 			}
@@ -147,6 +146,23 @@ func DefaultStoreRootsUnder(home string) []string {
 		roots = append([]string{cli}, roots...)
 	}
 	return roots
+}
+
+// storeReadable reports whether root and its conversations/ directory, when
+// present, can be opened. A store whose top level opens but whose
+// conversations/ does not cannot stand in for the default CLI root.
+func storeReadable(root string) bool {
+	for _, dir := range []string{root, filepath.Join(root, "conversations")} {
+		f, err := os.Open(dir)
+		if err != nil {
+			if dir != root && errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return false
+		}
+		_ = f.Close()
+	}
+	return true
 }
 
 // ListSessions walks the conversations/ and implicit/ subdirs under root
