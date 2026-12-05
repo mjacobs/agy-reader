@@ -11,7 +11,7 @@
 set -eu
 
 package=${1:?usage: third-party-licenses.sh PACKAGE}
-main=$(go list -m)
+main=$(go list -f '{{.Module.Path}}' "$package")
 tab=$(printf '\t')
 
 section() {
