@@ -162,17 +162,16 @@ func storeReadable(root string) bool {
 			}
 			return false
 		}
-		names, err := f.Readdirnames(1)
+		_, err = f.Readdirnames(1)
 		_ = f.Close()
 		if err != nil && !errors.Is(err, io.EOF) {
 			return false
 		}
-		// Listing needs read permission, reaching an entry needs search
-		// permission too.
-		if len(names) > 0 {
-			if _, err := os.Lstat(filepath.Join(dir, names[0])); err != nil {
-				return false
-			}
+		// Listing needs read permission; reaching entries needs search
+		// permission, which resolving "dir/." checks even when dir is empty.
+		// (filepath.Join would clean the "." away.)
+		if _, err := os.Lstat(dir + string(filepath.Separator) + "."); err != nil {
+			return false
 		}
 	}
 	return true
