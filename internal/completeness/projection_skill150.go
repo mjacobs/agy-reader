@@ -59,7 +59,8 @@ func skillMetadata150(historical proto.Message) proto.Message {
 //     blank line, presented as its lines joined by line breaks with the blank
 //     lines kept and no final line break.
 //
-// A read cut at the byte limit was observed only with a folded description.
+// A read cut at the byte limit was observed only with a folded description,
+// with or without the two timestamp lines.
 // Block lines have no trailing white space, and a block neither starts nor
 // ends with a blank line. Any other order, key, form, indentation, escape or
 // chomping indicator returns false, so the comparison falls back to the
@@ -91,20 +92,30 @@ func skillFrontmatter150(content string) (map[string]string, bool) {
 	if !partial && !strings.HasPrefix(lines[0], "Showing lines 1-") {
 		return nil, false
 	}
+	// A partial read can start partway through line 1. Only a byte window
+	// that starts at zero shows the file's actual first characters.
+	if _, window, ok := strings.Cut(lines[0], "). Showing bytes "); partial && (!ok || !strings.HasPrefix(window, "0-")) {
+		return nil, false
+	}
 	var body []string
-	closed := false
-	for n := 1; n < len(lines) && !closed; n++ {
+	closed := 0
+	for n := 1; n < len(lines) && closed == 0; n++ {
 		text, ok := strings.CutPrefix(lines[n], strconv.Itoa(n)+": ")
 		switch {
 		case !ok, n == 1 && text != "---":
 			return nil, false
 		case n > 1 && text == "---":
-			closed = true
+			closed = n
 		case n > 1:
 			body = append(body, text)
 		}
 	}
-	if !closed || len(body) < 2 {
+	// A read cut at the byte limit can end partway through the last line of
+	// its window, so a closing "---" there might continue in the file.
+	// The next numbered line must also be present, since the limit can stop
+	// the text before the window's last line.
+	if closed == 0 || (partial && (!beforeLastPartialLine150(lines[0], closed) || closed+1 >= len(lines) ||
+		!strings.HasPrefix(lines[closed+1], strconv.Itoa(closed+1)+": "))) || len(body) < 2 {
 		return nil, false
 	}
 	// The captured swarm monitor skill adds this flag after its folded
@@ -127,7 +138,9 @@ func skillFrontmatter150(content string) (map[string]string, bool) {
 	}
 	// agy 1.5.6 also prepends these timestamps to the captured folded form.
 	// The 1.5.12 daemon also presents a complete timestamped literal block.
-	if timestamped && (partial || (body[1] != "description: >-" && body[1] != "description: |")) {
+	// Antigravity desktop presents a timestamped folded read cut at the byte
+	// limit as well (observed with 2.38.0 and the build before it).
+	if timestamped && body[1] != "description: >-" && (partial || body[1] != "description: |") {
 		return nil, false
 	}
 	name, ok := strings.CutPrefix(body[0], "name: ")
@@ -232,4 +245,13 @@ func plainSkillScalar150(s string) bool {
 		return false
 	}
 	return true
+}
+
+// beforeLastPartialLine150 reports whether line n precedes the last line of the
+// window a "Partial read (lines 1-K of M)" header names.
+func beforeLastPartialLine150(header string, n int) bool {
+	rest, ok := strings.CutPrefix(header, "Partial read (lines 1-")
+	last, _, found := strings.Cut(rest, " of ")
+	k, err := strconv.Atoi(last)
+	return ok && found && err == nil && strconv.Itoa(k) == last && n < k
 }

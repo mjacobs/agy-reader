@@ -450,7 +450,7 @@ the three suffixes below.
 
 | Suffix | Stored step | Presented as | Conversations |
 | --- | --- | --- | --- |
-| `frontmatter150` | modern skill read from line one: plain `name` first, then a `description` that is a single-line double-quoted string, a folded (`>-`) block, or a literal (`\|`) block with a blank line, blocks indented by two spaces; a read cut at the byte limit (header `Partial read (lines 1-`) only with a folded description | `viewFile.skillMetadata` with the name and description | 6 |
+| `frontmatter150` | modern skill read from line one: plain `name` first, then a `description` that is a single-line double-quoted string, a folded (`>-`) block, or a literal (`\|`) block with a blank line, blocks indented by two spaces; a read cut at the byte limit (header `Partial read (lines 1-`) only with a folded description, also after the two timestamp lines (`skillpartial238`) | `viewFile.skillMetadata` with the name and description | 6 |
 | `bgcancel150` | canceled `run_command` with a render-only result, moved to the background (history pending, running, canceled), wait 10000 ms, no `BypassSandbox` | `RUN_COMMAND` from the arguments, as under `tools144` (which keeps 5000 ms) | 2 |
 | `bgcancel150` | the same, canceled before it moved to the background (no task details), wait 10000 ms, no `BypassSandbox` | the same, with `blocking` true | 1 |
 | `bgcancel150` | a background command canceled with history ending pending, running, no completion time, wait 10000 ms and `BypassSandbox` `"true"` (required) | the same, `BypassSandbox` left to the retained tool call | 1 |
@@ -2044,3 +2044,24 @@ The `plans1524` profile accepts completed `enter_plan_mode` and
 and three `exit_plan_mode` results without them, and both RPC verbosities
 returned the bare text. Every other condition of the `workflow159` rule
 still applies, and a single timestamp line or any other text is refused.
+
+### Timestamped partial skill reads in Antigravity desktop 2.38.0
+
+The `skillpartial238` profile derives the skill name and description from a
+timestamped skill read cut at the byte limit, when the description is a
+folded (`>-`) block. Three desktop conversations, one created under 2.38.0
+and two under the build before it, read the same 771-line skill this way:
+two timestamp lines, the header `Partial read (lines 1-771 of 771)` and a
+folded description. The daemon presented `skillMetadata` for each, and the
+reader, which refused that combination, reported the presentation as
+different. A timestamped partial read with any other description form is
+still refused.
+
+Any partial read, timestamped or not, now yields skill metadata only when its
+header shows a byte window starting at zero (`Showing bytes 0-`). A window
+that starts later can begin partway through the first line, where a `---`
+need not open frontmatter. The closing `---` must also come before the last
+line of the window the header names (`lines 1-K`), and the next numbered
+line must be present, since the byte limit can cut the text short at any
+line. Every partial skill read in the audited corpora started
+at byte zero and closed its frontmatter well before the end of its window.

@@ -26,7 +26,8 @@ import (
 // summaries, titles and outputs replaced by placeholders, paths moved under
 // /fixture-home, and each word of skill frontmatter replaced by a scrambled
 // word of the same length and case (the YAML punctuation, indentation and
-// line structure are untouched; the file body after the frontmatter is cut).
+// line structure are untouched; the file body after the frontmatter is cut,
+// except one placeholder line after a partial read's closing delimiter).
 //
 //   - frontmatter150/quoted-folded: four skill reads from line one, with a plain
 //     description (skill150), a double-quoted one and two folded (">-") ones.
@@ -193,6 +194,9 @@ func TestFrontmatter150Refusals(t *testing.T) {
 			return lines
 		}
 	}
+	// withBody adds a line after the closing delimiter, so a partial header
+	// edit leaves an otherwise well-formed read cut at the byte limit.
+	withBody := func(lines []string) []string { return append(lines, "[skill body]") }
 	cases := []refusal{
 		// Layouts never observed in the 499 saved responses: in the new forms
 		// the name must be plain and first, blocks indented by two spaces, a
@@ -228,9 +232,9 @@ func TestFrontmatter150Refusals(t *testing.T) {
 		{"single-line folded block", folded, func(lines []string) []string {
 			return append(append([]string{}, lines[:4]...), lines[len(lines)-1])
 		}, false},
-		{"partial read with literal", frontmatter150Literal, nil, true},
-		{"partial read with plain", plain, nil, true},
-		{"partial read with quoted", quoted, nil, true},
+		{"partial read with literal", frontmatter150Literal, withBody, true},
+		{"partial read with plain", plain, withBody, true},
+		{"partial read with quoted", quoted, withBody, true},
 		// An unknown extra field: another frontmatter key.
 		{"extra key before the closing line", folded, insertAfter(len(strings.Split(loadContent(t, folded), "\n"))-2, "license: MIT"), false},
 		{"extra key after name", quoted, insertAfter(2, "license: MIT"), false},
@@ -271,14 +275,7 @@ func TestFrontmatter150Refusals(t *testing.T) {
 				badFull, badShown = tc.c.editContent(t, full, shown, tc.edit)
 			}
 			if tc.header {
-				badFull = tc.c.editStep(t, badFull, func(s map[string]any) {
-					r := obj(s, "generic", "result")
-					r["result"] = strings.Replace(r["result"].(string), "Showing lines 1-", "Partial read (lines 1-", 1)
-				})
-				badShown = tc.c.editStep(t, badShown, func(s map[string]any) {
-					v := obj(s, "viewFile")
-					v["content"] = strings.Replace(v["content"].(string), "Showing lines 1-", "Partial read (lines 1-", 1)
-				})
+				badFull, badShown = partialHeader150(t, tc.c, badFull, badShown)
 			}
 			view := obj(tc.c.stepOf(t, badShown), "viewFile")
 			if _, ok := skillFrontmatter150(view["content"].(string)); ok {
@@ -287,6 +284,16 @@ func TestFrontmatter150Refusals(t *testing.T) {
 			require1216(t, snapshot1216(t, badFull), badFull, badShown, Incomplete)
 		})
 	}
+	// The same header edit keeps a folded description, so the cases above are
+	// refused for their description form, not for the header.
+	t.Run("partial read with folded", func(t *testing.T) {
+		full, shown := folded.load(t)
+		full, shown = folded.editContent(t, full, shown, withBody)
+		_, shown = partialHeader150(t, folded, full, shown)
+		if _, ok := skillFrontmatter150(obj(folded.stepOf(t, shown), "viewFile")["content"].(string)); !ok {
+			t.Fatal("a well-formed partial read with a folded description lost its metadata")
+		}
+	})
 	// A read that does not start at line one carries no derived metadata.
 	t.Run("read from line two", func(t *testing.T) {
 		full, shown := folded.load(t)
@@ -614,4 +621,27 @@ func TestRetained150InvalidatesPreviousProfile(t *testing.T) {
 			t.Fatalf("%s: previous profile accepted: %+v", dir, r)
 		}
 	}
+}
+
+// partialHeader150 replaces a read's "Showing lines 1-" header with a byte-zero
+// "Partial read" header whose window extends one line past the text.
+func partialHeader150(t *testing.T, c denied1412Case, full, shown string) (string, string) {
+	t.Helper()
+	rewrite := func(content string) string {
+		header, rest, _ := strings.Cut(content, "\n")
+		if !strings.HasPrefix(header, "Showing lines 1-") {
+			t.Fatalf("unexpected header %q", header)
+		}
+		n := strings.Count(rest, "\n") + 2
+		return fmt.Sprintf("Partial read (lines 1-%d of %d). Showing bytes 0-80 of 90 in this line range, truncated at the 80-byte limit.\n%s", n, n, rest)
+	}
+	full = c.editStep(t, full, func(s map[string]any) {
+		r := obj(s, "generic", "result")
+		r["result"] = rewrite(r["result"].(string))
+	})
+	shown = c.editStep(t, shown, func(s map[string]any) {
+		v := obj(s, "viewFile")
+		v["content"] = rewrite(v["content"].(string))
+	})
+	return full, shown
 }

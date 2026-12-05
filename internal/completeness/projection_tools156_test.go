@@ -135,14 +135,76 @@ func TestTimestampedFoldedSkill156(t *testing.T) {
 	for _, bad := range []string{
 		strings.Replace(content, "description: >-", "description: |", 1),
 		strings.Replace(content, "description: >-", "description: >", 1),
-		strings.Replace(content, "Showing lines 1-", "Partial read (lines 1-", 1),
 		strings.Replace(content, "4:   A sample", "4:    A sample", 1),
+		strings.Replace(strings.Replace(content, "Showing lines 1-", "Partial read (lines 1-", 1), "description: >-", "description: |", 1),
 	} {
 		if _, ok := skillFrontmatter150(prefix + bad); ok {
 			t.Fatal("accepted unobserved timestamped form")
 		}
 	}
 	require1216(t, s, raw, replace1216(t, shown, `"description":"A sample folded description."`, `"description":"changed"`), Incomplete)
+}
+
+// Antigravity desktop (2.38.0 and the build before it) saved a timestamped
+// folded skill read cut at the byte limit and presented its metadata.
+func TestTimestampedPartialFoldedSkillDesktop(t *testing.T) {
+	prefix := "Created At: 2026-12-04T02:35:46-08:00\nCompleted At: 2026-12-04T02:35:48-08:00\n"
+	content := "Partial read (lines 1-7 of 7). Showing bytes 0-80 of 90 in this line range, truncated at the 80-byte limit.\n" +
+		"1: ---\n2: name: sample\n3: description: >-\n4:   A sample\n5:   folded description.\n6: ---\n7: body"
+	raw, old := skill150Pair(prefix + content)
+	shown := strings.Replace(old, `"isSkillFile":true,`, `"isSkillFile":true,"skillMetadata":{"name":"sample","description":"A sample folded description."},`, 1)
+	s := snapshot1216(t, raw)
+	require1216(t, s, raw, shown, Verified)
+	offline, err := s.OfflineJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(offline), `"skillMetadata"`) || !strings.Contains(string(offline), `A sample folded description.`) {
+		t.Fatalf("offline JSON omits the derived skill metadata: %s", offline)
+	}
+	require1216(t, s, raw, string(offline), Verified)
+	require1216(t, s, raw, replace1216(t, shown, `"description":"A sample folded description."`, `"description":"changed"`), Incomplete)
+	for _, bad := range []string{
+		strings.Replace(content, "description: >-", "description: |", 1),
+		strings.Replace(content, "2: name: sample", "2: title: sample", 1),
+		strings.Replace(content, "5:   folded", "5:  folded", 1),
+	} {
+		if _, ok := skillFrontmatter150(prefix + bad); ok {
+			t.Fatal("accepted unobserved timestamped partial form")
+		}
+	}
+	// A read whose byte window starts after zero may begin partway through
+	// the file's first line, so its "---" need not open frontmatter.
+	for _, bad := range []string{
+		strings.Replace(content, "Showing bytes 0-80", "Showing bytes 1-81", 1),
+		strings.Replace(content, " Showing bytes 0-80 of 90 in this line range,", "", 1),
+	} {
+		for _, p := range []string{prefix, ""} {
+			if _, ok := skillFrontmatter150(p + bad); ok {
+				t.Fatalf("accepted a partial read that does not start at byte zero: %q", p+bad)
+			}
+		}
+	}
+	if _, ok := skillFrontmatter150(content); !ok {
+		t.Fatal("refused the untimestamped partial read from byte zero")
+	}
+	// The byte limit can cut the last shown line, so a closing "---" there
+	// may really be "---x" in the file.
+	stopped := strings.TrimSuffix(content, "\n7: body")
+	for _, p := range []string{prefix, ""} {
+		if _, ok := skillFrontmatter150(p + stopped); ok {
+			t.Fatalf("accepted a partial read whose text stops at its closing delimiter: %q", p+stopped)
+		}
+	}
+	cut := strings.Replace(stopped, "(lines 1-7 of 7)", "(lines 1-6 of 7)", 1)
+	for _, p := range []string{prefix, ""} {
+		if _, ok := skillFrontmatter150(p + cut); ok {
+			t.Fatalf("accepted a partial read whose closing delimiter is its last, possibly cut, line: %q", p+cut)
+		}
+		if _, ok := skillFrontmatter150(p + strings.Replace(cut, "Partial read (lines 1-6 of 7). Showing bytes 0-80 of 90 in this line range, truncated at the 80-byte limit.", "Showing lines 1-6 of 6", 1)); !ok && p == "" {
+			t.Fatal("refused a complete read that ends at its closing delimiter")
+		}
+	}
 }
 
 func TestSwarmBoard156(t *testing.T) {

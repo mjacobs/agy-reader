@@ -31,6 +31,11 @@
   1.5.24 can now save, is kept rather than dropped. See the
   [1.5.24 compatibility audit](docs/compatibility/agy-1.5.24.md).
 
+- Antigravity desktop conversations that read a long skill file with a folded
+  description can sync again. The desktop saves that read with timestamps and
+  cut at the byte limit, which the reader did not expect, so verification
+  reported a different presentation. Seen with 2.38.0 and the build before it.
+
 - agy 1.5.23 conversations can now sync and export when a model response
   carries safety verdicts. The reader previously refused them for unknown
   stored fields. It now preserves the verdicts in offline JSON and verifies
