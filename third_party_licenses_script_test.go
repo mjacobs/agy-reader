@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,7 +67,7 @@ replace example.org/unlicensed => ./unlicensed
 	output(initWork)
 	t.Setenv("GOWORK", filepath.Join(other, "go.work"))
 	if got := output(licenses(root, "./cmd/agy-reader")); !bytes.Equal(got, want) {
-		t.Fatal("agy-reader license output differs between workspace and standalone builds")
+		t.Fatalf("agy-reader license output differs between workspace and standalone builds:\n%s", firstDifference(want, got))
 	}
 
 	_, err = licenses(other, ".").Output()
@@ -77,4 +78,35 @@ replace example.org/unlicensed => ./unlicensed
 	if !bytes.Contains(failure.Stderr, []byte("no license file for example.org/unlicensed v0.0.0")) {
 		t.Fatalf("unexpected license error: %s", failure.Stderr)
 	}
+}
+
+// firstDifference describes the first line where two outputs differ, with
+// the section headers of each, so a failure shows which component changed.
+func firstDifference(want, got []byte) string {
+	wl, gl := bytes.Split(want, []byte("\n")), bytes.Split(got, []byte("\n"))
+	for i := 0; i < len(wl) || i < len(gl); i++ {
+		var w, g []byte
+		if i < len(wl) {
+			w = wl[i]
+		}
+		if i < len(gl) {
+			g = gl[i]
+		}
+		if !bytes.Equal(w, g) {
+			return fmt.Sprintf("line %d\nstandalone: %q\nworkspace:  %q\nstandalone headers:\n%s\nworkspace headers:\n%s",
+				i+1, w, g, headers(wl), headers(gl))
+		}
+	}
+	return "outputs differ only in length"
+}
+
+func headers(lines [][]byte) string {
+	var b bytes.Buffer
+	for i, line := range lines {
+		if i > 0 && bytes.HasPrefix(lines[i-1], []byte("=====")) && !bytes.HasPrefix(line, []byte("=====")) {
+			b.Write(line)
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
 }
