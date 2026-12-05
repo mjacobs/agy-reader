@@ -164,7 +164,20 @@ import (
 // timestamp lines.
 // skillpartial238 derives skill metadata from a timestamped folded skill read
 // cut at the byte limit, as Antigravity desktop 2.38.0 presents it.
-const Profile = "sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238"
+// media1524 declares MediaIntrinsicMetadata and Media.intrinsic_metadata and
+// qualifies image reads carrying size and positive dimensions; sha256,
+// page_count, duration, and PDF intrinsic metadata stay refused.
+// canceledcmd1523 qualifies CANCELED RunCommand payloads (foreground,
+// background, daemon, BypassSandbox, and NotificationTimeoutSeconds), DONE
+// BypassSandbox commands with positive NotificationTimeoutSeconds, and fired
+// schedule timers without TimerCondition.
+// invalidsummary1523 qualifies the 2-argument INVALID run_command missing toolSummary.
+// canceledread238 qualifies canceled read_file steps with one decision=auto_approve hook.
+// mcperror1523 qualifies failed call_mcp_tool MCP_TOOL steps and failed send_message steps.
+// desktopcmd238 qualifies desktop prompted timed background commands, one-time
+// PERMISSION_SCOPE_ONCE command approvals, 1000 ms auto-approved background
+// commands, and 3-child builtin manage_subagents kills.
+const Profile = "sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238"
 const maxBytes = 64 << 20
 const maxDepth = 100
 

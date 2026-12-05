@@ -53,6 +53,7 @@ EXPECTED_MODULES = (
     "generate_ide236",
     "generate_safety1523",
     "generate_scope1524",
+    "generate_media1524",
 )
 
 

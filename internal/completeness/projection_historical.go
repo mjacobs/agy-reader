@@ -23,9 +23,23 @@ func qualifyInvalidMissingSummary(step, generic protoreflect.Message) error {
 	var args []string
 	switch genericToolName(step) {
 	case "run_command":
-		args = []string{"CommandLine", "Cwd", "IsDaemon", "RunPersistent", "WaitMsBeforeAsync", "toolAction"}
-		for _, name := range []string{"IsDaemon", "RunPersistent"} {
-			if value, ok := genericArg(generic, name); !ok || value != "false" {
+		if _, legacy := genericArg(generic, "Cwd"); legacy {
+			args = []string{"CommandLine", "Cwd", "IsDaemon", "RunPersistent", "WaitMsBeforeAsync", "toolAction"}
+			for _, name := range []string{"IsDaemon", "RunPersistent"} {
+				if value, ok := genericArg(generic, name); !ok || value != "false" {
+					return errors.New("unsupported invalid command flags")
+				}
+			}
+		} else {
+			args = []string{"CommandLine", "WaitMsBeforeAsync"}
+			command, ok := genericArg(generic, "CommandLine")
+			wait, hasWait := genericArg(generic, "WaitMsBeforeAsync")
+			called, hasCall := calledArguments(step)
+			meta := tool143Get(step, "metadata").Message()
+			_, validWait := positiveCommandDuration(wait)
+			if !ok || command == "" || !hasWait || !hasCall || !validWait ||
+				string(called["WaitMsBeforeAsync"]) != wait ||
+				!meta.Has(meta.Descriptor().Fields().ByName("completed_at")) {
 				return errors.New("unsupported invalid command flags")
 			}
 		}

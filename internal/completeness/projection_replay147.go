@@ -132,17 +132,26 @@ func projectMediaRead(step, generic, result, payload protoreflect.Message) (prot
 		return nil, unsupported
 	}
 	item := media.Get(0).Message()
-	if !onlyFields(item, fieldSet("mime_type", "inline_data")) || len(tool143Get(item, "inline_data").Bytes()) == 0 {
+	if !onlyFields(item, fieldSet("mime_type", "inline_data", "intrinsic_metadata")) || len(tool143Get(item, "inline_data").Bytes()) == 0 {
 		return nil, unsupported
 	}
+	intrinsicField := item.Descriptor().Fields().ByName("intrinsic_metadata")
 	mime := tool143Get(item, "mime_type").String()
 	switch mime {
 	case "application/pdf":
-		if !argumentsPresented(generic, step) ||
+		if item.Has(intrinsicField) || !argumentsPresented(generic, step) ||
 			tool143Get(payload, "file_num_bytes").Uint() != uint64(len(tool143Get(item, "inline_data").Bytes())) {
 			return nil, unsupported
 		}
 	case "image/jpeg", "image/png", "image/webp":
+		if item.Has(intrinsicField) {
+			intrinsic := item.Get(intrinsicField).Message()
+			if !onlyFields(intrinsic, fieldSet("size_bytes", "width_px", "height_px")) ||
+				tool143Get(intrinsic, "size_bytes").Int() != int64(len(tool143Get(item, "inline_data").Bytes())) ||
+				tool143Get(intrinsic, "width_px").Int() <= 0 || tool143Get(intrinsic, "height_px").Int() <= 0 {
+				return nil, unsupported
+			}
+		}
 	default:
 		return nil, unsupported
 	}

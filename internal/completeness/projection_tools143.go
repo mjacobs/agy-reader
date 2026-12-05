@@ -42,8 +42,9 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 	// T3 Code ACP approvals (agy 1.5.16) also admit toolSummary on commands.
 	acpApproval := hasPermissions && hasInteractions && acpModernPermissions1516(step, generic, p, name)
 	desktopApproval := hasPermissions && hasInteractions && desktopPersistedApproval(step, generic, p, name)
+	desktopOnceApproval := hasPermissions && hasInteractions && desktopCommandOnceApproval(step, generic, p, name)
 	if (step.Has(f.ByName("error")) && !failedInvoke) ||
-		((hasPermissions || hasInteractions) && !offlineApproval && !approved && !acpApproval && !desktopApproval) ||
+		((hasPermissions || hasInteractions) && !offlineApproval && !approved && !acpApproval && !desktopApproval && !desktopOnceApproval) ||
 		!onlyFields(result, fieldSet("result", "payload", "full_output_uri", "step_render_info")) {
 		return nil, unsupported
 	}
@@ -51,22 +52,23 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 	m := out.ProtoReflect()
 	tool := genericToolName(step)
 	status := statusName(step)
-	desktopWait, desktopCanceledPayload := desktopCanceledCommandWait(step, generic)
-	canceledDesktopCommand := name == "exa.cortex.core.tools.RunCommand" && desktopCanceledPayload
+	var canceledWait uint64
+	var canceledPayloadCommand bool
+	if name == "exa.cortex.core.tools.RunCommand" && status == "CORTEX_STEP_STATUS_CANCELED" {
+		canceledWait, canceledPayloadCommand = canceledCommandPayloadWait(step, generic, p)
+	}
 	activeSchedule := name == "exa.cortex.core.tools.Schedule" &&
 		(status == "CORTEX_STEP_STATUS_CANCELED" || status == "CORTEX_STEP_STATUS_RUNNING")
-	if status != "CORTEX_STEP_STATUS_DONE" && !failedInvoke && !canceledDesktopCommand && !activeSchedule {
+	if status != "CORTEX_STEP_STATUS_DONE" && !failedInvoke && !canceledPayloadCommand && !activeSchedule {
 		return nil, unsupported
 	}
 	switch name {
 	case "exa.cortex.core.tools.RunCommand":
 		var allowed bool
 		var notificationWait uint64
-		if canceledDesktopCommand {
-			allowed = tool143Get(p, "exit_code").Int() == -1 && tool143Get(p, "command_line").String() != ""
-			command, _ := genericArg(generic, "CommandLine")
-			allowed = allowed && command == tool143Get(p, "command_line").String()
-			notificationWait = desktopWait
+		if canceledPayloadCommand {
+			allowed = true
+			notificationWait = canceledWait
 		} else if acpApproval {
 			allowed = acpCommandArgs1516(step, generic, offline)
 			// A timed ACP background command retains the wait and the completed
@@ -74,7 +76,7 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 			if !allowed && step.Has(f.ByName("task_details")) {
 				notificationWait, allowed = notificationCommandWait(step, generic, true)
 			}
-		} else if desktopApproval {
+		} else if desktopApproval || desktopOnceApproval {
 			// The remembered desktop approval was observed with a saved
 			// wait. Its unqualified variants have no historical projection.
 			notificationWait, allowed = desktopCompletedCommandWait(step, generic, p, true)
@@ -95,12 +97,28 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 		}
 		if tool != "run_command" || !allowed ||
 			!onlyFields(p, fieldSet("exit_code", "sandbox_details", "shell_name", "command_line", "cwd")) ||
-			!qualifiedCommandDaemonFlag(generic, step) {
+			(!canceledPayloadCommand && !qualifiedCommandDaemonFlag(generic, step)) {
 			return nil, unsupported
 		}
 		sandbox := tool143Get(p, "sandbox_details").Message()
 		if !onlyFields(sandbox, fieldSet("ran_in_sandbox", "sandbox_errors")) {
 			return nil, unsupported
+		}
+		if bypass, ok := genericArg(generic, "BypassSandbox"); ok && bypass == "true" &&
+			(tool143Get(sandbox, "ran_in_sandbox").Bool() || tool143Get(sandbox, "sandbox_errors").String() != "") {
+			return nil, unsupported
+		}
+		if notificationWait == 0 && !canceledPayloadCommand {
+			if called, ok := calledArguments(step); ok {
+				if wait, present := genericArg(generic, "WaitMsBeforeAsync"); present && doneDaemonWait1523(step, generic, called, wait) {
+					command, _ := genericArg(generic, "CommandLine")
+					if command != tool143Get(p, "command_line").String() ||
+						tool143Get(p, "shell_name").String() == "" || tool143Get(p, "cwd").String() == "" {
+						return nil, unsupported
+					}
+					notificationWait = 5000
+				}
+			}
 		}
 		v := tool143Native(m, "RUN_COMMAND", "run_command")
 		if notificationWait > 0 {
@@ -300,9 +318,23 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 // The countdown stays in the retained payload. The ordinary RPC adds only
 // mode while the timer runs, and adds outcome when it completes.
 func qualifiedTimer1510(step, generic, result, payload protoreflect.Message) bool {
+	argNames := []string{"DurationSeconds", "Prompt"}
+	_, hasCond := genericArg(generic, "TimerCondition")
+	if hasCond {
+		argNames = append(argNames, "TimerCondition")
+	}
 	if !onlyFields(step, fieldSet("type", "status", "metadata", "generic", "task_details")) ||
-		!exactGenericArgs(step, generic, "DurationSeconds", "Prompt", "TimerCondition") {
+		!exactGenericArgs(step, generic, argNames...) {
 		return false
+	}
+	if !hasCond {
+		dur, _ := genericArg(generic, "DurationSeconds")
+		prompt, _ := genericArg(generic, "Prompt")
+		called, _ := calledArguments(step)
+		if _, ok := positiveCommandDuration(dur); !ok || string(called["DurationSeconds"]) != dur || prompt == "" ||
+			statusName(step) != "CORTEX_STEP_STATUS_DONE" || tool143Get(payload, "outcome").String() != "fired" {
+			return false
+		}
 	}
 	early := statusName(step) == "CORTEX_STEP_STATUS_DONE" && tool143Get(payload, "outcome").String() == "cancelled_early"
 	if early && !step.Has(step.Descriptor().Fields().ByName("task_details")) {
@@ -370,8 +402,48 @@ func qualifiedCommandDaemonFlag(generic, step protoreflect.Message) bool {
 		return true
 	}
 	wait, _ := genericArg(generic, "WaitMsBeforeAsync")
-	return ok && arg == "true" && string(called["IsDaemon"]) == "true" && wait == "1000" &&
-		statusName(step) == "CORTEX_STEP_STATUS_DONE" && !step.Has(step.Descriptor().Fields().ByName("task_details")) && argumentsPresented(generic, step)
+	if !ok || arg != "true" || string(called["IsDaemon"]) != "true" || statusName(step) != "CORTEX_STEP_STATUS_DONE" || !argumentsPresented(generic, step) {
+		return false
+	}
+	if !step.Has(step.Descriptor().Fields().ByName("task_details")) && wait == "1000" {
+		return true
+	}
+	return doneDaemonWait1523(step, generic, called, wait)
+}
+
+func doneDaemonWait1523(step, generic protoreflect.Message, called map[string]json.RawMessage, wait string) bool {
+	if wait != "5000" || string(called["WaitMsBeforeAsync"]) != "5000" ||
+		!onlyFields(step, fieldSet("type", "status", "metadata", "generic", "task_details")) ||
+		!historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN") ||
+		!historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_DONE") {
+		return false
+	}
+	meta := tool143Get(step, "metadata").Message()
+	bypass, hasBypass := genericArg(generic, "BypassSandbox")
+	daemon, hasDaemon := genericArg(generic, "IsDaemon")
+	command, validCommand := literalString(called["CommandLine"])
+	summary, validSummary := literalString(called["toolSummary"])
+	if tool143Get(meta, "pre_tool_hook_results").List().Len() != 0 ||
+		!meta.Has(meta.Descriptor().Fields().ByName("completed_at")) ||
+		!hasBypass || bypass != "true" || string(called["BypassSandbox"]) != "true" ||
+		!hasDaemon || daemon != "true" || string(called["IsDaemon"]) != "true" ||
+		!validCommand || command == "" || !validSummary || summary == "" ||
+		!exactGenericArgs(step, generic, "CommandLine", "BypassSandbox", "IsDaemon", "WaitMsBeforeAsync", "toolSummary") {
+		return false
+	}
+	if !step.Has(step.Descriptor().Fields().ByName("task_details")) {
+		return true
+	}
+	return commandTaskDetails1523(step, true)
+}
+
+func commandTaskDetails1523(step protoreflect.Message, hasDaemon bool) bool {
+	task := tool143Get(step, "task_details").Message()
+	daemonField := task.Descriptor().Fields().ByName("is_daemon")
+	return onlyFields(task, fieldSet("id", "log_uri", "progress", "description", "title", "moved_to_background_at", "is_daemon")) &&
+		tool143Get(task, "id").String() != "" &&
+		task.Has(task.Descriptor().Fields().ByName("moved_to_background_at")) &&
+		task.Has(daemonField) == hasDaemon && (!hasDaemon || task.Get(daemonField).Bool())
 }
 
 // overwrite1411 qualifies the write_file over an existing file captured from
@@ -491,4 +563,74 @@ func tool143Native(m protoreflect.Message, kind protoreflect.Name, field protore
 	m.Set(t, protoreflect.ValueOfEnum(t.Enum().Values().ByName("CORTEX_STEP_TYPE_"+kind).Number()))
 	m.Clear(m.Descriptor().Fields().ByName("generic"))
 	return tool143Mutable(m, field)
+}
+
+// canceledCommandPayloadWait qualifies a CANCELED builtin run_command that
+// saved a RunCommand payload (exit_code -1, command_line, cwd, shell_name).
+// Unlike DONE commands, a canceled daemon command retains task_details with
+// is_daemon=true and WaitMsBeforeAsync from the call, and foreground/background
+// non-daemon calls may carry BypassSandbox and/or NotificationTimeoutSeconds.
+// NotificationTimeoutSeconds calls accept an empty toolSummary string (matching
+// readNotificationCommandArgs), while non-notification forms require non-empty.
+func canceledCommandPayloadWait(step, generic, payload protoreflect.Message) (uint64, bool) {
+	if genericToolName(step) != "run_command" || statusName(step) != "CORTEX_STEP_STATUS_CANCELED" ||
+		!onlyFields(step, fieldSet("type", "status", "metadata", "generic", "task_details")) ||
+		!historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN") ||
+		!historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_CANCELED") {
+		return 0, false
+	}
+	meta := tool143Get(step, "metadata").Message()
+	if tool143Get(meta, "pre_tool_hook_results").List().Len() != 0 ||
+		!meta.Has(meta.Descriptor().Fields().ByName("completed_at")) {
+		return 0, false
+	}
+	if !onlyFields(payload, fieldSet("exit_code", "sandbox_details", "shell_name", "command_line", "cwd")) ||
+		!payload.Has(payload.Descriptor().Fields().ByName("exit_code")) || tool143Get(payload, "exit_code").Int() != -1 ||
+		tool143Get(payload, "shell_name").String() == "" || tool143Get(payload, "cwd").String() == "" {
+		return 0, false
+	}
+	names := []string{"CommandLine", "WaitMsBeforeAsync", "toolSummary"}
+	bypass, hasBypass := genericArg(generic, "BypassSandbox")
+	daemon, hasDaemon := genericArg(generic, "IsDaemon")
+	timeout, timed := genericArg(generic, "NotificationTimeoutSeconds")
+	if hasBypass {
+		names = append(names, "BypassSandbox")
+	}
+	if hasDaemon {
+		names = append(names, "IsDaemon")
+	}
+	if timed {
+		names = append(names, "NotificationTimeoutSeconds")
+	}
+	if !exactGenericArgs(step, generic, names...) {
+		return 0, false
+	}
+	called, _ := calledArguments(step)
+	command, validCommand := literalString(called["CommandLine"])
+	summary, validSummary := literalString(called["toolSummary"])
+	waitStr, _ := genericArg(generic, "WaitMsBeforeAsync")
+	wait, validWait := positiveCommandDuration(waitStr)
+	if !validCommand || command == "" || command != tool143Get(payload, "command_line").String() ||
+		!validSummary || (!timed && summary == "") || !validWait || waitStr != string(called["WaitMsBeforeAsync"]) {
+		return 0, false
+	}
+	if hasBypass && (bypass != "true" || string(called["BypassSandbox"]) != "true") {
+		return 0, false
+	}
+	if hasDaemon && (daemon != "true" || string(called["IsDaemon"]) != "true") {
+		return 0, false
+	}
+	if timed {
+		if _, ok := positiveCommandDuration(timeout); !ok || timeout != string(called["NotificationTimeoutSeconds"]) {
+			return 0, false
+		}
+	}
+	if step.Has(step.Descriptor().Fields().ByName("task_details")) {
+		if !commandTaskDetails1523(step, hasDaemon) {
+			return 0, false
+		}
+	} else if hasDaemon {
+		return 0, false
+	}
+	return wait, true
 }

@@ -76,10 +76,18 @@ func projectDefineSubagent158(step, generic, result, payload protoreflect.Messag
 // records stay on the same cloned step, so neither copy is silently discarded.
 func projectMCP158(step, generic, result, payload protoreflect.Message) (proto.Message, error) {
 	unsupported := errors.New("unsupported MCP tool projection")
-	if genericToolName(step) != "call_mcp_tool" || statusName(step) != "CORTEX_STEP_STATUS_DONE" ||
-		!onlyFields(step, fieldSet("type", "status", "metadata", "generic", "permissions", "completed_interactions")) ||
-		!onlyFields(result, fieldSet("result", "payload", "full_output_uri")) ||
+	status := statusName(step)
+	failed := status == "CORTEX_STEP_STATUS_ERROR"
+	if genericToolName(step) != "call_mcp_tool" || (status != "CORTEX_STEP_STATUS_DONE" && !failed) ||
+		!onlyFields(step, fieldSet("type", "status", "metadata", "generic", "error", "permissions", "completed_interactions")) ||
 		!genericArgsAllowed(generic, "Arguments", "ServerName", "ToolName") || !argumentsPresented(generic, step) {
+		return nil, unsupported
+	}
+	resultFields := fieldSet("result", "payload", "full_output_uri")
+	if failed {
+		resultFields = fieldSet("payload")
+	}
+	if !onlyFields(result, resultFields) {
 		return nil, unsupported
 	}
 	p, err := decode("exa.cortex.core.tools.McpTool", tool143Get(payload, "value").Bytes())
@@ -94,7 +102,8 @@ func projectMCP158(step, generic, result, payload protoreflect.Message) (proto.M
 	server, sok := genericArg(generic, "ServerName")
 	name, nok := genericArg(generic, "ToolName")
 	args, aok := genericArg(generic, "Arguments")
-	sourceCall := tool143Get(tool143Get(step, "metadata").Message(), "tool_call").Message()
+	meta := tool143Get(step, "metadata").Message()
+	sourceCall := tool143Get(meta, "tool_call").Message()
 	if !sok || !nok || !aok || server == "" || name == "" || server != tool143Get(m, "server_name").String() || name != tool143Get(call, "name").String() ||
 		!onlyFields(call, fieldSet("id", "name", "arguments_json")) || tool143Get(call, "id").String() != tool143Get(sourceCall, "id").String() ||
 		!jsonArgumentEqual(json.RawMessage(args), tool143Get(call, "arguments_json").String()) {
@@ -102,10 +111,24 @@ func projectMCP158(step, generic, result, payload protoreflect.Message) (proto.M
 	}
 	f := step.Descriptor().Fields()
 	hasP, hasI := step.Has(f.ByName("permissions")), step.Has(f.ByName("completed_interactions"))
-	if hasP || hasI {
-		kind := permissionRecordKind{tool: "call_mcp_tool", action: "mcp", target: server + "/" + name, trigger: "TYPE_EFFECTIVE_GRANT"}
-		if !hasP || !hasI || !approvedGrant(tool143Get(step, "permissions").Message(), kind) || !completedRequest(tool143Get(step, "completed_interactions").List(), kind, true) {
+	if failed {
+		resultText := tool143Get(m, "result_string").String()
+		if hasP || hasI || !plainFailure(step) || resultText == "" ||
+			tool143Get(tool143Get(step, "error").Message(), "short_error").String() != resultText ||
+			tool143Get(meta, "pre_tool_hook_results").List().Len() != 0 ||
+			!meta.Has(meta.Descriptor().Fields().ByName("completed_at")) ||
+			!historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_ERROR") {
 			return nil, unsupported
+		}
+	} else {
+		if step.Has(f.ByName("error")) {
+			return nil, unsupported
+		}
+		if hasP || hasI {
+			kind := permissionRecordKind{tool: "call_mcp_tool", action: "mcp", target: server + "/" + name, trigger: "TYPE_EFFECTIVE_GRANT"}
+			if !hasP || !hasI || !approvedGrant(tool143Get(step, "permissions").Message(), kind) || !completedRequest(tool143Get(step, "completed_interactions").List(), kind, true) {
+				return nil, unsupported
+			}
 		}
 	}
 	out := proto.Clone(step.Interface())

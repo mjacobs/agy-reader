@@ -13,6 +13,7 @@ if descriptor_pb2 is not None:
     import generate_search1518
     import generate_messages1519
     import generate_scope1524
+    import generate_media1524
     import generate_features1513 as generator
     from google.protobuf import message_factory
 
@@ -21,7 +22,7 @@ if descriptor_pb2 is not None:
 class Features1513(unittest.TestCase):
     def test_snapshot_declarations_and_explicit_false(self):
         production = gzip.decompress((REPO / "internal/completeness/schema.pb.gz").read_bytes())
-        bundle = generate_messages1519.strip(generate_scope1524.strip(descriptor_pb2.FileDescriptorSet.FromString(production)))
+        bundle = generate_messages1519.strip(generate_scope1524.strip(generate_media1524.strip(descriptor_pb2.FileDescriptorSet.FromString(production))))
         bundle = generate_search1518.strip(bundle)
         bundle = generate_subagents1518.strip(bundle)
         bundle = generate_config1517.strip(bundle)

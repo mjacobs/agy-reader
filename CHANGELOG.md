@@ -21,6 +21,15 @@
 
 ### Fixed
 
+- CLI 1.5.23 and Antigravity desktop 2.38.0 conversations using image intrinsic
+  metadata (`Media.intrinsic_metadata`), canceled `run_command` payloads,
+  2-argument `INVALID` `run_command` calls without `toolSummary`,
+  auto-approved canceled `read_file` steps, failed `call_mcp_tool` /
+  `send_message` calls, timed `BypassSandbox` or 5000 ms `IsDaemon` commands,
+  desktop `PERMISSION_SCOPE_ONCE` / 1000 ms timed commands, 3-child
+  `manage_subagents` kills, and fired `schedule` timers without
+  `TimerCondition` now verify and export cleanly.
+
 - Idle watchers no longer create empty WAL and shared-memory files beside unchanged conversations when a verification check expires.
 
 - agy 1.5.24 conversations that load skills, rules or other customizations

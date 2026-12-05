@@ -65,10 +65,19 @@ func projectCanceledRead157(step, generic protoreflect.Message) (proto.Message, 
 	unsupported := errors.New("unsupported canceled read_file")
 	metadata := tool143Get(step, "metadata").Message()
 	path, hasPath := genericArg(generic, "Path")
+	hooks := tool143Get(metadata, "pre_tool_hook_results").List()
+	autoApproved := false
+	if hooks.Len() == 1 {
+		hook := hooks.Get(0).Message()
+		autoApproved = onlyFields(hook, fieldSet("decision")) &&
+			tool143Get(hook, "decision").String() == "auto_approve" &&
+			metadata.Has(metadata.Descriptor().Fields().ByName("completed_at")) &&
+			historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_WAITING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_CANCELED")
+	}
 	if statusName(step) != "CORTEX_STEP_STATUS_CANCELED" ||
 		!onlyFields(step, fieldSet("type", "status", "metadata", "generic")) ||
 		!hasPath || !verbatimURIPath(path) || skillFileRead146(path) || !exactGenericArgs(step, generic, "Path") ||
-		tool143Get(metadata, "pre_tool_hook_results").List().Len() != 0 ||
+		(hooks.Len() != 0 && !autoApproved) ||
 		enumName(metadata, metadata.Descriptor().Fields().ByName("tool_source")) != "CORTEX_COMPONENT_SOURCE_BUILTIN" {
 		return nil, unsupported
 	}

@@ -396,6 +396,12 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 			args = []string{"Action", "TaskId"}
 			fields["metadata"] = true
 		case "send_message":
+			if failed {
+				if err := qualifyFailedSendMessage(step, generic, result); err != nil {
+					return nil, err
+				}
+				return nil, nil
+			}
 			args = []string{"Message", "Priority", "Recipient"}
 		case "swarm", "read_board", "post_message", "swarm_wait":
 			if err := qualifySwarm155(step, generic, result); err != nil {

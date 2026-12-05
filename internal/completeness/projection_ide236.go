@@ -51,6 +51,10 @@ func renderOnlyDesktopResult(result protoreflect.Message) bool {
 }
 
 func desktopBypassArguments(step, generic protoreflect.Message) (command string, wait uint64, ok bool) {
+	return desktopBypassCommandArgs(step, generic, false)
+}
+
+func desktopBypassCommandArgs(step, generic protoreflect.Message, allowFastWait bool) (command string, wait uint64, ok bool) {
 	names := []string{"CommandLine", "BypassSandbox", "WaitMsBeforeAsync", "toolSummary"}
 	timeout, timed := genericArg(generic, "NotificationTimeoutSeconds")
 	if timed {
@@ -66,8 +70,9 @@ func desktopBypassArguments(step, generic protoreflect.Message) (command string,
 	command, validCommand := literalString(called["CommandLine"])
 	_, summary := literalString(called["toolSummary"])
 	wait, validWait := positiveCommandDuration(string(called["WaitMsBeforeAsync"]))
+	waitAllowed := wait == 5000 || wait == 10000 || (allowFastWait && wait == 1000)
 	return command, wait, validCommand && command != "" && summary && validWait &&
-		(wait == 5000 || wait == 10000) && string(called["BypassSandbox"]) == "true" &&
+		waitAllowed && string(called["BypassSandbox"]) == "true" &&
 		(!timed || timeout == string(called["NotificationTimeoutSeconds"]))
 }
 
@@ -117,65 +122,70 @@ func desktopAutoApprovedCommand(step protoreflect.Message, status protoreflect.N
 }
 
 func desktopCompletedCommandWait(step, generic, payload protoreflect.Message, prompted bool) (uint64, bool) {
-	command, wait, ok := desktopBypassArguments(step, generic)
+	background := step.Has(step.Descriptor().Fields().ByName("task_details"))
+	command, wait, ok := desktopBypassCommandArgs(step, generic, !prompted && background)
 	if !ok || command != tool143Get(payload, "command_line").String() {
 		return 0, false
 	}
 	_, timed := genericArg(generic, "NotificationTimeoutSeconds")
 	if prompted {
-		return wait, !timed
+		return wait, wait != 1000 && (!timed || (background && notificationBackgroundTask(step)))
 	}
-	background := step.Has(step.Descriptor().Fields().ByName("task_details"))
+	if wait == 1000 && !timed {
+		return 0, false
+	}
 	return wait, timed && desktopAutoApprovedCommand(step, desktopDone) && (!background || notificationBackgroundTask(step))
-}
-
-func desktopCanceledCommandWait(step, generic protoreflect.Message) (uint64, bool) {
-	if statusName(step) != desktopCanceled {
-		return 0, false
-	}
-	meta := tool143Get(step, "metadata").Message()
-	args, ok := readNotificationCommandArgs(step, generic)
-	if !ok || args.bypass ||
-		!onlyFields(step, fieldSet("type", "status", "metadata", "generic")) ||
-		!meta.Has(meta.Descriptor().Fields().ByName("completed_at")) ||
-		!historicalTransitions(step, desktopPending, desktopRunning, desktopCanceled) {
-		return 0, false
-	}
-	return args.wait, true
 }
 
 // Desktop permits remembering an approval for a rule. The RPC keeps both
 // permission records on the cloned native step. Match the request to the
 // payload and the recorded grant to the single rule written by the answer.
 func desktopPersistedApproval(step, generic, payload protoreflect.Message, payloadType string) bool {
+	persisted, _ := desktopApprovalRecords(step, generic, payload, payloadType)
+	return persisted
+}
+
+// desktopCommandOnceApproval qualifies a PERMISSION_SCOPE_ONCE command approval
+// only when its wait also qualifies, leaving unqualified offline records on the
+// general offline export path while strict verification still refuses them.
+func desktopCommandOnceApproval(step, generic, payload protoreflect.Message, payloadType string) bool {
+	_, once := desktopApprovalRecords(step, generic, payload, payloadType)
+	if !once {
+		return false
+	}
+	_, ok := desktopCompletedCommandWait(step, generic, payload, true)
+	return ok
+}
+
+func desktopApprovalRecords(step, generic, payload protoreflect.Message, payloadType string) (persisted, once bool) {
 	tool := genericToolName(step)
 	kind := permissionRecordKind{}
 	switch payloadType {
 	case "exa.cortex.core.tools.RunCommand":
 		if tool != "run_command" {
-			return false
+			return false, false
 		}
 		kind.action = "command"
 		kind.target = tool143Get(payload, "command_line").String()
 		kind.shell = tool143Get(payload, "shell_name").String()
 	case "exa.cortex.core.tools.FileEdit":
 		if tool != "edit_file" && tool != "write_file" {
-			return false
+			return false, false
 		}
 		kind.action = "write_file"
 		kind.target = tool143Get(payload, "path").String()
 		path, _ := genericArg(generic, "Path")
 		if path != kind.target {
-			return false
+			return false, false
 		}
 	default:
-		return false
+		return false, false
 	}
 	meta := tool143Get(step, "metadata").Message()
 	if statusName(step) != desktopDone || !historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN") ||
 		!historicalTransitions(step, desktopPending, desktopRunning, desktopWaiting, desktopRunning, desktopDone) ||
 		!argumentsPresented(generic, step) || !notificationResponseMatchesStep(step, meta) || kind.target == "" {
-		return false
+		return false, false
 	}
 	interactions := tool143Get(step, "completed_interactions").List()
 	done := interactions.Get(0).Message()
@@ -189,48 +199,58 @@ func desktopPersistedApproval(step, generic, payload protoreflect.Message, paylo
 		!permissionResource(tool143Get(spec, "resource").Message(), kind) ||
 		!onlyFields(trigger, fieldSet("type")) || enumName(trigger, trigger.Descriptor().Fields().ByName("type")) != "TYPE_DEFAULT_FALLBACK" ||
 		tool143Get(spec, "action_description").String() == "" || tool143Get(spec, "shell_name").String() != kind.shell {
-		return false
+		return false, false
 	}
 	if kind.action == "command" {
 		hook, ok := onlyHookResult(step)
 		if !ok || kind.shell == "" || !onlyFields(hook, fieldSet("decision", "reason")) ||
 			tool143Get(hook, "decision").String() != "ask" || tool143Get(hook, "reason").String() == "" ||
 			tool143Get(spec, "reason").String() != tool143Get(hook, "reason").String() {
-			return false
+			return false, false
 		}
 	} else if tool143Get(meta, "pre_tool_hook_results").List().Len() != 0 || tool143Get(spec, "reason").String() != "" {
-		return false
+		return false, false
 	}
 	pattern := tool143Get(spec, "suggested_persist_pattern").String()
 	suggestion := spec.Descriptor().Fields().ByName("persist_suggestion_type")
 	if pattern != "" {
 		if enumName(spec, suggestion) != acpSuggestedPersist {
-			return false
+			return false, false
 		}
 	} else if spec.Has(suggestion) || spec.Has(spec.Descriptor().Fields().ByName("suggested_persist_pattern")) {
-		return false
+		return false, false
 	}
 	answer := tool143Get(response, "permission").Message()
-	persist := tool143Get(answer, "persist_grants").Message()
-	allowed := tool143Get(persist, "allow").List()
 	scope := enumName(answer, answer.Descriptor().Fields().ByName("scope"))
-	if !onlyFields(answer, fieldSet("allow", "persist_grants", "scope")) || !tool143Get(answer, "allow").Bool() ||
-		!onlyFields(persist, fieldSet("allow")) || allowed.Len() != 1 ||
-		(scope != "PERMISSION_SCOPE_GLOBAL" && scope != "PERMISSION_SCOPE_CONVERSATION") {
-		return false
+	onceScope := onlyFields(answer, fieldSet("allow", "scope")) && tool143Get(answer, "allow").Bool() &&
+		scope == "PERMISSION_SCOPE_ONCE"
+	persistedScope := onlyFields(answer, fieldSet("allow", "persist_grants", "scope")) && tool143Get(answer, "allow").Bool() &&
+		(scope == "PERMISSION_SCOPE_GLOBAL" || scope == "PERMISSION_SCOPE_CONVERSATION")
+	if !onceScope && !persistedScope {
+		return false, false
 	}
 	permissions := tool143Get(step, "permissions").Message()
 	grants := tool143Get(permissions, "permission_grants").List()
 	if !onlyFields(permissions, fieldSet("permission_grants")) || grants.Len() != 1 {
-		return false
+		return false, false
 	}
 	grant := grants.Get(0).Message()
-	kind.target = tool143Get(grant, "target").String()
-	return kind.target != "" && onlyFields(grant, fieldSet("allow", "action", "target", "resource", "scope")) &&
-		tool143Get(grant, "allow").Bool() && tool143Get(grant, "action").String() == kind.action &&
-		enumName(grant, grant.Descriptor().Fields().ByName("scope")) == scope &&
+	grantTarget := tool143Get(grant, "target").String()
+	if grantTarget == "" || !onlyFields(grant, fieldSet("allow", "action", "target", "resource", "scope")) ||
+		!tool143Get(grant, "allow").Bool() || tool143Get(grant, "action").String() != kind.action ||
+		enumName(grant, grant.Descriptor().Fields().ByName("scope")) != scope {
+		return false, false
+	}
+	if onceScope {
+		return false, kind.action == "command" && grantTarget == kind.target &&
+			permissionResource(tool143Get(grant, "resource").Message(), kind)
+	}
+	persist := tool143Get(answer, "persist_grants").Message()
+	allowed := tool143Get(persist, "allow").List()
+	kind.target = grantTarget
+	return onlyFields(persist, fieldSet("allow")) && allowed.Len() == 1 &&
 		permissionResource(tool143Get(grant, "resource").Message(), kind) &&
-		allowed.Get(0).String() == kind.action+"("+kind.target+")"
+		allowed.Get(0).String() == kind.action+"("+kind.target+")", false
 }
 
 var desktopOversizeRead = regexp.MustCompile(`^file size \([1-9][0-9]* bytes / [0-9]+(?:\.[0-9]+)? MB\) exceeds the 100 MB limit$`)

@@ -83,8 +83,8 @@ func notificationCommandWait(step, generic protoreflect.Message, approved bool) 
 	if status != "CORTEX_STEP_STATUS_DONE" {
 		return 0, false
 	}
-	// The historical bypass capture is the only qualified bypass shape.
-	if args.bypass && (!background || args.wait != 10000 || args.timeout != 120) {
+	// Bypass commands keep the 10000 ms wait and run either foreground or background.
+	if args.bypass && args.wait != 10000 {
 		return 0, false
 	}
 	return args.wait, true

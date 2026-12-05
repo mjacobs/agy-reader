@@ -2,6 +2,7 @@ package completeness
 
 import (
 	"errors"
+	"strconv"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -66,6 +67,29 @@ func qualifyInvalidSendMessage149(step, generic protoreflect.Message) error {
 		!onlyFields(failure, fieldSet("short_error", "full_error")) ||
 		tool143Get(failure, "short_error").String() != rejection ||
 		tool143Get(failure, "full_error").String() != rejection {
+		return unsupported
+	}
+	return nil
+}
+
+// qualifyFailedSendMessage covers failed send_message calls whose recipient was
+// missing, captured with an empty generic result and retained error text.
+func qualifyFailedSendMessage(step, generic, result protoreflect.Message) error {
+	unsupported := errors.New("unsupported failed send_message projection")
+	meta := tool143Get(step, "metadata").Message()
+	recipient, hasRecipient := genericArg(generic, "Recipient")
+	message, hasMessage := genericArg(generic, "Message")
+	if statusName(step) != "CORTEX_STEP_STATUS_ERROR" ||
+		!onlyFields(step, fieldSet("type", "status", "metadata", "error", "generic")) ||
+		!onlyFields(result, fieldSet()) ||
+		!historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN") ||
+		tool143Get(meta, "pre_tool_hook_results").List().Len() != 0 ||
+		!meta.Has(meta.Descriptor().Fields().ByName("completed_at")) ||
+		!historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_ERROR") ||
+		!exactGenericArgs(step, generic, "Message", "Recipient") ||
+		!hasRecipient || recipient == "" || !hasMessage || message == "" ||
+		!plainFailure(step) ||
+		tool143Get(tool143Get(step, "error").Message(), "short_error").String() != "recipient "+strconv.Quote(recipient)+" not found" {
 		return unsupported
 	}
 	return nil
