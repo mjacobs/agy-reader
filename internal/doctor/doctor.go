@@ -61,7 +61,7 @@ type Report struct {
 	DaemonURL                             string            // resolved reachable daemon URL; "" when unreachable
 	PinnedURL                             string            // ANTIGRAVITY_DAEMON_URL value, if the user pinned one
 	CSRFFound                             bool              // a CSRF token was discovered (or pinned) for the daemon
-	ACPDiscoveryErr                       error             // newest T3 log did not identify a daemon
+	ACPDiscoveryErr                       error             // actionable T3 daemon discovery failure
 	PinnedCSRF                            bool              // ANTIGRAVITY_CSRF_TOKEN is explicitly pinned
 	AuthRejected                          bool              // reachable CLI endpoint rejected a read-only RPC
 	AgyVer                                string            // "" when agy not found
@@ -638,7 +638,8 @@ func BuildReport(root string) Report {
 		}
 	} else {
 		r.CSRFFound = pinnedCSRF
-		if errors.Is(err, discovery.ErrUnverifiedACPDaemon) {
+		var notRunning *discovery.DaemonNotRunningError
+		if errors.Is(err, discovery.ErrUnverifiedACPDaemon) && !errors.As(err, &notRunning) {
 			r.ACPDiscoveryErr = err
 		}
 	}

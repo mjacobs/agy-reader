@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -444,6 +446,50 @@ func TestRunDoctorEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "sidecars:") {
 		t.Fatalf("expected a sidecars line:\n%s", buf.String())
+	}
+}
+
+func TestRunDoctorACPDaemonDiscovery(t *testing.T) {
+	t.Setenv("PATH", "")
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+
+	other := httptest.NewServer(http.NotFoundHandler())
+	defer other.Close()
+	_, livePort, err := net.SplitHostPort(other.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, deadPort, err := net.SplitHostPort(listener.Addr().String())
+	listener.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const portLine = "listening on random port at %s for HTTP\n"
+	for _, tc := range []struct {
+		name       string
+		log        string
+		wantDaemon string
+		wantExit   int
+	}{
+		{"unreachable port", fmt.Sprintf(portLine, deadPort), "not running (", 0},
+		{"no HTTP port", "starting up\n", "not running (", 0},
+		{"unrelated HTTP service", fmt.Sprintf(portLine, livePort), "cannot verify T3 Code daemon", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFileT(t, filepath.Join(root, "log", "acp-server-test.log"), []byte(tc.log))
+			var buf bytes.Buffer
+			code := RunTo(&buf, []string{root}, true)
+			if code != tc.wantExit || !strings.Contains(buf.String(), "daemon:      "+tc.wantDaemon) {
+				t.Fatalf("want exit %d and daemon report %q, got exit %d:\n%s", tc.wantExit, tc.wantDaemon, code, buf.String())
+			}
+		})
 	}
 }
 

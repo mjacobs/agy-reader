@@ -364,10 +364,18 @@ func isACPServerLog(root, path string) bool {
 // identity of the server. Callers must discard any previous log address.
 var ErrUnverifiedACPDaemon = errors.New("cannot verify T3 Code daemon")
 
+// DaemonNotRunningError means a log has no HTTP port or its port cannot be reached.
+type DaemonNotRunningError struct {
+	cause error
+}
+
+func (e *DaemonNotRunningError) Error() string { return e.cause.Error() }
+func (e *DaemonNotRunningError) Unwrap() error { return e.cause }
+
 func daemonURLFromACPLog(log string) (string, error) {
 	base, err := daemonURLFromLog(log)
 	if err != nil {
-		return "", fmt.Errorf("%w from %s: %v", ErrUnverifiedACPDaemon, log, err)
+		return "", fmt.Errorf("%w from %s: %w", ErrUnverifiedACPDaemon, log, err)
 	}
 	if err := daemon.IdentifyDaemon(context.Background(), base); err != nil {
 		// An unidentified HTTP service controls its response body. Include
@@ -399,7 +407,7 @@ func daemonURLFromLog(logPath string) (string, error) {
 
 	port, ok := parseDaemonPort(string(data))
 	if !ok {
-		return "", fmt.Errorf("no active HTTP daemon port found in %s", filepath.Base(logPath))
+		return "", &DaemonNotRunningError{cause: fmt.Errorf("no active HTTP daemon port found in %s", filepath.Base(logPath))}
 	}
 	return reachableDaemonURL(port)
 }
@@ -409,7 +417,7 @@ func reachableDaemonURL(port string) (string, error) {
 	// Verification check: verify the port is active and responding
 	conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 150*time.Millisecond)
 	if err != nil {
-		return "", fmt.Errorf("discovered daemon port %s is unreachable: %w", port, err)
+		return "", &DaemonNotRunningError{cause: fmt.Errorf("discovered daemon port %s is unreachable: %w", port, err)}
 	}
 	conn.Close()
 
