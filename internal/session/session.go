@@ -254,38 +254,85 @@ func completenessClassifiedWith(s discovery.Session, read func(context.Context, 
 	return snapshot.CheckAttestation(raw, completeness.ReadAttestation(raw)), SourceRepairable, false
 }
 
-// ExpectedCascadeID returns the session's authoritative cascade ID on disk
-// (the internal SQLite cascade_id when distinct from the filename, otherwise
-// the filename cascade ID).
+// ExpectedCascadeID returns the session's authoritative cascade ID on disk:
+// the persisted identity read from a .db or .pb source file (failing closed as
+// "" if that source cannot be read or decoded), or InternalCascadeID / CascadeID
+// when PBPath is unset (synthetic test sessions).
 func ExpectedCascadeID(s discovery.Session) string {
+	return ExpectedCascadeIDContext(context.Background(), s)
+}
+
+// ExpectedCascadeIDContext is ExpectedCascadeID bound to ctx.
+func ExpectedCascadeIDContext(ctx context.Context, s discovery.Session) string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return ""
+	}
+	if s.PBPath != "" {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		switch {
+		case strings.EqualFold(filepath.Ext(s.PBPath), ".db"):
+			id, err := completeness.ReadCascadeID(ctx, s.PBPath)
+			if err != nil {
+				return ""
+			}
+			return id
+		case strings.EqualFold(filepath.Ext(s.PBPath), ".pb"):
+			id, err := completeness.ReadLegacyCascadeID(ctx, s.PBPath)
+			if err != nil {
+				return ""
+			}
+			return id
+		default:
+			return ""
+		}
+	}
 	if s.InternalCascadeID != "" {
 		return s.InternalCascadeID
-	}
-	if s.PBPath != "" && strings.EqualFold(filepath.Ext(s.PBPath), ".db") {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if id, err := completeness.ReadCascadeID(ctx, s.PBPath); err == nil && id != "" {
-			return id
-		}
 	}
 	return s.CascadeID
 }
 
-// SidecarMatchesSession reports whether a cached sidecar trajectory's cascade
-// identity matches the session's authoritative cascade ID on disk. A sidecar
-// with no cascadeId, such as a damaged "{}", identifies no session.
-func SidecarMatchesSession(cached *daemon.Trajectory, s discovery.Session) bool {
-	if cached == nil {
-		return false
+// CheckSidecarSession checks whether cached matches s, returning the
+// authoritative expected cascade ID (when determined) and whether it matched.
+func CheckSidecarSession(cached *daemon.Trajectory, s discovery.Session) (expectedID string, ok bool) {
+	return CheckSidecarSessionContext(context.Background(), cached, s)
+}
+
+// CheckSidecarSessionContext is CheckSidecarSession bound to ctx.
+func CheckSidecarSessionContext(ctx context.Context, cached *daemon.Trajectory, s discovery.Session) (expectedID string, ok bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return "", false
+	}
+	if cached == nil || cached.CascadeID == "" {
+		return "", false
 	}
 	if len(cached.RawJSON) > 0 {
 		trimmed := bytes.TrimSpace(cached.RawJSON)
 		if len(trimmed) == 0 || trimmed[0] != '{' {
-			return false
+			return "", false
 		}
 	}
-	expectedID := ExpectedCascadeID(s)
-	return cached.CascadeID != "" && (expectedID == "" || strings.EqualFold(cached.CascadeID, expectedID))
+	expectedID = ExpectedCascadeIDContext(ctx, s)
+	if ctx.Err() != nil {
+		return "", false
+	}
+	return expectedID, expectedID != "" && strings.EqualFold(cached.CascadeID, expectedID)
+}
+
+// SidecarMatchesSession reports whether a cached sidecar trajectory's cascade
+// identity matches the session's authoritative cascade ID on disk. A sidecar
+// with no cascadeId, such as a damaged "{}", or a session whose authoritative
+// cascade ID cannot be determined, identifies no match.
+func SidecarMatchesSession(cached *daemon.Trajectory, s discovery.Session) bool {
+	_, ok := CheckSidecarSession(cached, s)
+	return ok
 }
 
 func FetchDisk(ctx context.Context, conn discovery.Connection, root string, s discovery.Session) (*daemon.Trajectory, error) {
@@ -303,13 +350,24 @@ func fetchDiskWithClient(ctx context.Context, client *daemon.Client, root string
 		}
 	}
 	if cached, cacheErr := cache.Read(s.SidecarPath); cacheErr == nil {
-		if SidecarMatchesSession(cached, s) {
+		expectedID, ok := CheckSidecarSessionContext(ctx, cached, s)
+		if ctx != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+		}
+		if ok {
 			// A cached fallback remains useful for reading, but never grants write
 			// authority or claims the current source is complete.
 			fmt.Fprintf(os.Stderr, "warning: daemon fetch not verified (%v); using cached sidecar without refreshing it\n", err)
 			return cached, nil
 		}
-		fmt.Fprintf(os.Stderr, "warning: ignoring cached sidecar %s: cascadeId %q does not match session %q\n", s.SidecarPath, cached.CascadeID, ExpectedCascadeID(s))
+		fmt.Fprintf(os.Stderr, "warning: ignoring cached sidecar %s: cascadeId %q does not match session %q\n", s.SidecarPath, cached.CascadeID, expectedID)
+	}
+	if ctx != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
 	}
 	return nil, err
 }

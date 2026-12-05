@@ -127,3 +127,51 @@ func TestLegacyRejectsUnsupportedSource(t *testing.T) {
 		t.Fatalf("canceled: %v", err)
 	}
 }
+
+func TestLegacyIgnoresDirectoryNamedLikeDatabase(t *testing.T) {
+	dir := t.TempDir()
+	pbPath := filepath.Join(dir, "fixture.pb")
+	testfixture.LegacySource(t, pbPath, []byte(legacyFixture))
+
+	dbDirPath := filepath.Join(dir, "fixture.db")
+	if err := os.Mkdir(dbDirPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	id, err := ReadLegacyCascadeID(t.Context(), pbPath)
+	if err != nil {
+		t.Fatalf("ReadLegacyCascadeID failed with directory named like .db: %v", err)
+	}
+	if id != "11111111-1111-4111-8111-111111111111" {
+		t.Fatalf("ReadLegacyCascadeID = %q, want %q", id, "11111111-1111-4111-8111-111111111111")
+	}
+	if _, err := ReadSnapshot(t.Context(), pbPath); err != nil {
+		t.Fatalf("ReadSnapshot failed with directory named like .db: %v", err)
+	}
+}
+
+func TestLegacyIgnoresSymlinkToDirectoryNamedLikeDatabase(t *testing.T) {
+	dir := t.TempDir()
+	pbPath := filepath.Join(dir, "fixture.pb")
+	testfixture.LegacySource(t, pbPath, []byte(legacyFixture))
+
+	targetDir := filepath.Join(dir, "empty-target-dir")
+	if err := os.Mkdir(targetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dbLinkPath := filepath.Join(dir, "fixture.db")
+	if err := os.Symlink(targetDir, dbLinkPath); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	id, err := ReadLegacyCascadeID(t.Context(), pbPath)
+	if err != nil {
+		t.Fatalf("ReadLegacyCascadeID failed with symlink to dir named like .db: %v", err)
+	}
+	if id != "11111111-1111-4111-8111-111111111111" {
+		t.Fatalf("ReadLegacyCascadeID = %q, want %q", id, "11111111-1111-4111-8111-111111111111")
+	}
+	if _, err := ReadSnapshot(t.Context(), pbPath); err != nil {
+		t.Fatalf("ReadSnapshot failed with symlink to dir named like .db: %v", err)
+	}
+}

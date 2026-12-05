@@ -377,8 +377,16 @@ func FetchByIDPolicy(ctx context.Context, roots []string, id string, skipUnreada
 				}
 			}
 			if cached, cacheErr := cache.Read(sess.SidecarPath); cacheErr == nil {
-				if !session.SidecarMatchesSession(cached, sess) {
-					fmt.Fprintf(warn, "warning: ignoring cached sidecar %s: cascadeId %q does not match session %q\n", sess.SidecarPath, cached.CascadeID, session.ExpectedCascadeID(sess))
+				expectedID, ok := session.CheckSidecarSessionContext(ctx, cached, sess)
+				if ctx != nil {
+					if ctxErr := ctx.Err(); ctxErr != nil {
+						return nil, "", ctxErr
+					}
+				}
+				if !ok {
+					fmt.Fprintf(warn, "warning: ignoring cached sidecar %s: cascadeId %q does not match session %q\n", sess.SidecarPath, cached.CascadeID, expectedID)
+				} else if sess.CascadeID != id && (!strings.EqualFold(expectedID, id) || !strings.EqualFold(cached.CascadeID, id)) {
+					fmt.Fprintf(warn, "warning: ignoring cached sidecar %s: requested id %q does not match session %q\n", sess.SidecarPath, id, expectedID)
 				} else {
 					fmt.Fprintf(warn, "warning: daemon unreachable (%v); using cached sidecar without refreshing it\n", err)
 					return cached, sess.SidecarPath, nil
@@ -386,9 +394,17 @@ func FetchByIDPolicy(ctx context.Context, roots []string, id string, skipUnreada
 			} else if !errors.Is(cacheErr, fs.ErrNotExist) {
 				fmt.Fprintf(warn, "warning: sidecar read failed: %v\n", cacheErr)
 			}
+			if ctx != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return nil, "", ctxErr
+				}
+			}
 			return nil, "", err
 		}
 		traj, err := session.FetchDisk(ctx, conn, root, sess)
+		if err == nil && traj != nil && sess.CascadeID != id && !strings.EqualFold(traj.CascadeID, id) {
+			return nil, "", fmt.Errorf("session %s resolved to cascadeId %q, does not match requested %q", sess.PBPath, traj.CascadeID, id)
+		}
 		return traj, sess.SidecarPath, err
 	}
 

@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -13,7 +15,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 var sourceTables = []struct {
@@ -92,6 +95,10 @@ func readBoundedSnapshot(ctx context.Context, path string) (*Snapshot, error) {
 }
 
 func openReadOnlySQLite(ctx context.Context, path string) (*sql.DB, *sql.Conn, error) {
+	return openReadOnlySQLiteWithOptions(ctx, path, false)
+}
+
+func openReadOnlySQLiteWithOptions(ctx context.Context, path string, immutable bool) (*sql.DB, *sql.Conn, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return nil, nil, err
@@ -100,6 +107,9 @@ func openReadOnlySQLite(ctx context.Context, path string) (*sql.DB, *sql.Conn, e
 	q := uri.Query()
 	q.Set("mode", "ro")
 	q.Set("cache", "private")
+	if immutable {
+		q.Set("immutable", "1")
+	}
 	q.Add("_pragma", "query_only(1)")
 	q.Add("_pragma", "busy_timeout(250)")
 	uri.RawQuery = q.Encode()
@@ -117,9 +127,20 @@ func openReadOnlySQLite(ctx context.Context, path string) (*sql.DB, *sql.Conn, e
 }
 
 // ReadCascadeID reads the persisted cascade_id from trajectory_meta using
-// SQLite directly, independent of table rootpage layout.
+// SQLite directly, independent of table rootpage layout. When a cleanly closed
+// WAL-mode database lives in a read-only directory without -wal or -shm files,
+// SQLite's mode=ro fails trying to create -shm; in that case only, fall back to
+// immutable=1. Any existing -wal/-shm/-journal file or lock error fails closed.
 func ReadCascadeID(ctx context.Context, path string) (string, error) {
-	db, conn, err := openReadOnlySQLite(ctx, path)
+	id, err := readCascadeID(ctx, path, false)
+	if err != nil && ctx.Err() == nil && shouldFallbackImmutableCascadeID(path, err) {
+		return readCascadeID(ctx, path, true)
+	}
+	return id, err
+}
+
+func readCascadeID(ctx context.Context, path string, immutable bool) (string, error) {
+	db, conn, err := openReadOnlySQLiteWithOptions(ctx, path, immutable)
 	if err != nil {
 		return "", err
 	}
@@ -155,6 +176,58 @@ func ReadCascadeID(ctx context.Context, path string) (string, error) {
 		return "", nil
 	}
 	return id, nil
+}
+
+func shouldFallbackImmutableCascadeID(path string, err error) bool {
+	if !isCantOpenOrReadOnly(err) {
+		return false
+	}
+	absPath, absErr := filepath.Abs(path)
+	if absErr != nil {
+		return false
+	}
+	resolved, symErr := filepath.EvalSymlinks(absPath)
+	if symErr != nil {
+		return false
+	}
+	info, statErr := os.Stat(resolved)
+	if statErr != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	paths := []string{absPath}
+	if resolved != absPath {
+		paths = append(paths, resolved)
+	}
+	for _, p := range paths {
+		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+			if _, lstatErr := os.Lstat(p + suffix); !errors.Is(lstatErr, os.ErrNotExist) {
+				return false
+			}
+		}
+	}
+	return hasWALHeader(resolved)
+}
+
+func isCantOpenOrReadOnly(err error) bool {
+	var driver *sqlite.Error
+	if !errors.As(err, &driver) {
+		return false
+	}
+	code := driver.Code() & 0xff
+	return code == sqlite3.SQLITE_CANTOPEN || code == sqlite3.SQLITE_READONLY
+}
+
+func hasWALHeader(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var hdr [sqliteHeaderSize]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		return false
+	}
+	return string(hdr[:len(sqliteHeader)]) == sqliteHeader && hdr[18] == 2 && hdr[19] == 2
 }
 
 func readSnapshot(ctx context.Context, path string, allowTranscript bool) (*Snapshot, error) {

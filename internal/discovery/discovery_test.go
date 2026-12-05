@@ -501,3 +501,68 @@ func TestFindByIDChecksConversationsBeforeImplicit(t *testing.T) {
 		t.Fatalf("Bucket = %q, want conversations", got.Bucket)
 	}
 }
+
+// rv-kv1y.3: a symlink named <id>.db pointing to a directory must not shadow
+// or hide a valid <id>.pb conversation in ListSessions or FindByID.
+func TestDiscoveryIgnoresSymlinkToDirectoryNamedLikeDB(t *testing.T) {
+	root := t.TempDir()
+	const id = "legacy-symlink-dir"
+	pbPath := filepath.Join(root, "conversations", id+".pb")
+	writeFile(t, pbPath, "legacy", time.Now())
+
+	targetDir := filepath.Join(t.TempDir(), "empty-dir")
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetDir, filepath.Join(root, "conversations", id+".db")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	sessions, err := discovery.ListSessions(root)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(sessions) != 1 || sessions[0].PBPath != pbPath {
+		t.Fatalf("ListSessions = %+v, want single legacy session %q", sessions, pbPath)
+	}
+
+	got, found, err := discovery.FindByID(root, id)
+	if err != nil || !found {
+		t.Fatalf("FindByID(%q) = (%+v, %v, %v), want found", id, got, found, err)
+	}
+	if got.PBPath != pbPath {
+		t.Fatalf("FindByID PBPath = %q, want %q", got.PBPath, pbPath)
+	}
+}
+
+// agy-reader#zejx: listSessions must preserve Lstat ModTime on symlinks rather
+// than replacing it with the symlink target's ModTime.
+func TestListSessionsUsesSymlinkModTime(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now().Truncate(time.Second)
+
+	targetDB := filepath.Join(t.TempDir(), "target.db")
+	writeFile(t, targetDB, "target", now.Add(-2*time.Hour))
+
+	backupDB := filepath.Join(root, "conversations", "backup.db")
+	writeFile(t, backupDB, "backup", now.Add(-1*time.Hour))
+
+	currentLink := filepath.Join(root, "conversations", "current.db")
+	if err := os.Symlink(targetDB, currentLink); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	got, err := discovery.ListSessions(root)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 sessions, got %d: %+v", len(got), got)
+	}
+	if got[0].CascadeID != "current" {
+		t.Fatalf("expected symlink session current first, got %q (%+v)", got[0].CascadeID, got)
+	}
+	if !got[0].ModTime.After(got[1].ModTime) {
+		t.Fatalf("expected current symlink ModTime (%v) after backup ModTime (%v)", got[0].ModTime, got[1].ModTime)
+	}
+}

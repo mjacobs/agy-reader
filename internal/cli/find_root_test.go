@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -20,6 +21,7 @@ import (
 	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
+	_ "modernc.org/sqlite"
 )
 
 // Fetching by id with multiple roots must resolve against the root that
@@ -684,5 +686,582 @@ func TestFetchByIDRejectsNullSidecar(t *testing.T) {
 	}
 	if out.Len() != 0 {
 		t.Fatalf("expected empty stdout on failure, got %q", out.String())
+	}
+}
+
+// agy-reader#sy5y: when a restored <oldID>.db cannot be read because SQLite
+// holds BEGIN EXCLUSIVE in rollback-journal mode or file permissions block
+// reading, offline fallback must fail closed instead of returning the old
+// <oldID>.trajectory.json sidecar.
+func TestFetchByIDRejectsOldSidecarWhenRestoredDBLockedOrUnreadable(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+
+	const (
+		oldID      = "11111111-1111-4111-8111-111111111111"
+		restoredID = "22222222-2222-4222-8222-222222222222"
+	)
+
+	setup := func(t *testing.T) (string, string) {
+		t.Helper()
+		root := t.TempDir()
+		dbPath := filepath.Join(root, "conversations", oldID+".db")
+		lines := strings.Split(testfixture.Schema, "\n")
+		lines[1], lines[2] = lines[2], lines[1] // steps before trajectory_meta
+		raw, err := json.Marshal(daemon.Trajectory{
+			CascadeID: restoredID,
+			Steps:     []daemon.Step{{Type: "CORTEX_STEP_TYPE_USER_INPUT", UserInput: &daemon.UserInput{UserResponse: "restored transcript"}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		db := testfixture.SourceWithSchema(t, dbPath, raw, strings.Join(lines, "\n"))
+		testfixture.Exec(t, db, "PRAGMA journal_mode=DELETE")
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if id, err := discovery.ReadSQLiteCascadeID(dbPath); err != nil || id != "" {
+			t.Fatalf("fixture did not bypass discovery fast reader: id=%q err=%v", id, err)
+		}
+
+		sidecar := filepath.Join(root, "conversations", oldID+".trajectory.json")
+		writeFileT(t, sidecar, []byte(`{"cascadeId":"`+oldID+`","steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"old transcript"}}]}`))
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.NotFound(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		writeACPLog(t, root, "acp-server-20260101_000000-111.log", srv.URL, time.Now())
+		return root, dbPath
+	}
+
+	assertRejected := func(t *testing.T, root string) {
+		t.Helper()
+		traj, sidecarPath, err := FetchByID(t.Context(), []string{root}, oldID)
+		if !errors.Is(err, discovery.ErrUnverifiedACPDaemon) {
+			t.Fatalf("FetchByID err = %v, want ErrUnverifiedACPDaemon", err)
+		}
+		if traj != nil || sidecarPath != "" {
+			t.Fatalf("old sidecar must not be returned, got traj=%+v sidecar=%q", traj, sidecarPath)
+		}
+
+		var out, errBuf bytes.Buffer
+		if err := Run([]string{"--root", root, "--format", "json", oldID}, &out, &errBuf); !errors.Is(err, discovery.ErrUnverifiedACPDaemon) {
+			t.Fatalf("Run(--format json) err = %v, want ErrUnverifiedACPDaemon (stdout=%q)", err, out.String())
+		}
+		if out.Len() != 0 {
+			t.Fatalf("expected empty stdout on failure, got %q", out.String())
+		}
+	}
+
+	t.Run("BEGIN EXCLUSIVE in DELETE journal mode", func(t *testing.T) {
+		root, dbPath := setup(t)
+		lockDB, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lockDB.Close()
+		conn, err := lockDB.Conn(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := conn.ExecContext(t.Context(), "BEGIN EXCLUSIVE"); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
+
+		assertRejected(t, root)
+	})
+
+	t.Run("restricted file permissions", func(t *testing.T) {
+		root, dbPath := setup(t)
+		if err := os.Chmod(dbPath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dbPath, 0o600) })
+		if f, err := os.Open(dbPath); err == nil {
+			_ = f.Close()
+			t.Skip("current account can read mode-000 file")
+		}
+
+		assertRejected(t, root)
+	})
+}
+
+// agy-reader#qe9r: renaming a legacy .pb conversation and its matching
+// .trajectory.json sidecar under a new filename must still allow offline
+// fallback when the daemon cannot serve it, while rejecting mismatched or
+// unreadable/corrupt .pb files.
+func TestFetchByIDRenamedLegacyPBWithMatchingSidecar(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+
+	const (
+		originalID   = "11111111-aaaa-4111-8111-111111111111"
+		restoredName = "renamed-legacy-session"
+	)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadURL := "http://" + ln.Addr().String()
+	_ = ln.Close()
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", deadURL)
+
+	setup := func(t *testing.T, sidecarCascadeID string) (string, string, string) {
+		t.Helper()
+		root := t.TempDir()
+		origPB := seedPB(t, root, "conversations", originalID, time.Now())
+		origSidecar := filepath.Join(root, "conversations", originalID+".trajectory.json")
+		writeFileT(t, origSidecar, []byte(`{"cascadeId":"`+sidecarCascadeID+`","steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"saved legacy transcript"}}]}`))
+
+		renamedPB := filepath.Join(root, "conversations", restoredName+".pb")
+		renamedSidecar := filepath.Join(root, "conversations", restoredName+".trajectory.json")
+		if err := os.Rename(origPB, renamedPB); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(origSidecar, renamedSidecar); err != nil {
+			t.Fatal(err)
+		}
+		return root, renamedPB, renamedSidecar
+	}
+
+	t.Run("accepts matching persisted cascadeId sidecar", func(t *testing.T) {
+		root, _, renamedSidecar := setup(t, originalID)
+
+		traj, sidecarPath, err := FetchByID(t.Context(), []string{root}, restoredName)
+		if err != nil {
+			t.Fatalf("FetchByID failed for renamed legacy .pb: %v", err)
+		}
+		if sidecarPath != renamedSidecar || traj == nil || !traj.FromCache || traj.CascadeID != originalID {
+			t.Fatalf("unexpected fallback: traj=%+v sidecarPath=%q want=%q", traj, sidecarPath, renamedSidecar)
+		}
+
+		var out, errBuf bytes.Buffer
+		if err := Run([]string{"--root", root, "--format", "json", restoredName}, &out, &errBuf); err != nil {
+			t.Fatalf("Run(--format json) failed for renamed legacy .pb: %v\nstderr:\n%s", err, errBuf.String())
+		}
+		var parsed daemon.Trajectory
+		if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+			t.Fatalf("invalid JSON output %q: %v", out.String(), err)
+		}
+		if parsed.CascadeID != originalID || !strings.Contains(out.String(), "saved legacy transcript") {
+			t.Fatalf("unexpected JSON output: %s", out.String())
+		}
+	})
+
+	t.Run("rejects sidecar carrying only renamed filename", func(t *testing.T) {
+		root, _, _ := setup(t, restoredName)
+
+		var out, errBuf bytes.Buffer
+		err := Run([]string{"--root", root, "--format", "json", restoredName}, &out, &errBuf)
+		if err == nil {
+			t.Fatalf("Run(--format json) succeeded with mismatched filename sidecar: stdout=%s", out.String())
+		}
+		if out.Len() != 0 {
+			t.Fatalf("expected empty stdout on failure, got %q", out.String())
+		}
+	})
+
+	t.Run("fails closed when renamed pb cannot be decoded", func(t *testing.T) {
+		for _, sidecarID := range []string{originalID, restoredName} {
+			t.Run(sidecarID, func(t *testing.T) {
+				root, renamedPB, _ := setup(t, sidecarID)
+				if err := os.WriteFile(renamedPB, []byte("corrupt"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+
+				var out, errBuf bytes.Buffer
+				err := Run([]string{"--root", root, "--format", "json", restoredName}, &out, &errBuf)
+				if err == nil {
+					t.Fatalf("Run(--format json) succeeded with corrupt .pb: stdout=%s", out.String())
+				}
+				if out.Len() != 0 {
+					t.Fatalf("expected empty stdout on failure, got %q", out.String())
+				}
+			})
+		}
+	})
+}
+
+// agy-reader#exp5: when a WAL-mode restored database has a newer committed
+// cascade_id in its -wal file and the -wal file is unreadable (mode 000),
+// offline export must fail closed instead of returning the old sidecar
+// matching the stale ID in the main .db file.
+func TestFetchByIDRejectsOldSidecarWhenWALUnreadable(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+
+	const (
+		oldID      = "11111111-1111-4111-8111-111111111111"
+		restoredID = "22222222-2222-4222-8222-222222222222"
+	)
+
+	root := t.TempDir()
+	dbPath := filepath.Join(root, "conversations", "restored-copy.db")
+	raw, err := json.Marshal(daemon.Trajectory{
+		CascadeID: oldID,
+		Steps:     []daemon.Step{{Type: "CORTEX_STEP_TYPE_USER_INPUT", UserInput: &daemon.UserInput{UserResponse: "old transcript"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := testfixture.Source(t, dbPath, raw)
+	defer db.Close()
+	testfixture.Exec(t, db, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE)")
+	testfixture.Exec(t, db, "UPDATE trajectory_meta SET cascade_id = ?", restoredID)
+
+	sidecar := filepath.Join(root, "conversations", "restored-copy.trajectory.json")
+	writeFileT(t, sidecar, raw)
+
+	walPath := dbPath + "-wal"
+	if err := os.Chmod(walPath, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(walPath, 0o600) })
+	if f, err := os.Open(walPath); err == nil {
+		_ = f.Close()
+		t.Skip("current account can read mode-000 file")
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	writeACPLog(t, root, "acp-server-20260101_000000-111.log", srv.URL, time.Now())
+
+	traj, sidecarPath, err := FetchByID(t.Context(), []string{root}, "restored-copy")
+	if !errors.Is(err, discovery.ErrUnverifiedACPDaemon) {
+		t.Fatalf("FetchByID err = %v, want ErrUnverifiedACPDaemon", err)
+	}
+	if traj != nil || sidecarPath != "" {
+		t.Fatalf("old sidecar must not be returned when WAL is unreadable, got traj=%+v sidecar=%q", traj, sidecarPath)
+	}
+
+	var out, errBuf bytes.Buffer
+	if err := Run([]string{"--root", root, "--format", "json", "restored-copy"}, &out, &errBuf); !errors.Is(err, discovery.ErrUnverifiedACPDaemon) {
+		t.Fatalf("Run(--format json) err = %v, want ErrUnverifiedACPDaemon (stdout=%q)", err, out.String())
+	}
+	if out.Len() != 0 {
+		t.Fatalf("expected empty stdout on failure, got %q", out.String())
+	}
+}
+
+// rv-88cv.2: an empty directory named <id>.db alongside <id>.pb and
+// <id>.trajectory.json must not block offline export of the legacy session.
+func TestFetchByIDLegacyPBWithDirectoryNamedLikeDB(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+
+	const id = "11111111-bbbb-4111-8111-111111111111"
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadURL := "http://" + ln.Addr().String()
+	_ = ln.Close()
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", deadURL)
+
+	root := t.TempDir()
+	seedPB(t, root, "conversations", id, time.Now())
+	sidecar := filepath.Join(root, "conversations", id+".trajectory.json")
+	writeFileT(t, sidecar, []byte(`{"cascadeId":"`+id+`","steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"saved legacy transcript"}}]}`))
+	if err := os.Mkdir(filepath.Join(root, "conversations", id+".db"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if err := Run([]string{"--root", root, "--format", "json", id}, &out, &errBuf); err != nil {
+		t.Fatalf("Run(--format json) failed with directory named like .db: %v\nstderr:\n%s", err, errBuf.String())
+	}
+	var parsed daemon.Trajectory
+	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+		t.Fatalf("invalid JSON output %q: %v", out.String(), err)
+	}
+	if parsed.CascadeID != id || !strings.Contains(out.String(), "saved legacy transcript") {
+		t.Fatalf("unexpected JSON output: %s", out.String())
+	}
+}
+
+// agy-reader#q651: when a symlinked WAL-mode DB has OLD_ID in its main file
+// and NEW_ID in its WAL, discovery matches the symlinked DB by OLD_ID while
+// ExpectedCascadeID reads NEW_ID via the symlink target's WAL. Requesting
+// OLD_ID must never return the NEW_ID sidecar.
+func TestFetchByIDRejectsWrongConversationFromSymlinkedWAL(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+
+	const (
+		oldID = "11111111-1111-4111-8111-111111111111"
+		newID = "22222222-2222-4222-8222-222222222222"
+	)
+
+	targetDir := t.TempDir()
+	targetDB := filepath.Join(targetDir, "orig.db")
+	oldRaw, err := json.Marshal(daemon.Trajectory{
+		CascadeID: oldID,
+		Steps:     []daemon.Step{{Type: "CORTEX_STEP_TYPE_USER_INPUT", UserInput: &daemon.UserInput{UserResponse: "old transcript"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := testfixture.Source(t, targetDB, oldRaw)
+	defer db.Close()
+	testfixture.Exec(t, db, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE)")
+	testfixture.Exec(t, db, "UPDATE trajectory_meta SET cascade_id = ?", newID)
+
+	root := t.TempDir()
+	convDir := filepath.Join(root, "conversations")
+	if err := os.MkdirAll(convDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkDB := filepath.Join(convDir, "restored-copy.db")
+	if err := os.Symlink(targetDB, linkDB); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	newRaw, err := json.Marshal(daemon.Trajectory{
+		CascadeID: newID,
+		Steps:     []daemon.Step{{Type: "CORTEX_STEP_TYPE_USER_INPUT", UserInput: &daemon.UserInput{UserResponse: "new transcript"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, filepath.Join(convDir, "restored-copy.trajectory.json"), newRaw)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadURL := "http://" + ln.Addr().String()
+	_ = ln.Close()
+
+	for _, tc := range []struct {
+		name      string
+		daemonURL string
+	}{
+		{name: "no daemon", daemonURL: ""},
+		{name: "dead daemon", daemonURL: deadURL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ANTIGRAVITY_DAEMON_URL", tc.daemonURL)
+
+			traj, sidecarPath, err := FetchByID(t.Context(), []string{root}, oldID)
+			if err == nil || traj != nil || sidecarPath != "" {
+				t.Fatalf("FetchByID(%q) = (traj=%+v, sidecar=%q, err=%v), want rejection", oldID, traj, sidecarPath, err)
+			}
+
+			var out, errBuf bytes.Buffer
+			if err := Run([]string{"--root", root, "--format", "json", oldID}, &out, &errBuf); err == nil {
+				t.Fatalf("Run(--format json %q) unexpectedly succeeded: stdout=%s", oldID, out.String())
+			}
+			if out.Len() != 0 {
+				t.Fatalf("expected empty stdout on rejection, got %q", out.String())
+			}
+		})
+	}
+}
+
+// agy-reader#18yb: a cleanly closed WAL-mode .db (no -wal or -shm files) in a
+// mode-0555 conversations/ directory with a matching .trajectory.json must
+// succeed during offline export.
+func TestFetchByIDReadOnlyArchiveWALWithoutSidecarFiles(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+
+	const id = "11111111-2222-4333-8444-555555555555"
+
+	root := t.TempDir()
+	convDir := filepath.Join(root, "conversations")
+	dbPath := filepath.Join(convDir, id+".db")
+	raw := []byte(`{"cascadeId":"` + id + `","metadata":{},"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"read-only archive transcript"}}]}`)
+	db := testfixture.Source(t, dbPath, raw)
+	testfixture.Exec(t, db, "PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE)")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, filepath.Join(convDir, id+".trajectory.json"), raw)
+
+	if err := os.Chmod(convDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(convDir, 0o755) })
+	probe := filepath.Join(convDir, "write-probe")
+	if f, err := os.Create(probe); err == nil {
+		_ = f.Close()
+		_ = os.Remove(probe)
+		t.Skip("current account can create files in mode-0555 directory")
+	}
+
+	var out, errBuf bytes.Buffer
+	if err := Run([]string{"--root", root, "--format", "json", id}, &out, &errBuf); err != nil {
+		t.Fatalf("Run(--format json) failed in 0555 conversations dir: %v\nstderr:\n%s", err, errBuf.String())
+	}
+	var parsed daemon.Trajectory
+	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+		t.Fatalf("invalid JSON output %q: %v", out.String(), err)
+	}
+	if parsed.CascadeID != id || !strings.Contains(out.String(), "read-only archive transcript") {
+		t.Fatalf("unexpected JSON output: %s", out.String())
+	}
+}
+
+// rv-kv1y.3: a symlink named <id>.db pointing to a directory alongside <id>.pb
+// and <id>.trajectory.json must not hide the valid legacy conversation.
+func TestFetchByIDLegacyPBWithSymlinkToDirectoryNamedLikeDB(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+
+	const id = "11111111-cccc-4111-8111-111111111111"
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadURL := "http://" + ln.Addr().String()
+	_ = ln.Close()
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", deadURL)
+
+	root := t.TempDir()
+	seedPB(t, root, "conversations", id, time.Now())
+	sidecar := filepath.Join(root, "conversations", id+".trajectory.json")
+	writeFileT(t, sidecar, []byte(`{"cascadeId":"`+id+`","steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"saved legacy symlink transcript"}}]}`))
+
+	emptyDir := filepath.Join(t.TempDir(), "empty-dir")
+	if err := os.MkdirAll(emptyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(emptyDir, filepath.Join(root, "conversations", id+".db")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if err := Run([]string{"--root", root, "--format", "json", id}, &out, &errBuf); err != nil {
+		t.Fatalf("Run(--format json) failed with symlink to dir named like .db: %v\nstderr:\n%s", err, errBuf.String())
+	}
+	var parsed daemon.Trajectory
+	if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+		t.Fatalf("invalid JSON output %q: %v", out.String(), err)
+	}
+	if parsed.CascadeID != id || !strings.Contains(out.String(), "saved legacy symlink transcript") {
+		t.Fatalf("unexpected JSON output: %s", out.String())
+	}
+}
+
+// rv-kv1y.4: FetchByIDPolicy must return ctx.Err() rather than a cached
+// sidecar when ctx is canceled before or during sidecar fallback.
+func TestFetchByIDReturnsContextErrWhenCanceledBeforeSidecarFallback(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+
+	const id = "11111111-dddd-4111-8111-111111111111"
+
+	root := t.TempDir()
+	dbPath := filepath.Join(root, "conversations", id+".db")
+	raw := []byte(`{"cascadeId":"` + id + `","metadata":{},"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"cached transcript"}}]}`)
+	db := testfixture.Source(t, dbPath, raw)
+	defer db.Close()
+	testfixture.Exec(t, db, "PRAGMA journal_mode=DELETE")
+	writeFileT(t, filepath.Join(root, "conversations", id+".trajectory.json"), raw)
+
+	// Hold an exclusive lock on the DB while ctx expires during busy_timeout,
+	// and write an ACP log pointing at a slow/unreachable server so
+	// RequireDaemonConnectionContext fails before sidecar fallback.
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(t.Context(), "BEGIN EXCLUSIVE"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+
+	var warn bytes.Buffer
+	traj, sidecarPath, err := FetchByIDPolicy(ctx, []string{root}, id, false, &warn)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("FetchByIDPolicy err = %v, want context.DeadlineExceeded", err)
+	}
+	if traj != nil || sidecarPath != "" {
+		t.Fatalf("FetchByIDPolicy = (traj=%+v, sidecar=%q), want nil/empty on canceled context", traj, sidecarPath)
+	}
+}
+
+// agy-reader#87mh: when a symlinked WAL-mode DB is named with a lowercase UUID
+// stem, has an uppercase variant of that same UUID checkpointed in its main
+// file, and has a different restored conversation ID in its WAL, requesting the
+// uppercase ID must not resolve to the restored conversation.
+func TestFetchByIDRejectsUppercaseIDFromSymlinkedWAL(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+
+	const (
+		stemID     = "11111111-aaaa-4111-8111-111111111111"
+		upperID    = "11111111-AAAA-4111-8111-111111111111"
+		restoredID = "22222222-2222-4222-8222-222222222222"
+	)
+
+	targetDir := t.TempDir()
+	targetDB := filepath.Join(targetDir, "orig.db")
+	upperRaw, err := json.Marshal(daemon.Trajectory{
+		CascadeID: upperID,
+		Steps:     []daemon.Step{{Type: "CORTEX_STEP_TYPE_USER_INPUT", UserInput: &daemon.UserInput{UserResponse: "checkpointed transcript"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := testfixture.Source(t, targetDB, upperRaw)
+	defer db.Close()
+	testfixture.Exec(t, db, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE)")
+	testfixture.Exec(t, db, "UPDATE trajectory_meta SET cascade_id = ?", restoredID)
+
+	root := t.TempDir()
+	convDir := filepath.Join(root, "conversations")
+	if err := os.MkdirAll(convDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkDB := filepath.Join(convDir, stemID+".db")
+	if err := os.Symlink(targetDB, linkDB); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	restoredRaw, err := json.Marshal(daemon.Trajectory{
+		CascadeID: restoredID,
+		Steps:     []daemon.Step{{Type: "CORTEX_STEP_TYPE_USER_INPUT", UserInput: &daemon.UserInput{UserResponse: "restored transcript"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, filepath.Join(convDir, stemID+".trajectory.json"), restoredRaw)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadURL := "http://" + ln.Addr().String()
+	_ = ln.Close()
+
+	for _, tc := range []struct {
+		name      string
+		daemonURL string
+	}{
+		{name: "no daemon", daemonURL: ""},
+		{name: "dead daemon", daemonURL: deadURL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ANTIGRAVITY_DAEMON_URL", tc.daemonURL)
+
+			traj, sidecarPath, err := FetchByID(t.Context(), []string{root}, upperID)
+			if err == nil || traj != nil || sidecarPath != "" {
+				t.Fatalf("FetchByID(%q) = (traj=%+v, sidecar=%q, err=%v), want rejection", upperID, traj, sidecarPath, err)
+			}
+
+			var out, errBuf bytes.Buffer
+			if err := Run([]string{"--root", root, "--format", "json", upperID}, &out, &errBuf); err == nil {
+				t.Fatalf("Run(--format json %q) unexpectedly succeeded: stdout=%s", upperID, out.String())
+			}
+			if out.Len() != 0 {
+				t.Fatalf("expected empty stdout on rejection, got %q", out.String())
+			}
+		})
 	}
 }

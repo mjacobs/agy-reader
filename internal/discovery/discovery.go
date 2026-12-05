@@ -243,6 +243,11 @@ func listSessions(root string, buckets []string, readInternalID bool) ([]Session
 			if err != nil {
 				continue
 			}
+			fullPath := filepath.Join(dir, name)
+			targetInfo, statErr := os.Stat(fullPath)
+			if statErr != nil || targetInfo.IsDir() {
+				continue
+			}
 			id := strings.TrimSuffix(name, suffix)
 			mtime := info.ModTime()
 			var internalID string
@@ -252,19 +257,19 @@ func listSessions(root string, buckets []string, readInternalID bool) ([]Session
 				// before checkpointing. An empty WAL means everything has been
 				// checkpointed — its mtime then only reflects the daemon opening
 				// the file, so only honor it when it has content.
-				if walInfo, err := os.Stat(filepath.Join(dir, name+"-wal")); err == nil {
+				if walInfo, err := os.Stat(fullPath + "-wal"); err == nil {
 					if walInfo.Size() > 0 && walInfo.ModTime().After(mtime) {
 						mtime = walInfo.ModTime()
 					}
 				}
 				// Also check rollback journal just in case
-				if journalInfo, err := os.Stat(filepath.Join(dir, name+"-journal")); err == nil {
+				if journalInfo, err := os.Stat(fullPath + "-journal"); err == nil {
 					if journalInfo.Size() > 0 && journalInfo.ModTime().After(mtime) {
 						mtime = journalInfo.ModTime()
 					}
 				}
 				if readInternalID {
-					if idFromDB, err := ReadSQLiteCascadeID(filepath.Join(dir, name)); err == nil && idFromDB != id {
+					if idFromDB, err := ReadSQLiteCascadeID(fullPath); err == nil && idFromDB != id {
 						internalID = idFromDB
 					}
 				}
@@ -272,7 +277,7 @@ func listSessions(root string, buckets []string, readInternalID bool) ([]Session
 			session := Session{
 				CascadeID:         id,
 				InternalCascadeID: internalID,
-				PBPath:            filepath.Join(dir, name),
+				PBPath:            fullPath,
 				SidecarPath:       filepath.Join(dir, id+".trajectory.json"),
 				Bucket:            sub,
 				ModTime:           mtime,

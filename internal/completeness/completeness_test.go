@@ -3,8 +3,11 @@ package completeness
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mjacobs/agy-reader/internal/testfixture"
@@ -387,5 +390,133 @@ func TestVerifyMarksOnlyUnsupportedProjectionSourceProven(t *testing.T) {
 				t.Fatalf("got %+v sourceProven=%v, want %s %q sourceProven=%v", r, sourceProven, tc.state, tc.reason, tc.sourceProven)
 			}
 		})
+	}
+}
+
+func TestReadCascadeIDFailsClosedOnUnreadableWAL(t *testing.T) {
+	const (
+		oldID      = "11111111-1111-4111-8111-111111111111"
+		restoredID = "22222222-2222-4222-8222-222222222222"
+	)
+
+	makeWAL := func(t *testing.T) (string, *sql.DB) {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "restored-copy.db")
+		raw := strings.Replace(syntheticRaw, oldID, oldID, 1)
+		db := testfixture.Source(t, p, []byte(raw))
+		testfixture.Exec(t, db, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA wal_checkpoint(TRUNCATE)")
+		testfixture.Exec(t, db, "UPDATE trajectory_meta SET cascade_id = ?", restoredID)
+		return p, db
+	}
+
+	t.Run("writer open with unreadable wal", func(t *testing.T) {
+		p, db := makeWAL(t)
+		defer db.Close()
+
+		walPath := p + "-wal"
+		if err := os.Chmod(walPath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(walPath, 0o600) })
+		if f, err := os.Open(walPath); err == nil {
+			_ = f.Close()
+			t.Skip("current account can read mode-000 file")
+		}
+
+		id, err := ReadCascadeID(t.Context(), p)
+		if err == nil || id != "" {
+			t.Fatalf("ReadCascadeID = (%q, %v), want empty ID and error when -wal is unreadable", id, err)
+		}
+	})
+
+	t.Run("unreadable wal without shm", func(t *testing.T) {
+		p, db := makeWAL(t)
+		walBytes, err := os.ReadFile(p + "-wal")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dbBytes, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		copyPath := filepath.Join(t.TempDir(), "copied.db")
+		if err := os.WriteFile(copyPath, dbBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		walPath := copyPath + "-wal"
+		if err := os.WriteFile(walPath, walBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(walPath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(walPath, 0o600) })
+		if f, err := os.Open(walPath); err == nil {
+			_ = f.Close()
+			t.Skip("current account can read mode-000 file")
+		}
+
+		id, err := ReadCascadeID(t.Context(), copyPath)
+		if err == nil || id != "" {
+			t.Fatalf("ReadCascadeID = (%q, %v), want empty ID and error when -wal without -shm is unreadable", id, err)
+		}
+	})
+}
+
+// agy-reader#18yb: a cleanly closed WAL-mode database (no -wal or -shm files)
+// inside a mode-0555 directory cannot create -shm via mode=ro, so ReadCascadeID
+// falls back to immutable=1 when -wal, -shm, and -journal are absent, while
+// still failing closed when -wal exists or an exclusive lock is held.
+func TestReadCascadeIDReadOnlyArchiveCleanlyClosedWAL(t *testing.T) {
+	const cascadeID = "11111111-1111-4111-8111-111111111111"
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "clean-wal.db")
+	raw := strings.Replace(syntheticRaw, "11111111-1111-4111-8111-111111111111", cascadeID, 1)
+	db := testfixture.Source(t, dbPath, []byte(raw))
+	testfixture.Exec(t, db, "PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE)")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if _, err := os.Lstat(dbPath + suffix); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be absent after clean WAL close, lstat err = %v", dbPath+suffix, err)
+		}
+	}
+
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	probe := filepath.Join(dir, "write-probe")
+	if f, err := os.Create(probe); err == nil {
+		_ = f.Close()
+		_ = os.Remove(probe)
+		t.Skip("current account can create files in mode-0555 directory")
+	}
+
+	got, err := ReadCascadeID(t.Context(), dbPath)
+	if err != nil || got != cascadeID {
+		t.Fatalf("ReadCascadeID in 0555 dir = (%q, %v), want (%q, nil)", got, err, cascadeID)
+	}
+
+	// If -wal exists (even empty/unreadable), ReadCascadeID must still fail closed.
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	walPath := dbPath + "-wal"
+	if err := os.WriteFile(walPath, nil, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(walPath, 0o600) })
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadCascadeID(t.Context(), dbPath); err == nil || got != "" {
+		t.Fatalf("ReadCascadeID with -wal present in 0555 dir = (%q, %v), want error and empty ID", got, err)
 	}
 }
