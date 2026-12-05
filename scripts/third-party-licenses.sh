@@ -32,7 +32,10 @@ for file in "$goroot/LICENSE" "$goroot/PATENTS"; do
 	section "Go standard library ($(go env GOVERSION)): $(basename "$file")" "$file"
 done
 
-modules=$(go list -deps -f "{{with .Module}}{{.Path}}${tab}{{.Version}}${tab}{{.Dir}}{{end}}" "$package" | sort -u)
+# Not piped into sort: a pipeline's status is its last command's, which would
+# hide a failing go list and print a notice list missing every module.
+deps=$(go list -deps -f "{{with .Module}}{{.Path}}${tab}{{.Version}}${tab}{{.Dir}}{{end}}" "$package")
+modules=$(printf '%s\n' "$deps" | sort -u)
 [ -n "$modules" ] || { echo "third-party-licenses: no modules found for $package" >&2; exit 1; }
 
 printf '%s\n' "$modules" | while IFS="$tab" read -r path version dir; do

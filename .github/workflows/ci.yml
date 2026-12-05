@@ -46,6 +46,12 @@ jobs:
       - name: Build
         run: make build
 
+      - name: Download the module graph
+        # A build fetches only the modules it compiles. TestThirdPartyLicensesWorkspace
+        # lists packages offline inside a go.work, which loads the unpruned module
+        # graph, so it needs every module go.mod names in the cache.
+        run: go mod download
+
       - name: Go tests (race detector)
         run: go test -race -count=1 ./...
 
