@@ -67,7 +67,7 @@ replace example.org/unlicensed => ./unlicensed
 	output(initWork)
 	t.Setenv("GOWORK", filepath.Join(other, "go.work"))
 	if got := output(licenses(root, "./cmd/agy-reader")); !bytes.Equal(got, want) {
-		t.Fatalf("agy-reader license output differs between workspace and standalone builds:\n%s", firstDifference(want, got))
+		t.Fatalf("agy-reader license output differs between workspace and standalone builds:\n%s\n%s", firstDifference(want, got), workspaceListing(root))
 	}
 
 	_, err = licenses(other, ".").Output()
@@ -109,4 +109,35 @@ func headers(lines [][]byte) string {
 		}
 	}
 	return b.String()
+}
+
+// workspaceListing shows what the script's go list calls return, to tell a
+// Go difference from a shell difference when the outputs disagree.
+func workspaceListing(dir string) string {
+	var b bytes.Buffer
+	for _, args := range [][]string{
+		{"env", "GOWORK", "GOVERSION"},
+		{"list", "-f", "{{.Module.Path}}", "./cmd/agy-reader"},
+		{"list", "-deps", "-f", "{{with .Module}}{{.Path}}\t{{.Version}}\t{{.Dir}}{{end}}", "./cmd/agy-reader"},
+	} {
+		cmd := exec.Command("go", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		fmt.Fprintf(&b, "$ go %q (err %v)\n%s\n", args, err, bytes.Join(uniqueLines(out), []byte("\n")))
+	}
+	sh, err := exec.Command("sh", "-c", "readlink -f /bin/sh").Output()
+	fmt.Fprintf(&b, "sh: %s (err %v)\n", bytes.TrimSpace(sh), err)
+	return b.String()
+}
+
+func uniqueLines(out []byte) [][]byte {
+	seen := map[string]bool{}
+	var lines [][]byte
+	for _, line := range bytes.Split(out, []byte("\n")) {
+		if !seen[string(line)] {
+			seen[string(line)] = true
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
