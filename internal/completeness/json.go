@@ -62,12 +62,18 @@ func validateJSONMessage(value any, md protoreflect.MessageDescriptor, depth int
 	for key, item := range obj {
 		fd := fields.ByJSONName(key)
 		if fd == nil {
-			fd = fields.ByName(protoreflect.Name(key))
-		}
-		if fd == nil {
 			fd = jsonExtension(md, key)
 		}
 		if fd == nil {
+			if name == trajectoryName && isGoOnlyTrajectoryField(key) {
+				return fmt.Errorf("unsupported RPC trajectory field %q", key)
+			}
+			// protojson accepts protobuf field names even though Go's
+			// encoding/json binds only the JSON name, so accepting them
+			// could verify content that never renders (agy-reader#s0c4).
+			if fields.ByName(protoreflect.Name(key)) != nil {
+				return fmt.Errorf("non-canonical protobuf name for RPC field %q", key)
+			}
 			// encoding/json can bind these keys to Go struct fields even
 			// though protojson discards them as unknown.
 			for i := 0; i < fields.Len(); i++ {
@@ -143,4 +149,13 @@ func specialJSON(name protoreflect.FullName) bool {
 		return true
 	}
 	return false
+}
+
+// isGoOnlyTrajectoryField reports root Trajectory keys bound only by Go structs
+// (daemon.Trajectory) and absent from gemini_coder.Trajectory in protobuf.
+func isGoOnlyTrajectoryField(key string) bool {
+	return strings.EqualFold(key, "agyReader") ||
+		strings.EqualFold(key, "agy_reader") ||
+		strings.EqualFold(key, "compactionInfo") ||
+		strings.EqualFold(key, "compaction_info")
 }

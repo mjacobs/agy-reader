@@ -86,7 +86,6 @@ func TestSandboxHosts159AllowlistVerification(t *testing.T) {
 		{"unicode escaped legacy", `"allowed\u0048osts"`},
 		{"unicode escaped snake legacy", `"allowed\u005fhosts"`},
 		{"camelCase canonical", `"allowedHttpHosts"`},
-		{"snake_case canonical", `"allowed_http_hosts"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			persisted := `{"cascadeId":"sidecar-allowlist","metadata":{"sourceMetadata":{"sidecar":{"sidecarId":"fixture","config":{"sandbox":{"disableSandbox":false,"allowFullNetwork":true,"readOnlyPaths":["/ro"],"readWritePaths":["/rw"],"allowedHttpHosts":["example.com","api.example.org"]}}}}},"steps":[]}`
@@ -101,6 +100,18 @@ func TestSandboxHosts159AllowlistVerification(t *testing.T) {
 			}
 		})
 	}
+
+	// Non-legacy protobuf field names are refused uniformly (agy-reader#s0c4),
+	// unlike the explicit agy 1.5.9 allowed_hosts compatibility alias above.
+	t.Run("snake_case canonical refused", func(t *testing.T) {
+		rpc := strings.Replace(sandboxHosts159Canonical, `"allowedHttpHosts"`, `"allowed_http_hosts"`, 1)
+		if r := s.CompareFullRaw([]byte(rpc)); r.State != Unknown {
+			t.Fatalf("CompareFullRaw(allowed_http_hosts) = %+v, want Unknown", r)
+		}
+		if _, r := s.VerifyResponses([]byte(rpc), []byte(rpc)); r.State != Unknown {
+			t.Fatalf("VerifyResponses(allowed_http_hosts) = %+v, want Unknown", r)
+		}
+	})
 }
 
 func TestSandboxHosts159RejectsMismatches(t *testing.T) {

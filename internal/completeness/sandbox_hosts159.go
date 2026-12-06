@@ -219,9 +219,6 @@ func collectSandboxHostAliases(data []byte, span jsonSpan, md protoreflect.Messa
 	fields := md.Fields()
 	for _, m := range members {
 		fd := fields.ByJSONName(m.key)
-		if fd == nil {
-			fd = fields.ByName(protoreflect.Name(m.key))
-		}
 		if fd == nil || isJSONNull(data[m.valSpan.start:m.valSpan.end]) {
 			continue
 		}

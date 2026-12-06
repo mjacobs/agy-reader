@@ -92,6 +92,9 @@ func Fetch(ctx context.Context, client *daemon.Client, s discovery.Session) (*da
 	if err != nil {
 		return nil, err
 	}
+	if presentation.AgyReader != nil || presentation.CompactionInfo != nil || raw.AgyReader != nil || raw.CompactionInfo != nil {
+		return nil, Unverified(completeness.Unknown, "daemon response carried reader-only trajectory metadata")
+	}
 	attestation, result, sourceProven := before.Verify(raw.RawJSON, presentation.RawJSON)
 	if result.State != completeness.Verified {
 		refusal := &CompletenessError{Result: result}

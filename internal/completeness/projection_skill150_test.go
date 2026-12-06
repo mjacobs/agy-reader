@@ -29,7 +29,14 @@ func TestSkill150SourceDerivedMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exported, err := rpcMessage(offline)
+	if r := s.ComparePresentation(offline); r != (Result{State: Verified}) {
+		t.Fatalf("ComparePresentation(OfflineJSON) = %+v, want Verified", r)
+	}
+	stripped, err := stripOfflineReaderMetadata(offline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exported, err := rpcMessage(stripped)
 	if err != nil {
 		t.Fatal(err)
 	}

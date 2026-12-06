@@ -70,18 +70,7 @@ func (s *Snapshot) ComparePresentation(raw []byte) Result {
 	return result
 }
 
-func compareProjection(projected proto.Message, raw []byte) Result {
-	incoming, err := rpcMessage(raw)
-	if err != nil {
-		return Result{Unknown, err.Error()}
-	}
-	if !proto.Equal(projected, incoming) {
-		return Result{Incomplete, "daemon presentation differs from supported source projection"}
-	}
-	return Result{Verified, ""}
-}
-
-func rpcMessage(raw []byte) (proto.Message, error) {
+func decodeTopLevelObject(raw []byte) (map[string]json.RawMessage, error) {
 	if len(raw) > maxBytes {
 		return nil, errors.New("RPC size limit")
 	}
@@ -92,16 +81,83 @@ func rpcMessage(raw []byte) (proto.Message, error) {
 	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
 		return nil, errors.New("invalid trajectory JSON")
 	}
-	delete(top, "agyReader")
-	data, err := json.Marshal(top)
+	return top, nil
+}
+
+// stripOfflineReaderMetadata removes OfflineJSON's agyReader.offline header
+// before presentation comparison while leaving any other agyReader metadata
+// intact so verification refuses daemon-supplied agyReader blocks.
+func stripOfflineReaderMetadata(raw []byte) ([]byte, error) {
+	top, err := decodeTopLevelObject(raw)
 	if err != nil {
+		return nil, err
+	}
+	readerRaw, ok := top["agyReader"]
+	if !ok {
+		return raw, nil
+	}
+	var reader map[string]json.RawMessage
+	if json.Unmarshal(readerRaw, &reader) != nil || len(reader) != 1 {
+		return raw, nil
+	}
+	offlineRaw, ok := reader["offline"]
+	if !ok || !validOfflineHeader(offlineRaw) {
+		return raw, nil
+	}
+	delete(top, "agyReader")
+	var compact bytes.Buffer
+	encoder := json.NewEncoder(&compact)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(top); err != nil {
 		return nil, errors.New("invalid trajectory JSON")
+	}
+	return bytes.TrimSpace(compact.Bytes()), nil
+}
+
+func validOfflineHeader(offlineRaw json.RawMessage) bool {
+	var offline map[string]json.RawMessage
+	if json.Unmarshal(offlineRaw, &offline) != nil || len(offline) == 0 {
+		return false
+	}
+	for k := range offline {
+		switch k {
+		case "implicitScope", "version", "profile", "omittedExecutorRecords", "sourceDigest", "sourceOnlyFields":
+		default:
+			return false
+		}
+	}
+	var meta struct {
+		Version      int    `json:"version"`
+		Profile      string `json:"profile"`
+		SourceDigest string `json:"sourceDigest"`
+	}
+	return json.Unmarshal(offlineRaw, &meta) == nil && meta.Version == 1 && meta.Profile != "" && meta.SourceDigest != ""
+}
+
+func compareProjection(projected proto.Message, raw []byte) Result {
+	stripped, err := stripOfflineReaderMetadata(raw)
+	if err != nil {
+		return Result{Unknown, err.Error()}
+	}
+	incoming, err := rpcMessage(stripped)
+	if err != nil {
+		return Result{Unknown, err.Error()}
+	}
+	if !proto.Equal(projected, incoming) {
+		return Result{Incomplete, "daemon presentation differs from supported source projection"}
+	}
+	return Result{Verified, ""}
+}
+
+func rpcMessage(raw []byte) (proto.Message, error) {
+	if _, err := decodeTopLevelObject(raw); err != nil {
+		return nil, err
 	}
 	m, err := newMessage("gemini_coder.Trajectory")
 	if err != nil {
 		return nil, err
 	}
-	data, err = normalizeSandboxAllowlist159(data, m.ProtoReflect().Descriptor())
+	data, err := normalizeSandboxAllowlist159(raw, m.ProtoReflect().Descriptor())
 	if err != nil {
 		return nil, err
 	}
