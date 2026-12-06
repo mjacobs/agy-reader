@@ -11,7 +11,12 @@ import (
 // step. Leave the whole record intact for comparison with both RPC responses.
 func qualifyChecklist1516(step, generic, result protoreflect.Message) error {
 	unsupported := errors.New("unsupported checklist update")
-	body, ok := timestampedBody159(tool143Get(result, "result").String())
+	text := tool143Get(result, "result").String()
+	body, ok := timestampedBody159(text)
+	// agy 1.5.25 saves the bare result, without the two timestamp lines.
+	if !ok && text == "OK" {
+		body, ok = text, true
+	}
 	if statusName(step) != "CORTEX_STEP_STATUS_DONE" ||
 		!onlyFields(step, fieldSet("type", "status", "metadata", "generic")) ||
 		!exactGenericArgs(step, generic, "steps") ||

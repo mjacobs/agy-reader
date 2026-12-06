@@ -150,7 +150,7 @@ This index summarizes the active projection, comparison, and source-only rules u
 | --- | --- | --- |
 | `read_file` / `view_file` | `permission2`, `tools143`, `history2`, `ide225`, `options145`, `skill146`, `failedread146`, `replay147`, `tools149`, `paths1410`, `denied1412`, `frontmatter150`, `readlines150`, `tools153`, `tools154`, `images155`, `tools156`, `runtime157`, `tools158`, `canceledread238` | Modern `ReadFile` projects to `VIEW_FILE` (1-based to 0-based lines, verbatim `file://` clean UTF-8 path without backslashes/control chars, canonical `ByteOffset`, empty/timestamped reads, inline images including PNG-to-JPEG downscale, timestamps, and `media1524` image `intrinsic_metadata`). `is_skill_file` uses path alone (`/SKILL.md` or `SKILL.md`). Frontmatter (`name`/`description` plain, quoted, folded, literal, or timestamped) is source-derived. Completed reads keep paired `permissions`/`completed_interactions` (`ide225`). Failed (`ERROR`), hook-denied, inverted-range, hook-decode-error, and canceled `read_file` (hook-free or one `auto_approve` hook under `canceledread238`) project to argument-built `VIEW_FILE`. A resultless legacy `view_file` with `ERROR` and a recorded `BUILTIN` source projects to an argument-built `VIEW_FILE` when its arguments and wrapper meet the bounds below. Under `failedread146`, it uses the same path-only `is_skill_file` rule as modern reads. `INVALID` missing-`toolSummary` legacy `view_file` stays generic. Legacy native `VIEW_FILE` keeps its stored skill flag and requires matching wrapper permissions (`permission2`). |
 | `write_file` / `edit_file` | `tools143`, `ide225`, `subagents148`, `paths1410`, `files1411`, `tools154`, `retained156`, `runtime157`, `acp1516` | Modern `FileEdit` (`CREATE`, `EDIT`, `OVERWRITE`) projects to `CODE_ACTION` with verbatim `file://` path, keeping empty-file diffs, `diff_stats`, `is_artifact_file`, `artifact_metadata` (`RequestFeedback=false`, paired on creates/overwrites/edits), explicit `Append=false` on creates (`retained156`), and `Append=true` on overwrites (`runtime157`). `edit_file` keeps strict-mode paired `permissions`/`completed_interactions` (`runtime157`). T3 Code ACP edits, creates, overwrites and failed edits keep `TYPE_DEFAULT_GRANT` `write_file(/)` approvals (`acp1516`). Resultless `ERROR`/`INVALID` `write_to_file` stays generic; failed `write_file` (without `Overwrite`) and failed `edit_file` (`ERROR`, render-only result) project to `CODE_ACTION` with error. |
-| `run_command` | `permission2`, `tools143`, `tools144`, `history2`, `replay147`, `files1411`, `denied1412`, `cwd1412`, `unrun1412`, `bgcancel150`, `tools153`, `tools154`, `tools156`, `retained156`, `runtime157`, `acp1516`, `canceledcmd1523`, `invalidsummary1523`, `desktopcmd238` | Completed and canceled `RunCommand` payloads project to `RUN_COMMAND` (matching `uint64` `WaitMsBeforeAsync`, foreground/background `BypassSandbox` with positive `NotificationTimeoutSeconds`, 5000 ms `BypassSandbox` `IsDaemon=true` calls under `canceledcmd1523`, canceled `exitCode=-1` payloads with optional `BypassSandbox`/`IsDaemon`/`taskDetails`, desktop `PERMISSION_SCOPE_ONCE` and 1000 ms auto-approved background commands under `desktopcmd238`). T3 Code ACP commands with `toolSummary` and a `TYPE_DEFAULT_FALLBACK` approval, completed or canceled in the background, also project (`acp1516`). Running wrappers (`RUNNING`) stay generic (`files1411`). Resultless canceled background/blocking commands, hook-denied, user-rule-denied, and prompted-rejected calls project to `RUN_COMMAND` with empty output and no exit code. `INVALID` missing-`toolSummary` (6-arg legacy or 2-arg modern `invalidsummary1523`) and `Cwd`-rejected (`cwd1412`) wrappers stay generic; bridge-template formatting failures present the native `DONE` payload as `ERROR`; legacy native `RUN_COMMAND` requires matching wrapper permissions (`permission2`). |
+| `run_command` | `permission2`, `tools143`, `tools144`, `history2`, `replay147`, `files1411`, `denied1412`, `cwd1412`, `unrun1412`, `bgcancel150`, `tools153`, `tools154`, `tools156`, `retained156`, `runtime157`, `acp1516`, `canceledcmd1523`, `invalidsummary1523`, `desktopcmd238`, `rejected1525`, `approval1525` | Completed and canceled `RunCommand` payloads project to `RUN_COMMAND` (matching `uint64` `WaitMsBeforeAsync`, foreground/background `BypassSandbox` with positive `NotificationTimeoutSeconds`, 5000 ms `BypassSandbox` `IsDaemon=true` calls under `canceledcmd1523`, canceled `exitCode=-1` payloads with optional `BypassSandbox`/`IsDaemon`/`taskDetails`, desktop `PERMISSION_SCOPE_ONCE` and 1000 ms auto-approved background commands under `desktopcmd238`, and sandboxed agy 1.5.25 commands approved "always allow in this conversation" under `approval1525`). T3 Code ACP commands with `toolSummary` and a `TYPE_DEFAULT_FALLBACK` approval, completed or canceled in the background, also project (`acp1516`). Running wrappers (`RUNNING`) stay generic (`files1411`). Resultless canceled background/blocking commands, hook-denied, user-rule-denied, and prompted-rejected calls project to `RUN_COMMAND` with empty output and no exit code. `INVALID` missing-`toolSummary` (6-arg legacy or 2-arg modern `invalidsummary1523`) and `Cwd`-rejected (`cwd1412`) wrappers stay generic; bridge-template formatting failures present the native `DONE` payload as `ERROR`; legacy native `RUN_COMMAND` requires matching wrapper permissions (`permission2`). |
 | `invoke_subagent` / `manage_subagents` / `define_subagent` | `tools143`, `tools144`, `history2`, `subagents148`, `tools149`, `config150`, `config152`, `tools153`, `tools155`, `tools158` | `invoke_subagent` (`InvokeSubagent`) projects to `INVOKE_SUBAGENT` for `inherit`, `share`, and `branch` workspaces, preserving `SubagentSpec.model_option` (`tools153`) and child results. `manage_subagents` stays generic: empty/one-/two-child `list`/`kill` payloads populate `action` and comma-joined IDs/step indices, and payload-free `DONE` keeps `killed_conversation_ids`. `define_subagent` stays generic: payload-free `DONE` (`history2`) and `DefineSubagent` payloads (`tools158`, deriving lowercase `definition` arg and `name` metadata while retaining `description` and `agent_config`). |
 | `manage_task` / `schedule` | `tools143`, `history2`, `denied1412`, `tools155`, `retained156`, `runtime157` | Both stay generic (`GENERIC` wrapper). `manage_task` admits `ManageTask` payloads (`tools143`), empty native task lists (`tools155`), payload-free `DONE`/`ERROR` with bounded metadata, `DONE` `send_input` (`history2`) and payloaded `send_input` (`runtime157`), hook-denied `ERROR`, and late `kill` (`DONE` task error, `denied1412`). `schedule` admits `Schedule` payloads (canceled timer `tools143`, canceled `DONE` cron with `mode`/`outcome`/`iterations` `retained156`), canceled in-flight daemon cron on reload (`runtime157`), and payload-free `DONE`/`ERROR` (`history2`). |
 | `swarm` / `read_board` / `post_message` / `swarm_wait` | `tools155`, `tools156`, `runtime157` | All stay generic (`GENERIC` wrapper) with bounded argument sets and preserved text, output URI, and render info. `swarm` admits `status`, `models` (and `all=true` via `runtime157`), `title`, `kill`, `model`, and `add` (`inherit`/`share`/`branch`, positive `n` or nonempty `tasks`, `fork`); failed mid-turn `model`/`add` errors and canceled `coordinator` branch forks have bounded rules (`tools156`). `read_board` admits empty args, `status=true`, `since`/`limit` combinations, and single/list `seqs`; `post_message` requires nonempty `text`; `swarm_wait` admits `since` and boolean `mentions_only`. |
@@ -1862,7 +1862,8 @@ restriction on the BASH code-execution enum still applies. Unknown nested fields
 
 Completed `update_steps` checklist updates have the same generic step in
 the native record and both RPC responses. The reader checks the saved and
-called arguments, the timestamped result, and the hidden checklist render
+called arguments, the timestamped result (or, from agy 1.5.25, the bare
+`OK` under `checklist1525`), and the hidden checklist render
 fields before comparing the complete record. The release exercise covered
 pending, in-progress and done entries.
 
@@ -2110,3 +2111,48 @@ desktop) transcripts:
   with `task_details`, one-time `PERMISSION_SCOPE_ONCE` command approvals
   matching the full command line, auto-approved 1000 ms timed background
   commands, and builtin 3-child `manage_subagents` `kill` calls.
+
+### Conversion setting, checklist results and command prompts in agy 1.5.25
+
+The `conversion1525` overlay declares
+`TrajectoryConversionConfig.require_user_turn_before_context_role` (field 24,
+`bool`) from the
+[verified 1.5.25 schema](../artifacts/proto-snapshots/agy-1.5.25-f3eb9b40b736/snapshot.json).
+In the release exercise every one of the four `ExecutorMetadata` records
+stored it as `true` under `cascade_config.trajectory_conversion_config`, and
+both RPC verbosities returned it as `requireUserTurnBeforeContextRole`.
+Strict sync compares it, and offline JSON retains it. The release also
+declares `CompletedInteraction.completed_at`, `PermissionInteraction` field 7
+and `PermissionInteractionSpec` fields 12 and 13 for review bypasses,
+`AgentConfig` field 5 and `SidecarConfig` field 14. No conversation stored
+them, including three answered permission prompts, so they remain unknown.
+
+The `checklist1525` rule accepts a completed `update_steps` result that is
+only `OK`. agy 1.5.25 saved all seven checklist results of the exercise this
+way, without the `Created At` and `Completed At` lines earlier releases wrote,
+and both RPC verbosities returned the bare text. Every other condition of the
+checklist rule still applies; any other bare text is refused.
+
+Two `run_command` shapes from the release exercise's permission prompts are
+qualified. Both are builtin, sandboxed calls (`BypassSandbox: false`) with
+exactly `BypassSandbox`, `CommandLine`, `WaitMsBeforeAsync` `5000` and a
+nonempty `toolSummary`, no pre-tool hook result, a
+`PENDING -> RUNNING -> WAITING -> RUNNING` history, and one completed
+`TYPE_DEFAULT_FALLBACK` request for the command whose response names the
+step's own trajectory and index.
+
+- `rejected1525`: the user answered "No, cancel". The wrapper ends `ERROR`
+  with the "permission check failed for command ... user denied permission"
+  error and an answer without `allow`. The ordinary response presents an
+  unrun `RUN_COMMAND` without a working directory, as for earlier rejected
+  prompts.
+- `approval1525`: the user answered "Yes, and always allow in this
+  conversation for commands that start with" the suggested pattern. The
+  wrapper ends `DONE` with a `RunCommand` payload. The request suggests a
+  pattern equal to the command's first word, the answer allows with exactly
+  one persisted rule `command(<pattern>)`, and the step holds one allowing
+  grant for that pattern. The ordinary response keeps both records on the
+  `RUN_COMMAND` step and shows the 5000 ms wait.
+
+A hook result, a bypassed sandbox, another wait, trigger, pattern, answer or
+scope, or any other field stays unsupported.

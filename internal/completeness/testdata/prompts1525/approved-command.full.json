@@ -1,0 +1,148 @@
+{
+ "cascadeId": "fixture",
+ "metadata": {},
+ "steps": [
+  {
+   "type": "CORTEX_STEP_TYPE_GENERIC",
+   "status": "CORTEX_STEP_STATUS_DONE",
+   "metadata": {
+    "createdAt": "2026-12-06T18:54:50.448856596Z",
+    "viewableAt": "2026-12-06T18:54:50.791954657Z",
+    "finishedGeneratingAt": "2026-12-06T18:54:50.791954657Z",
+    "startedAt": "2026-12-06T18:54:50.799176527Z",
+    "completedAt": "2026-12-06T18:55:27.890723329Z",
+    "source": "CORTEX_STEP_SOURCE_MODEL",
+    "toolCall": {
+     "id": "call_fixture",
+     "name": "run_command",
+     "argumentsJson": "{\"BypassSandbox\":false,\"CommandLine\":\"cat fixture.txt\",\"WaitMsBeforeAsync\":5000,\"toolSummary\":\"Display contents of fixture.txt\"}"
+    },
+    "generatorModel": "MODEL_PLACEHOLDER_M525",
+    "executionId": "fixture-executionId",
+    "sourceTrajectoryStepInfo": {
+     "trajectoryId": "fixture-trajectory",
+     "stepIndex": 0,
+     "metadataIndex": 0,
+     "cascadeId": "fixture"
+    },
+    "internalMetadata": {
+     "statusTransitions": [
+      {
+       "updatedStatus": "CORTEX_STEP_STATUS_PENDING",
+       "timestamp": "2026-12-06T18:54:50.791972029Z"
+      },
+      {
+       "updatedStatus": "CORTEX_STEP_STATUS_RUNNING",
+       "timestamp": "2026-12-06T18:54:50.799181226Z"
+      },
+      {
+       "updatedStatus": "CORTEX_STEP_STATUS_WAITING",
+       "timestamp": "2026-12-06T18:54:50.804783757Z"
+      },
+      {
+       "updatedStatus": "CORTEX_STEP_STATUS_RUNNING",
+       "timestamp": "2026-12-06T18:55:27.649348671Z"
+      },
+      {
+       "updatedStatus": "CORTEX_STEP_STATUS_DONE",
+       "timestamp": "2026-12-06T18:55:27.890784044Z"
+      }
+     ]
+    },
+    "modelApiContentId": "fixture-modelApiContentId",
+    "toolSource": "CORTEX_COMPONENT_SOURCE_BUILTIN"
+   },
+   "permissions": {
+    "permissionGrants": [
+     {
+      "allow": true,
+      "action": "command",
+      "target": "cat",
+      "resource": {
+       "action": "command",
+       "target": "cat"
+      }
+     }
+    ]
+   },
+   "completedInteractions": [
+    {
+     "request": {
+      "permission": {
+       "resource": {
+        "action": "command",
+        "target": "cat fixture.txt"
+       },
+       "persistSuggestionType": "PERSIST_SUGGESTION_TYPE_SUGGESTED",
+       "suggestedPersistPattern": "cat",
+       "actionDescription": "Display contents of fixture.txt",
+       "triggerSource": {
+        "type": "TYPE_DEFAULT_FALLBACK"
+       },
+       "shellName": "bash"
+      }
+     },
+     "response": {
+      "trajectoryId": "fixture-trajectory",
+      "stepIndex": 0,
+      "permission": {
+       "allow": true,
+       "persistGrants": {
+        "allow": [
+         "command(cat)"
+        ]
+       }
+      }
+     }
+    }
+   ],
+   "generic": {
+    "args": {
+     "BypassSandbox": "false",
+     "CommandLine": "cat fixture.txt",
+     "WaitMsBeforeAsync": "5000",
+     "toolSummary": "Display contents of fixture.txt"
+    },
+    "result": {
+     "result": "Command exited with code 0.\n\nCommand output:\nalpha line one\r\nbeta line two\r\ngamma line three\r\ndelta line four\r\n",
+     "fullOutputUri": "file:///fixture/brain/fixture/.system_generated/steps/21/output.txt",
+     "payload": {
+      "@type": "type.googleapis.com/exa.cortex.core.tools.RunCommand",
+      "sandboxDetails": {
+       "ranInSandbox": true
+      },
+      "shellName": "bash",
+      "commandLine": "cat fixture.txt",
+      "cwd": "/fixture/ws"
+     },
+     "stepRenderInfo": {
+      "titlePrefix": "Ran",
+      "icon": "terminal",
+      "aggregationKey": "terminal",
+      "titleParts": [
+       {
+        "text": "display contents of fixture.txt"
+       },
+       {
+        "badge": {
+         "icon": "shield",
+         "tooltip": "Ran in the sandbox"
+        }
+       }
+      ],
+      "contentBlocks": [
+       {
+        "terminal": {
+         "command": "cat fixture.txt",
+         "cwd": "/fixture/ws",
+         "exitCode": 0,
+         "output": "alpha line one\r\nbeta line two\r\ngamma line three\r\ndelta line four\r\n"
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

@@ -59,7 +59,8 @@ func presentedUnrunCommand(step, generic protoreflect.Message) (proto.Message, e
 	command, ok := genericArg(generic, "CommandLine")
 	cwd, okCwd := genericArg(generic, "Cwd")
 	_, okWait := genericArg(generic, "WaitMsBeforeAsync")
-	allowedWithoutCwd := unrunArgs1412(generic) || (statusName(step) == "CORTEX_STEP_STATUS_CANCELED" && bypassCommand1512(step, generic, "5000"))
+	allowedWithoutCwd := unrunArgs1412(generic) || (statusName(step) == "CORTEX_STEP_STATUS_CANCELED" && bypassCommand1512(step, generic, "5000")) ||
+		rejectedCommand1525(step, generic)
 	if !ok || !okWait || (!okCwd && !allowedWithoutCwd) || !argumentsPresented(generic, step) {
 		return nil, errors.New("unsupported generic arguments")
 	}
@@ -122,7 +123,7 @@ func projectRejectedRunCommand(step, generic protoreflect.Message) (proto.Messag
 			return commandWithoutOutput(step, command), nil
 		}
 	}
-	if rejectedCommand157(step, generic) {
+	if rejectedCommand157(step, generic) || rejectedCommand1525(step, generic) {
 		return presentedUnrunCommand(step, generic)
 	}
 	f := step.Descriptor().Fields()

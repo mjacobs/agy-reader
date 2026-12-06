@@ -21,6 +21,14 @@
 
 ### Fixed
 
+- agy 1.5.25 conversations can now sync and export. The reader refused every
+  release conversation for an unknown stored field: a trajectory conversion
+  setting agy now saves in each executor record. Checklist updates whose
+  saved result is a bare `OK` no longer block offline export. A sandboxed
+  command whose permission prompt was rejected, or approved for the rest of
+  the conversation, now verifies. See the
+  [1.5.25 compatibility audit](docs/compatibility/agy-1.5.25.md).
+
 - CLI 1.5.23 and Antigravity desktop 2.38.0 conversations using image intrinsic
   metadata (`Media.intrinsic_metadata`), canceled `run_command` payloads,
   2-argument `INVALID` `run_command` calls without `toolSummary`,

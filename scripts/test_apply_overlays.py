@@ -54,6 +54,7 @@ EXPECTED_MODULES = (
     "generate_safety1523",
     "generate_scope1524",
     "generate_media1524",
+    "generate_conversion1525",
 )
 
 

@@ -1,0 +1,96 @@
+{
+ "cascadeId": "fixture",
+ "metadata": {},
+ "steps": [
+  {
+   "type": "CORTEX_STEP_TYPE_GENERIC",
+   "status": "CORTEX_STEP_STATUS_ERROR",
+   "metadata": {
+    "createdAt": "2026-12-06T18:56:31.569262344Z",
+    "viewableAt": "2026-12-06T18:56:32.050021578Z",
+    "finishedGeneratingAt": "2026-12-06T18:56:32.050021578Z",
+    "startedAt": "2026-12-06T18:56:32.052019474Z",
+    "completedAt": "2026-12-06T18:56:39.080089746Z",
+    "source": "CORTEX_STEP_SOURCE_MODEL",
+    "toolCall": {
+     "id": "call_fixture",
+     "name": "run_command",
+     "argumentsJson": "{\"BypassSandbox\":false,\"CommandLine\":\"head -1 fixture.txt\",\"WaitMsBeforeAsync\":5000,\"toolSummary\":\"Show first line of fixture.txt\"}",
+     "thinkingSignature": "Et0BCtoBAVjVB3uFHwouCRr6TyT/gXoVhaLSs6qZmLiDdDwcrab3lKQUJRoA9BfEghbQxqtjFcBAmp2Rpf1MLK46UH1fYpvGcyNb+p/+XTIutI0e0adEgVSnY8j5O/kVgJ0HAzTR8Wni3MPxwklDZ/0q/6OK0p1pnPqnP/UKP6u/6SJ7s0YL8Q7WumVSQyfZtaNE4szdu6jvkfBn99mbO6TISKPUrVGj+3MlNgaSVfxfRBhTT1WRt5eQqvkD714XI32j0hsFiFXnnqXxUN786bsDz/9X6mVtFAgvdzWbCsg="
+    },
+    "generatorModel": "MODEL_PLACEHOLDER_M532",
+    "executionId": "fixture-execution",
+    "sourceTrajectoryStepInfo": {
+     "trajectoryId": "fixture-trajectory",
+     "stepIndex": 0,
+     "metadataIndex": 0,
+     "cascadeId": "fixture"
+    },
+    "internalMetadata": {
+     "statusTransitions": [
+      {
+       "updatedStatus": "CORTEX_STEP_STATUS_PENDING",
+       "timestamp": "2026-12-06T18:56:32.050041806Z"
+      },
+      {
+       "updatedStatus": "CORTEX_STEP_STATUS_RUNNING",
+       "timestamp": "2026-12-06T18:56:32.052024624Z"
+      },
+      {
+       "updatedStatus": "CORTEX_STEP_STATUS_WAITING",
+       "timestamp": "2026-12-06T18:56:32.056933092Z"
+      },
+      {
+       "updatedStatus": "CORTEX_STEP_STATUS_RUNNING",
+       "timestamp": "2026-12-06T18:56:39.078814686Z"
+      },
+      {
+       "updatedStatus": "CORTEX_STEP_STATUS_ERROR",
+       "timestamp": "2026-12-06T18:56:39.080456039Z"
+      }
+     ]
+    },
+    "modelApiContentId": "fixture-content",
+    "toolSource": "CORTEX_COMPONENT_SOURCE_BUILTIN"
+   },
+   "error": {
+    "shortError": "permission check failed for command \"head -1 fixture.txt\": user denied permission to run command:\nhead -1 fixture.txt\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action.",
+    "fullError": "permission check failed for command \"head -1 fixture.txt\": user denied permission to run command:\nhead -1 fixture.txt\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action."
+   },
+   "completedInteractions": [
+    {
+     "request": {
+      "permission": {
+       "resource": {
+        "action": "command",
+        "target": "head -1 fixture.txt"
+       },
+       "persistSuggestionType": "PERSIST_SUGGESTION_TYPE_SUGGESTED",
+       "suggestedPersistPattern": "head",
+       "actionDescription": "Show first line of fixture.txt",
+       "triggerSource": {
+        "type": "TYPE_DEFAULT_FALLBACK"
+       },
+       "shellName": "bash"
+      }
+     },
+     "response": {
+      "trajectoryId": "fixture-trajectory",
+      "stepIndex": 0,
+      "permission": {
+       "persistGrants": {}
+      }
+     }
+    }
+   ],
+   "generic": {
+    "args": {
+     "BypassSandbox": "false",
+     "CommandLine": "head -1 fixture.txt",
+     "WaitMsBeforeAsync": "5000",
+     "toolSummary": "Show first line of fixture.txt"
+    }
+   }
+  }
+ ]
+}

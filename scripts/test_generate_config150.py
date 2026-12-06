@@ -38,6 +38,7 @@ class GenerateConfig150(unittest.TestCase):
             import generate_safety1523
             import generate_scope1524
             import generate_media1524
+            import generate_conversion1525
             import generate_messages1519
             import generate_features1513
             import generate_refs1511
@@ -54,7 +55,7 @@ class GenerateConfig150(unittest.TestCase):
                             generate_workflow159, generate_schedule1510, generate_policy1510, generate_refs1511,
                             generate_features1513, generate_config1514, generate_snapshot1515, generate_steps1516,
                             generate_config1517, generate_subagents1518, generate_search1518, generate_messages1519,
-                            generate_ide236, generate_safety1523, generate_scope1524, generate_media1524):
+                            generate_ide236, generate_safety1523, generate_scope1524, generate_media1524, generate_conversion1525):
                 rebuilt = overlay.augment(rebuilt)
             self.assertEqual(rebuilt.SerializeToString(deterministic=True), gzip.decompress(
                 (REPO / 'internal/completeness/schema.pb.gz').read_bytes()))

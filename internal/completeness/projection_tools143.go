@@ -43,8 +43,9 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 	acpApproval := hasPermissions && hasInteractions && acpModernPermissions1516(step, generic, p, name)
 	desktopApproval := hasPermissions && hasInteractions && desktopPersistedApproval(step, generic, p, name)
 	desktopOnceApproval := hasPermissions && hasInteractions && desktopCommandOnceApproval(step, generic, p, name)
+	conversationApproval := hasPermissions && hasInteractions && conversationApproval1525(step, generic, p, name)
 	if (step.Has(f.ByName("error")) && !failedInvoke) ||
-		((hasPermissions || hasInteractions) && !offlineApproval && !approved && !acpApproval && !desktopApproval && !desktopOnceApproval) ||
+		((hasPermissions || hasInteractions) && !offlineApproval && !approved && !acpApproval && !desktopApproval && !desktopOnceApproval && !conversationApproval) ||
 		!onlyFields(result, fieldSet("result", "payload", "full_output_uri", "step_render_info")) {
 		return nil, unsupported
 	}
@@ -76,6 +77,9 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 			if !allowed && step.Has(f.ByName("task_details")) {
 				notificationWait, allowed = notificationCommandWait(step, generic, true)
 			}
+		} else if conversationApproval {
+			// The ordinary response shows the saved 5000 ms wait.
+			notificationWait, allowed = 5000, true
 		} else if desktopApproval || desktopOnceApproval {
 			// The remembered desktop approval was observed with a saved
 			// wait. Its unqualified variants have no historical projection.

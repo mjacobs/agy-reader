@@ -1,0 +1,114 @@
+{
+ "cascadeId": "fixture",
+ "metadata": {},
+ "steps": [
+  {
+   "type": "CORTEX_STEP_TYPE_RUN_COMMAND",
+   "status": "CORTEX_STEP_STATUS_DONE",
+   "metadata": {
+    "createdAt": "2026-12-06T18:54:50.448856596Z",
+    "viewableAt": "2026-12-06T18:54:50.791954657Z",
+    "finishedGeneratingAt": "2026-12-06T18:54:50.791954657Z",
+    "startedAt": "2026-12-06T18:54:50.799176527Z",
+    "completedAt": "2026-12-06T18:55:27.890723329Z",
+    "source": "CORTEX_STEP_SOURCE_MODEL",
+    "toolCall": {
+     "id": "call_fixture",
+     "name": "run_command",
+     "argumentsJson": "{\"BypassSandbox\":false,\"CommandLine\":\"cat fixture.txt\",\"WaitMsBeforeAsync\":5000,\"toolSummary\":\"Display contents of fixture.txt\"}"
+    },
+    "generatorModel": "MODEL_PLACEHOLDER_M525",
+    "executionId": "fixture-executionId",
+    "sourceTrajectoryStepInfo": {
+     "trajectoryId": "fixture-trajectory",
+     "stepIndex": 0,
+     "metadataIndex": 0,
+     "cascadeId": "fixture"
+    },
+    "internalMetadata": {
+     "statusTransitions": [
+      {
+       "updatedStatus": "CORTEX_STEP_STATUS_PENDING",
+       "timestamp": "2026-12-06T18:54:50.791972029Z"
+      },
+      {
+       "updatedStatus": "CORTEX_STEP_STATUS_RUNNING",
+       "timestamp": "2026-12-06T18:54:50.799181226Z"
+      },
+      {
+       "updatedStatus": "CORTEX_STEP_STATUS_WAITING",
+       "timestamp": "2026-12-06T18:54:50.804783757Z"
+      },
+      {
+       "updatedStatus": "CORTEX_STEP_STATUS_RUNNING",
+       "timestamp": "2026-12-06T18:55:27.649348671Z"
+      },
+      {
+       "updatedStatus": "CORTEX_STEP_STATUS_DONE",
+       "timestamp": "2026-12-06T18:55:27.890784044Z"
+      }
+     ]
+    },
+    "modelApiContentId": "fixture-modelApiContentId",
+    "toolSource": "CORTEX_COMPONENT_SOURCE_BUILTIN"
+   },
+   "permissions": {
+    "permissionGrants": [
+     {
+      "allow": true,
+      "action": "command",
+      "target": "cat",
+      "resource": {
+       "action": "command",
+       "target": "cat"
+      }
+     }
+    ]
+   },
+   "completedInteractions": [
+    {
+     "request": {
+      "permission": {
+       "resource": {
+        "action": "command",
+        "target": "cat fixture.txt"
+       },
+       "persistSuggestionType": "PERSIST_SUGGESTION_TYPE_SUGGESTED",
+       "suggestedPersistPattern": "cat",
+       "actionDescription": "Display contents of fixture.txt",
+       "triggerSource": {
+        "type": "TYPE_DEFAULT_FALLBACK"
+       },
+       "shellName": "bash"
+      }
+     },
+     "response": {
+      "trajectoryId": "fixture-trajectory",
+      "stepIndex": 0,
+      "permission": {
+       "allow": true,
+       "persistGrants": {
+        "allow": [
+         "command(cat)"
+        ]
+       }
+      }
+     }
+    }
+   ],
+   "runCommand": {
+    "commandLine": "cat fixture.txt",
+    "proposedCommandLine": "cat fixture.txt",
+    "cwd": "/fixture/ws",
+    "waitMsBeforeAsync": "5000",
+    "blocking": true,
+    "exitCode": 0,
+    "combinedOutput": {
+     "full": "Command exited with code 0.\n\nCommand output:\nalpha line one\r\nbeta line two\r\ngamma line three\r\ndelta line four\r\n"
+    },
+    "shellName": "bash",
+    "ranInSandbox": true
+   }
+  }
+ ]
+}
