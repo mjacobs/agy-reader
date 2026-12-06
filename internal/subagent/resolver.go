@@ -476,29 +476,72 @@ func cyclicNodes(parents map[string]string) map[string]bool {
 // log). Children of a given parent are sorted by first-step timestamp, falling
 // back to cascade id, so ordering is stable across runs.
 func Build(dir string, logw io.Writer) (*Resolver, error) {
-	paths, err := sidecarPaths(dir)
-	if err != nil {
-		return nil, err
-	}
+	return BuildDirs([]string{dir}, logw)
+}
+
+// BuildDirs is Build over several sidecar directories as one corpus. Later
+// directories only add cascades that have no sidecar in an earlier one: an
+// earlier copy wins whether or not it carries a parent link, so a stale link
+// in an older backup cannot attach or re-parent a cascade the earlier
+// directory already describes, and a later link that would close a parent
+// cycle is dropped before any earlier link. Within one directory, sidecars are
+// read as Build reads them. Only
+// the first directory must be readable; a later one that cannot be read is
+// logged and skipped.
+func BuildDirs(dirs []string, logw io.Writer) (*Resolver, error) {
 	index := map[string][]*daemon.Trajectory{}
 	parents := map[string]string{}
 	linked := map[string]*daemon.Trajectory{}
-	for _, p := range paths {
-		traj, err := cache.Read(p)
+	earlier := map[string]bool{}
+	fromLater := map[string]bool{}
+	for i, dir := range dirs {
+		paths, err := sidecarPaths(dir)
 		if err != nil {
-			logf(logw, "subagent: skip unreadable sidecar %s: %v", p, err)
+			if i == 0 {
+				return nil, err
+			}
+			logf(logw, "subagent: skip unreadable sidecar directory %s: %v", dir, err)
 			continue
 		}
-		parent := traj.StampedParentCascadeID()
-		if parent == "" {
-			continue // a root (or an unlinkable built-in-path subagent)
+		here := map[string]bool{}
+		for _, p := range paths {
+			traj, err := cache.Read(p)
+			if err != nil {
+				logf(logw, "subagent: skip unreadable sidecar %s: %v", p, err)
+				continue
+			}
+			id := daemon.CanonicalCascadeID(traj.CascadeID)
+			if id == "" || earlier[id] {
+				continue
+			}
+			here[id] = true
+			parent := traj.StampedParentCascadeID()
+			if parent == "" {
+				continue // a root (or an unlinkable built-in-path subagent)
+			}
+			parents[id] = parent
+			linked[id] = traj
+			fromLater[id] = i > 0
 		}
-		id := daemon.CanonicalCascadeID(traj.CascadeID)
-		if id == "" {
-			continue
+		for id := range here {
+			earlier[id] = true
 		}
-		parents[id] = parent
-		linked[id] = traj
+	}
+	// A link added by a later directory never breaks the earlier directory's
+	// links: when a cycle runs through later links, drop those first.
+	for {
+		dropped := false
+		for id := range cyclicNodes(parents) {
+			if fromLater[id] {
+				logf(logw, "subagent: %s link from a later directory forms a parent cycle: ignored", id)
+				delete(parents, id)
+				delete(linked, id)
+				dropped = true
+			}
+		}
+		if !dropped {
+			break
+		}
 	}
 	cycles := cyclicNodes(parents)
 	for id, traj := range linked {

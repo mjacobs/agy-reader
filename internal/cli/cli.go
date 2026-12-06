@@ -182,7 +182,11 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 		}
 	}
 
-	resolver := BuildSubagentResolver(sidecarPath, stderr)
+	// Only Markdown renders subagents; a JSON export never reads their sidecars.
+	var resolver render.SubagentResolver
+	if formatFlag != "json" {
+		resolver = BuildSubagentResolver(sidecarPath, stderr)
+	}
 
 	switch formatFlag {
 	case "md":
@@ -369,6 +373,7 @@ func FetchByIDPolicy(ctx context.Context, roots []string, id string, skipUnreada
 		return nil, "", err
 	}
 	if found {
+		fallback := sidecarFallback(ctx, root, id, sess)
 		conn, err := RequireDaemonConnectionContext(ctx, root)
 		if err != nil {
 			if ctx != nil {
@@ -376,23 +381,35 @@ func FetchByIDPolicy(ctx context.Context, roots []string, id string, skipUnreada
 					return nil, "", ctxErr
 				}
 			}
-			if cached, cacheErr := cache.Read(sess.SidecarPath); cacheErr == nil {
-				expectedID, ok := session.CheckSidecarSessionContext(ctx, cached, sess)
+			for _, cand := range fallback.Candidates() {
+				cached, cacheErr := cache.Read(cand.SidecarPath)
+				if cacheErr != nil {
+					if !errors.Is(cacheErr, fs.ErrNotExist) {
+						fmt.Fprintf(warn, "warning: sidecar read failed: %v\n", cacheErr)
+					}
+					continue
+				}
+				expectedID, ok := session.CheckSidecarSessionContext(ctx, cached, cand)
 				if ctx != nil {
 					if ctxErr := ctx.Err(); ctxErr != nil {
 						return nil, "", ctxErr
 					}
 				}
 				if !ok {
-					fmt.Fprintf(warn, "warning: ignoring cached sidecar %s: cascadeId %q does not match session %q\n", sess.SidecarPath, cached.CascadeID, expectedID)
-				} else if sess.CascadeID != id && (!strings.EqualFold(expectedID, id) || !strings.EqualFold(cached.CascadeID, id)) {
-					fmt.Fprintf(warn, "warning: ignoring cached sidecar %s: requested id %q does not match session %q\n", sess.SidecarPath, id, expectedID)
+					fmt.Fprintf(warn, "warning: ignoring cached sidecar %s: cascadeId %q does not match session %q\n", cand.SidecarPath, cached.CascadeID, expectedID)
+				} else if !fallback.Admits(cand, expectedID) {
+					fmt.Fprintf(warn, "warning: ignoring cached sidecar %s: %s holds a different conversation than %s\n", cand.SidecarPath, cand.PBPath, sess.PBPath)
+				} else if cand.CascadeID != id && (!strings.EqualFold(expectedID, id) || !strings.EqualFold(cached.CascadeID, id)) {
+					fmt.Fprintf(warn, "warning: ignoring cached sidecar %s: requested id %q does not match session %q\n", cand.SidecarPath, id, expectedID)
 				} else {
+					if ctx != nil {
+						if ctxErr := ctx.Err(); ctxErr != nil {
+							return nil, "", ctxErr
+						}
+					}
 					fmt.Fprintf(warn, "warning: daemon unreachable (%v); using cached sidecar without refreshing it\n", err)
-					return cached, sess.SidecarPath, nil
+					return cached, cand.SidecarPath, nil
 				}
-			} else if !errors.Is(cacheErr, fs.ErrNotExist) {
-				fmt.Fprintf(warn, "warning: sidecar read failed: %v\n", cacheErr)
 			}
 			if ctx != nil {
 				if ctxErr := ctx.Err(); ctxErr != nil {
@@ -401,11 +418,11 @@ func FetchByIDPolicy(ctx context.Context, roots []string, id string, skipUnreada
 			}
 			return nil, "", err
 		}
-		traj, err := session.FetchDisk(ctx, conn, root, sess)
-		if err == nil && traj != nil && sess.CascadeID != id && !strings.EqualFold(traj.CascadeID, id) {
-			return nil, "", fmt.Errorf("session %s resolved to cascadeId %q, does not match requested %q", sess.PBPath, traj.CascadeID, id)
+		traj, served, err := session.FetchDiskWithFallback(ctx, conn, root, fallback)
+		if err == nil && traj != nil && served.CascadeID != id && !strings.EqualFold(traj.CascadeID, id) {
+			return nil, "", fmt.Errorf("session %s resolved to cascadeId %q, does not match requested %q", served.PBPath, traj.CascadeID, id)
 		}
-		return traj, sess.SidecarPath, err
+		return traj, served.SidecarPath, err
 	}
 
 	var errs []error
@@ -431,6 +448,33 @@ func FetchByIDPolicy(ctx context.Context, roots []string, id string, skipUnreada
 		return nil, "", fmt.Errorf("no readable stores found for %s", id)
 	}
 	return nil, "", errors.Join(errs...)
+}
+
+// sidecarFallback says which sidecars may stand in for id when no daemon can
+// verify sess. With a daemon, FindByID's conversations/ match is the copy the
+// daemon loads and checks. Without one, a newer exact filename match in
+// implicit/ (as after restoring sessions into one store) is tried first, then
+// the older copies, as listed when the fallback is needed. Another copy serves
+// only when its source stores the id sess stored before the daemon was asked
+// (see session.SidecarFallback). A session matched only by its internal id, or
+// one with no other copy, has no other copies to consider.
+func sidecarFallback(ctx context.Context, root, id string, sess discovery.Session) session.SidecarFallback {
+	fb := session.SidecarFallback{Primary: sess}
+	if sess.CascadeID != id {
+		return fb
+	}
+	if matches, err := discovery.ExactMatchesByID(root, id); err != nil || len(matches) < 2 {
+		return fb
+	}
+	fb.PrimaryID = session.ExpectedCascadeIDContext(ctx, sess)
+	fb.Copies = func() []discovery.Session {
+		matches, err := discovery.ExactMatchesByID(root, id)
+		if err != nil {
+			return nil
+		}
+		return matches
+	}
+	return fb
 }
 
 func FetchFromRootDaemon(ctx context.Context, root, id string) (*daemon.Trajectory, error) {
@@ -464,11 +508,20 @@ func FetchTrajectory(ctx context.Context, conn discovery.Connection, root, sidec
 	return nil, fmt.Errorf("daemon fetch failed and no usable cache: %w", daemonErr)
 }
 
+// BuildSubagentResolver indexes the subagent sidecars beside sidecarPath. A
+// parent served from implicit/ (a restored copy) also takes children saved
+// under the store's conversations/, where subagent transcripts normally live;
+// a child saved in both keeps its implicit/ copy and that copy's parent link.
 func BuildSubagentResolver(sidecarPath string, errw io.Writer) render.SubagentResolver {
 	if sidecarPath == "" {
 		return nil
 	}
-	res, err := subagent.Build(filepath.Dir(sidecarPath), errw)
+	dir := filepath.Dir(sidecarPath)
+	dirs := []string{dir}
+	if filepath.Base(dir) == "implicit" {
+		dirs = append(dirs, filepath.Join(filepath.Dir(dir), "conversations"))
+	}
+	res, err := subagent.BuildDirs(dirs, errw)
 	if err != nil {
 		fmt.Fprintf(errw, "warning: could not index subagents: %v\n", err)
 		return nil

@@ -338,41 +338,103 @@ func SidecarMatchesSession(cached *daemon.Trajectory, s discovery.Session) bool 
 	return ok
 }
 
+// SidecarFallback says which sidecars may stand in for a fetch by id when no
+// daemon can verify the session FindByID chose (Primary).
+type SidecarFallback struct {
+	// Primary is the session FindByID chose; its own sidecar is always a
+	// candidate.
+	Primary discovery.Session
+	// PrimaryID is Primary's persisted cascade id, read before the daemon was
+	// asked. Another copy is admitted only when its source stores this id, so
+	// copies restored under a new filename still match each other while a
+	// different conversation under the same filename, or one restored over
+	// Primary during the request, does not. Empty admits no other copy.
+	PrimaryID string
+	// Copies lists every exact filename match, newest first. It is called only
+	// when the fallback is needed, so the order reflects the store then.
+	Copies func() []discovery.Session
+}
+
+// Candidates returns the sessions whose sidecars to try, in order.
+func (f SidecarFallback) Candidates() []discovery.Session {
+	if f.Copies != nil {
+		if c := f.Copies(); len(c) > 0 {
+			return c
+		}
+	}
+	return []discovery.Session{f.Primary}
+}
+
+// Admits reports whether cand, whose source stores candID, may stand in for
+// Primary.
+func (f SidecarFallback) Admits(cand discovery.Session, candID string) bool {
+	if cand.PBPath == f.Primary.PBPath {
+		return true
+	}
+	return f.PrimaryID != "" && strings.EqualFold(f.PrimaryID, candID)
+}
+
 func FetchDisk(ctx context.Context, conn discovery.Connection, root string, s discovery.Session) (*daemon.Trajectory, error) {
 	return fetchDiskWithClient(ctx, NewDaemonClient(root, conn), root, s)
 }
 
+// FetchDiskWithFallback is FetchDisk with the sidecars fb admits standing in
+// when the daemon cannot verify fb.Primary. It returns the session whose
+// sidecar served, or fb.Primary when the daemon answered.
+func FetchDiskWithFallback(ctx context.Context, conn discovery.Connection, root string, fb SidecarFallback) (*daemon.Trajectory, discovery.Session, error) {
+	return fetchDiskWithFallback(ctx, NewDaemonClient(root, conn), root, fb)
+}
+
 func fetchDiskWithClient(ctx context.Context, client *daemon.Client, root string, s discovery.Session) (*daemon.Trajectory, error) {
+	traj, _, err := fetchDiskWithFallback(ctx, client, root, SidecarFallback{Primary: s})
+	return traj, err
+}
+
+func fetchDiskWithFallback(ctx context.Context, client *daemon.Client, root string, fbs SidecarFallback) (*daemon.Trajectory, discovery.Session, error) {
+	s := fbs.Primary
 	traj, err := FetchRecover(ctx, client, root, s, strings.TrimSpace(os.Getenv("ANTIGRAVITY_DAEMON_URL")) != "")
 	if err == nil {
-		return traj, nil
+		return traj, s, nil
 	}
 	if ctx != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
+			return nil, s, ctxErr
 		}
 	}
-	if cached, cacheErr := cache.Read(s.SidecarPath); cacheErr == nil {
-		expectedID, ok := CheckSidecarSessionContext(ctx, cached, s)
+	for _, fb := range fbs.Candidates() {
+		cached, cacheErr := cache.Read(fb.SidecarPath)
+		if cacheErr != nil {
+			continue
+		}
+		expectedID, ok := CheckSidecarSessionContext(ctx, cached, fb)
 		if ctx != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, ctxErr
+				return nil, s, ctxErr
 			}
 		}
+		if ok && !fbs.Admits(fb, expectedID) {
+			fmt.Fprintf(os.Stderr, "warning: ignoring cached sidecar %s: %s holds a different conversation than %s\n", fb.SidecarPath, fb.PBPath, s.PBPath)
+			continue
+		}
 		if ok {
+			if ctx != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return nil, s, ctxErr
+				}
+			}
 			// A cached fallback remains useful for reading, but never grants write
 			// authority or claims the current source is complete.
 			fmt.Fprintf(os.Stderr, "warning: daemon fetch not verified (%v); using cached sidecar without refreshing it\n", err)
-			return cached, nil
+			return cached, fb, nil
 		}
-		fmt.Fprintf(os.Stderr, "warning: ignoring cached sidecar %s: cascadeId %q does not match session %q\n", s.SidecarPath, cached.CascadeID, expectedID)
+		fmt.Fprintf(os.Stderr, "warning: ignoring cached sidecar %s: cascadeId %q does not match session %q\n", fb.SidecarPath, cached.CascadeID, expectedID)
 	}
 	if ctx != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
+			return nil, s, ctxErr
 		}
 	}
-	return nil, err
+	return nil, s, err
 }
 
 // IsStale rechecks native content and its attestation for both source formats.

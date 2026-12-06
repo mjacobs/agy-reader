@@ -348,6 +348,41 @@ func FindByID(root, id string) (Session, bool, error) {
 	return Session{}, false, nil
 }
 
+// ExactMatchesByID returns every session under root whose filename id is
+// exactly id, newest first. A tie keeps conversations/ ahead of implicit/.
+//
+// FindByID prefers conversations/ because a daemon resolves an id there, so a
+// daemon can verify only that copy. When no daemon can verify any copy, the
+// offline sidecar fallback uses this list instead, so a newer implicit/ copy
+// restored into the same store is not hidden by an older conversations/ one.
+// A conversations/ match is still returned when implicit/ cannot be listed.
+// Only filenames are compared, so no source is opened; callers read a copy's
+// stored id when they need it.
+func ExactMatchesByID(root, id string) ([]Session, error) {
+	id = strings.TrimSuffix(id, ".pb")
+	id = strings.TrimSuffix(id, ".db")
+	var out []Session
+	for _, bucket := range []string{"conversations", "implicit"} {
+		sessions, err := listSessions(root, []string{bucket}, false)
+		if err != nil {
+			if len(out) > 0 {
+				break
+			}
+			return nil, err
+		}
+		for _, s := range sessions {
+			if s.CascadeID == id {
+				out = append(out, s)
+				break
+			}
+		}
+	}
+	slices.SortStableFunc(out, func(a, b Session) int {
+		return b.ModTime.Compare(a.ModTime)
+	})
+	return out, nil
+}
+
 // Connection is a daemon endpoint together with the credential found for it.
 // Token is empty when the daemon needs none or none could be discovered.
 type Connection struct {
