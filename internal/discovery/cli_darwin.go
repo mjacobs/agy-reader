@@ -108,7 +108,7 @@ func darwinCLIHTTPListeners(root string, data []byte) []string {
 		if fileType == "REG" && !logs[name] && (name == filepath.Join(root, "cli.log") ||
 			(filepath.Dir(name) == filepath.Join(root, "log") && strings.HasPrefix(filepath.Base(name), "cli-") && strings.HasSuffix(name, ".log"))) {
 			logs[name] = true
-			if log, err := os.ReadFile(name); err == nil {
+			if log, err := os.ReadFile(name); err == nil && !attachedToSharedServer(string(log)) {
 				if port, ok := parseDaemonPort(string(log)); ok {
 					ports[port] = true
 				}

@@ -63,6 +63,8 @@ type Report struct {
 	PinnedURL                             string            // ANTIGRAVITY_DAEMON_URL value, if the user pinned one
 	CSRFFound                             bool              // a CSRF token was discovered (or pinned) for the daemon
 	ACPDiscoveryErr                       error             // actionable T3 daemon discovery failure
+	SharedServerErr                       error             // why a published shared CLI server was not used
+	SharedServerURL                       string            // a confirmed shared CLI server the pinned address bypasses
 	Absent                                bool              // the root does not exist on disk
 	PinnedCSRF                            bool              // ANTIGRAVITY_CSRF_TOKEN is explicitly pinned
 	AuthRejected                          bool              // reachable CLI endpoint rejected a read-only RPC
@@ -214,6 +216,14 @@ func WriteReportBody(w io.Writer, r Report) int {
 		fmt.Fprintf(w, "  daemon:      configured ANTIGRAVITY_DAEMON_URL (%s) unreachable -> fix or unset it\n", r.PinnedURL)
 	default:
 		fmt.Fprintf(w, "  daemon:      not running (%s)\n", daemonHint)
+	}
+	if r.SharedServerURL != "" {
+		fmt.Fprintf(w, "  shared:      shared CLI server at %s not used: ANTIGRAVITY_DAEMON_URL is pinned\n", r.SharedServerURL)
+	}
+	if r.SharedServerErr != nil {
+		// agy may be running behind a server this reader cannot confirm
+		// (a newer cli-server.json, say); say why it was not used.
+		fmt.Fprintf(w, "  shared:      published shared CLI server not used: %v\n", r.SharedServerErr)
 	}
 
 	hasLiveOrPinnedCSRF := r.CSRFFound && (r.DaemonURL != "" || r.PinnedCSRF)
@@ -679,6 +689,19 @@ func BuildReport(root string) Report {
 		var notRunning *discovery.DaemonNotRunningError
 		if errors.Is(err, discovery.ErrUnverifiedACPDaemon) && !errors.As(err, &notRunning) {
 			r.ACPDiscoveryErr = err
+		}
+
+	}
+	if r.Surface == discovery.SurfaceCLI {
+		var shared discovery.Connection
+		var ok bool
+		shared, ok, r.SharedServerErr = discovery.SharedServerConnection(root)
+		if ok && r.PinnedURL != "" && !discovery.SameNumericEndpoint(r.PinnedURL, shared.BaseURL) {
+			r.SharedServerURL = shared.BaseURL
+		}
+		if r.PinnedURL != "" && r.PinnedCSRF {
+			// The pinned address and token, not the refused file, are in use.
+			r.SharedServerErr = nil
 		}
 	}
 	PopulateSidecarCoverage(&r, root)

@@ -34,8 +34,11 @@ The IDE publishes its connection details separately from the CLI.
 - **Port discovery.** The IDE daemon logs its ephemeral HTTP port to
   `~/.config/Antigravity/logs/language_server.log` (the platform config dir on
   macOS/Windows) instead of a `cli.log` inside the session root. agy-reader
-  detects an IDE root — no `cli.log`, plus the `antigravity_state.pbtxt` marker
-  or the default IDE path — and reads the right log. `ANTIGRAVITY_DAEMON_URL`
+  detects an IDE root — no `cli.log` and no shared CLI server files
+  (`daemon/cli-server.json` or `daemon/cli-server.log`), plus the
+  `antigravity_state.pbtxt` marker or the default IDE path — and reads the
+  right log. The CLI's shared server writes that marker too, so its files
+  take precedence. `ANTIGRAVITY_DAEMON_URL`
   still overrides everything.
 - **CSRF.** Desktop 2.36.0 passes a fresh token to the daemon in its
   environment. On Linux, agy-reader uses the PID in the IDE startup log and

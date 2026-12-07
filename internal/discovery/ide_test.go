@@ -21,11 +21,18 @@ func TestDetectSurface(t *testing.T) {
 		{"cli.log wins over ide marker", []string{"cli.log", "antigravity_state.pbtxt"}, discovery.SurfaceCLI},
 		{"bare root defaults to cli", nil, discovery.SurfaceCLI},
 		{"cli root markers", []string{"jetski_state.pbtxt", "history.jsonl"}, discovery.SurfaceCLI},
+		// The shared CLI server writes the IDE's state file into the CLI store.
+		{"shared server only", []string{"daemon/cli-server.json", "daemon/cli-server.log", "antigravity_state.pbtxt"}, discovery.SurfaceCLI},
+		{"stopped shared server", []string{"daemon/cli-server.log", "antigravity_state.pbtxt"}, discovery.SurfaceCLI},
+		{"remote-control daemon dir alone", []string{"daemon/other", "antigravity_state.pbtxt"}, discovery.SurfaceIDE},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			for _, f := range tc.files {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(root, f)), 0o700); err != nil {
+					t.Fatal(err)
+				}
 				if err := os.WriteFile(filepath.Join(root, f), []byte("x"), 0o644); err != nil {
 					t.Fatalf("write %s: %v", f, err)
 				}

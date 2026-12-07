@@ -123,8 +123,13 @@ func cliEndpointsFromProc(proc, root, wantedURL string) []Connection {
 		if logPath == "" {
 			continue
 		}
-		listeners := listeningEndpoints(dir, sockets)
 		logData, _ := os.ReadFile(logPath)
+		if !acp && attachedToSharedServer(string(logData)) {
+			// Its local server holds none of its conversations and does
+			// not accept the shared server's token.
+			continue
+		}
+		listeners := listeningEndpoints(dir, sockets)
 		httpPort, _ := parseDaemonPort(string(logData))
 		grpcPorts := parseGRPCPorts(string(logData))
 		token := cliLaunchToken(cmdline)

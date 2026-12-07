@@ -15,6 +15,14 @@
   installing no longer requires Go. See
   [Releasing](docs/development.md#releasing).
 - `agy-reader --version` prints the reader's version.
+- Live fetch, sync and watch find agy 1.5.25's experimental shared CLI server
+  (`agy server start` with `AGY_ENABLE_SHARED_SERVER=1`) through the
+  `daemon/cli-server.json` file it publishes, after checking that a running agy
+  owns the file's port and this store's server log. Before, a store used only
+  through the server was taken for an IDE store, and a session attached to the
+  server sent the reader to the session's local language server, which
+  rejected it with HTTP 401. See
+  [Shared CLI server](docs/watch-mode.md#shared-cli-server).
 
 ### Changed
 

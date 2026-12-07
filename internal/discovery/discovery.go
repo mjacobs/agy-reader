@@ -419,6 +419,9 @@ func ExactMatchesByID(root, id string) ([]Session, error) {
 type Connection struct {
 	BaseURL string
 	Token   string
+	// Shared marks the store's confirmed shared CLI server, as found when
+	// the connection was discovered.
+	Shared bool
 }
 
 // DiscoverConnection finds the daemon serving root and the token that
@@ -441,6 +444,25 @@ func DiscoverConnectionContext(ctx context.Context, root string) (Connection, er
 		}
 		return discoverIDEConnection(root, logsDir)
 	}
+	// A running shared CLI server owns the conversations of every session
+	// attached to it and can load any other conversation in the store, so
+	// it comes first. Sessions started apart from it remain recovery
+	// candidates (ConnectionsContext).
+	shared, ok, sharedErr := SharedServerConnection(root)
+	if ok {
+		if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN")); v != "" {
+			shared.Token = v
+		}
+		return shared, nil
+	}
+	conn, err := discoverCLIConnection(ctx, root)
+	if err != nil && sharedErr != nil {
+		return Connection{}, fmt.Errorf("%w (published shared CLI server not used: %v)", err, sharedErr)
+	}
+	return conn, err
+}
+
+func discoverCLIConnection(ctx context.Context, root string) (Connection, error) {
 	if base, token := discoverCLIEndpoint(root, ""); base != "" {
 		if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN")); v != "" {
 			token = v
@@ -549,6 +571,9 @@ func daemonURLFromLog(logPath string) (string, error) {
 		return "", fmt.Errorf("read %s: %w", filepath.Base(logPath), err)
 	}
 
+	if attachedToSharedServer(string(data)) {
+		return "", &DaemonNotRunningError{cause: fmt.Errorf("%s belongs to a session attached to the shared CLI server, which could not be found", filepath.Base(logPath))}
+	}
 	port, ok := parseDaemonPort(string(data))
 	if !ok {
 		return "", &DaemonNotRunningError{cause: fmt.Errorf("no active HTTP daemon port found in %s", filepath.Base(logPath))}

@@ -75,6 +75,26 @@ metadata, review bypasses, `PreToolUse` hooks that rewrite arguments,
 multimodal video, audio or document requests, remote agent sessions, Remote
 Control, `/swarm`, `/theme` or other terminal user interface changes.
 
+## Shared CLI server (experimental)
+
+1.5.25 also ships an opt-in shared server (`AGY_ENABLE_SHARED_SERVER=1`,
+`agy server start`), which the transcript audit above did not run. It was
+checked separately on 2026-12-06 in a throwaway store. The server publishes
+its port and token in `daemon/cli-server.json` (`schemaVersion` 1,
+`protocolVersion` 1, mode 0600 in a 0700 directory), logs to
+`daemon/cli-server.log`, and writes `antigravity_state.pbtxt` into the CLI
+store. Interactive sessions attach to it and still start a local language
+server, which rejected the server's token with HTTP 401; `agy -p` does not
+attach.
+
+Conversations look the same through the server: the reader synced and
+strictly verified 3 of 3 (one `agy -p` conversation and two attached
+interactive ones), and the watcher used the server without a pinned address.
+A server killed with `SIGKILL` leaves `cli-server.json` behind; the reader
+then ignores it because the named process is gone. Only these short
+conversations were checked through the server; subagents, long-running
+turns and Remote Control mode were not.
+
 The tested decoder tree was `9bc0860ad07af09da962dd19a54609e9c77992bc`
 at commit `1618ae3`. The baseline reader at `6ca30a7` had SHA-256
 `7240a45042e4576cf0bc82675712a4405bbcd1c27675c0364936a9eb794611c7`.

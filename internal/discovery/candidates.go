@@ -13,7 +13,17 @@ func Connections(root string) []Connection {
 
 // ConnectionsContext is Connections bound to ctx for daemon discovery probes.
 func ConnectionsContext(ctx context.Context, root string) []Connection {
-	candidates := discoverCLIConnections(root)
+	var candidates []Connection
+	if DetectSurface(root) == SurfaceCLI {
+		if shared, ok, _ := SharedServerConnection(root); ok {
+			candidates = append(candidates, shared)
+		}
+	}
+	for _, conn := range discoverCLIConnections(root) {
+		if len(candidates) == 0 || !sameLocalEndpoint(conn.BaseURL, candidates[0].BaseURL) {
+			candidates = append(candidates, conn)
+		}
+	}
 	if len(candidates) == 0 {
 		if conn, err := DiscoverConnectionContext(ctx, root); err == nil {
 			candidates = append(candidates, conn)

@@ -45,6 +45,13 @@ func Unverified(state completeness.State, reason string) error {
 func NewDaemonClient(root string, conn discovery.Connection) *daemon.Client {
 	c := daemon.NewClient(conn.BaseURL)
 	c.CSRFToken = conn.Token
+	c.Shared = conn.Shared
+	if c.CSRFToken == "" && strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN")) == "" {
+		if shared, ok, _ := discovery.SharedServerConnection(root); ok && discovery.SameNumericEndpoint(conn.BaseURL, shared.BaseURL) {
+			c.CSRFToken, c.Shared = shared.Token, true
+			return c
+		}
+	}
 	if c.CSRFToken == "" {
 		c.CSRFToken = discovery.DiscoverCSRFTokenForURL(root, conn.BaseURL)
 	}
@@ -136,7 +143,13 @@ func FetchCandidates(ctx context.Context, client *daemon.Client, root string, s 
 func FetchCandidatesContext(ctx context.Context, client *daemon.Client, root string, s discovery.Session, pinned bool, candidates func(context.Context, string) []discovery.Connection) (*daemon.Trajectory, error) {
 	traj, err := Fetch(ctx, client, s)
 	var contentErr *CompletenessError
-	if err == nil || pinned || !errors.As(err, &contentErr) || contentErr.Result.State != completeness.Incomplete {
+	incomplete := errors.As(err, &contentErr) && contentErr.Result.State == completeness.Incomplete
+	// A request the shared CLI server failed (not a refusal of the source,
+	// which every server would repeat, and not its credential) may succeed
+	// in a standalone agy session that holds the conversation.
+	sharedFailed := err != nil && client.Shared && contentErr == nil && !errors.Is(err, daemon.ErrAuthentication) &&
+		(ctx == nil || ctx.Err() == nil)
+	if err == nil || pinned || (!incomplete && !sharedFailed) {
 		return traj, err
 	}
 	seen := map[string]bool{client.BaseURL: true}
@@ -153,7 +166,9 @@ func FetchCandidatesContext(ctx context.Context, client *daemon.Client, root str
 		next := NewDaemonClient(root, conn)
 		recovered, nextErr := Fetch(ctx, next, s)
 		if nextErr == nil {
-			*client = *next
+			if incomplete {
+				*client = *next
+			}
 			return recovered, nil
 		}
 		// Keep the reachable-but-incomplete diagnosis: an alternative endpoint's

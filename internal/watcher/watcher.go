@@ -118,7 +118,22 @@ func (w *Watcher) Tick() (idleExpired bool) {
 			haveScannedToken = w.Client.CSRFToken != ""
 		case next.Token != "":
 			w.Client.CSRFToken = next.Token
+			w.Client.Shared = next.Shared
 			haveScannedToken = true
+		}
+	}
+	if holds, dropped := w.confirmSharedServer(); holds {
+		haveScannedToken = true
+	} else if dropped {
+		// The shared server just went away: a standalone session may be
+		// running, so look for it now rather than idling a poll.
+		if next, moved := RediscoverDaemonConnectionContext(ctx, w.Root, "", w.Logger); moved && !next.Shared {
+			w.BaseURL = next.BaseURL
+			w.Client = session.NewDaemonClient(w.Root, next)
+			haveScannedToken = w.Client.CSRFToken != ""
+		}
+		if ctx.Err() != nil {
+			return false
 		}
 	}
 	if w.BaseURL == "" {
@@ -725,4 +740,57 @@ func IsConnRefused(err error, proxied bool) bool {
 	return strings.Contains(s, "connection refused") ||
 		strings.Contains(s, "no such host") ||
 		strings.Contains(s, "connect: connection")
+}
+
+// sharedServerConnection finds the store's shared CLI server; tests replace it.
+var sharedServerConnection = discovery.SharedServerConnection
+
+// confirmSharedServer checks the store's shared CLI server once per tick,
+// right before syncing, and reports whether the client now holds its token.
+// A shared server's port outlives it, so a server that can no longer be
+// confirmed loses its token before another program on the port can see it.
+// An unpinned watcher moves to a confirmed shared server, also after it
+// restarted on another port while a standalone session was in use.
+func (w *Watcher) confirmSharedServer() (holds, dropped bool) {
+	shared, ok, _ := sharedServerConnection(w.Root)
+	explicitToken := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN")) != ""
+	if w.UrlPinned {
+		if ok && discovery.SameNumericEndpoint(w.BaseURL, shared.BaseURL) {
+			w.Client.Shared = true
+			if !explicitToken {
+				w.Client.CSRFToken = shared.Token
+			}
+			return true, false
+		}
+		if w.Client != nil && w.Client.Shared {
+			w.Logger.Printf("watch: shared CLI server at %s is gone; not sending its token", w.BaseURL)
+			w.Client.Shared = false
+			if !explicitToken {
+				w.Client.CSRFToken = ""
+			}
+		}
+		return false, false
+	}
+	if ok {
+		if w.Client == nil || !w.Client.Shared || w.BaseURL != shared.BaseURL {
+			if w.BaseURL != shared.BaseURL {
+				w.Logger.Printf("watch: using shared CLI server at %s", shared.BaseURL)
+			}
+			w.BaseURL = shared.BaseURL
+			w.Client = session.NewDaemonClient(w.Root, shared)
+		}
+		if explicitToken {
+			w.Client.CSRFToken = strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN"))
+		} else {
+			w.Client.CSRFToken = shared.Token
+		}
+		return true, false
+	}
+	if w.Client != nil && w.Client.Shared {
+		w.Logger.Printf("watch: shared CLI server at %s is gone; waiting for a daemon", w.BaseURL)
+		w.BaseURL = ""
+		w.Client = session.NewDaemonClient(w.Root, discovery.Connection{})
+		return false, true
+	}
+	return false, false
 }

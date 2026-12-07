@@ -63,6 +63,10 @@ type Client struct {
 	// CSRFToken, when non-empty, is sent as the x-codeium-csrf-token header
 	// on every RPC. Leave empty for older daemons that do not require it.
 	CSRFToken string
+	// Shared marks a store's shared CLI server, as discovery confirmed it.
+	// A request error from it may still leave the conversation available
+	// from a standalone agy session in the same store.
+	Shared bool
 }
 
 // NewClient returns a Client pointing at baseURL with a 30s timeout. The
