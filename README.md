@@ -197,6 +197,20 @@ launchd.
 - On Linux, `doctor` can report `watch: unknown` for an active watcher on a
   FUSE mount that forwards file locks, even while transcripts are updating.
 
+### Token usage
+
+See where your Gemini plan quota went: model calls and tokens by day,
+session and model, read from the saved JSON copies:
+
+```bash
+agy-reader usage --since=2026-12-05T14:00-08:00
+agy-reader usage --since=7d --format=json
+```
+
+It lists calls that sent 100K or more input tokens without the prompt cache,
+which is where a broken cache shows up. It reads only the JSON copies, so run
+the watcher to keep them current. Details: [Token usage](docs/usage.md).
+
 ### Doctor
 
 When sessions are missing or a viewer shows stale transcripts, start here:
@@ -240,6 +254,7 @@ Details: [Sidecar contract](docs/sidecar-contract.md) and
 | [IDE and T3 Code sessions](docs/surfaces.md) | using the Antigravity 2.0 IDE store, T3 Code, or `--root` |
 | [Watch mode](docs/watch-mode.md) | running the watcher, or authentication is failing |
 | [Running the watcher as a service](docs/running-as-a-service.md) | setting up systemd or launchd |
+| [Token usage](docs/usage.md) | finding which days, sessions or models used your quota |
 | [Doctor](docs/doctor.md) | reading `doctor` output and exit codes |
 | [Troubleshooting](docs/troubleshooting.md) | a command fails to find or reach the Antigravity server |
 | [Sidecar contract](docs/sidecar-contract.md) | reading `.trajectory.json` files from another tool |
