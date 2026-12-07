@@ -20,7 +20,10 @@ import (
 	"github.com/mjacobs/agy-reader/internal/session"
 )
 
-func TestWatchAuthenticationFailureStopsBatchAndRecoversOnSamePort(t *testing.T) {
+// A rejected credential is reported once per poll, though every pending
+// conversation is tried (agy-reader#jqbm: one refused conversation must not
+// hide another the daemon serves), and a fresh token recovers on the same port.
+func TestWatchAuthenticationFailureLogsOncePerPollAndRecoversOnSamePort(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "expired-token")
 	root := t.TempDir()
 	for _, id := range []string{"aaa", "bbb", "ccc"} {
@@ -47,15 +50,15 @@ func TestWatchAuthenticationFailureStopsBatchAndRecoversOnSamePort(t *testing.T)
 	w := Watcher{
 		Ctx: context.Background(), Root: root, BaseURL: srv.URL,
 		Client: session.NewDaemonClient(root, discovery.Connection{BaseURL: srv.URL}),
-		Logger: log.New(&logs, "", 0), Interval: time.Second, IdleTimeout: time.Second,
+		Logger: log.New(&logs, "", 0), Interval: time.Second, IdleTimeout: 3 * time.Second,
 	}
 	if w.Tick() {
-		t.Fatal("authentication failure must not expire an active daemon as idle")
+		t.Fatal("one authentication failure must not expire the watch before its idle timeout")
 	}
-	if requests.Load() != 1 {
-		t.Fatalf("authentication failure should stop the batch after one RPC, got %d", requests.Load())
+	if requests.Load() != 3 {
+		t.Fatalf("a rejected poll should try each of the 3 conversations once, got %d RPCs", requests.Load())
 	}
-	if !strings.Contains(logs.String(), "authentication failed; sync blocked") || strings.Contains(logs.String(), "expired-token") {
+	if strings.Count(logs.String(), "authentication failed; sync blocked") != 1 || strings.Contains(logs.String(), "expired-token") {
 		t.Fatalf("missing safe authentication diagnostic: %s", logs.String())
 	}
 	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "fresh-token")

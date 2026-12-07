@@ -60,7 +60,15 @@ func NewDaemonClient(root string, conn discovery.Connection) *daemon.Client {
 
 // Fetch uses one authenticated endpoint and persisted identity for both
 // representations. A second source snapshot rejects same-step writes in flight.
+// An error after any reply carried the conversation is marked
+// daemon.ErrCredentialAccepted (see daemon.ReplyEvidence).
 func Fetch(ctx context.Context, client *daemon.Client, s discovery.Session) (*daemon.Trajectory, error) {
+	ctx, evidence := daemon.WithReplyEvidence(ctx)
+	traj, err := fetchOnce(ctx, client, s)
+	return traj, evidence.Mark(err)
+}
+
+func fetchOnce(ctx context.Context, client *daemon.Client, s discovery.Session) (*daemon.Trajectory, error) {
 	before, err := completeness.ReadSyncSnapshot(ctx, s.PBPath)
 	if err != nil {
 		refusal := &CompletenessError{Result: completeness.Result{State: completeness.Unknown, Reason: err.Error()}, BeforeRPC: true}
@@ -131,17 +139,31 @@ func Fetch(ctx context.Context, client *daemon.Client, s discovery.Session) (*da
 // FetchRecover tries a finite scan of existing root-owned candidates
 // after a content mismatch. It never falls back from an explicitly pinned URL.
 func FetchRecover(ctx context.Context, client *daemon.Client, root string, s discovery.Session, pinned bool) (*daemon.Trajectory, error) {
-	return FetchCandidatesContext(ctx, client, root, s, pinned, discovery.ConnectionsContext)
+	traj, _, _, err := FetchCandidatesContext(ctx, client, root, s, pinned, discovery.ConnectionsContext)
+	return traj, err
 }
 
 func FetchCandidates(ctx context.Context, client *daemon.Client, root string, s discovery.Session, pinned bool, candidates func(string) []discovery.Connection) (*daemon.Trajectory, error) {
-	return FetchCandidatesContext(ctx, client, root, s, pinned, func(_ context.Context, r string) []discovery.Connection {
+	traj, _, _, err := FetchCandidatesContext(ctx, client, root, s, pinned, func(_ context.Context, r string) []discovery.Connection {
 		return candidates(r)
 	})
+	return traj, err
 }
 
-func FetchCandidatesContext(ctx context.Context, client *daemon.Client, root string, s discovery.Session, pinned bool, candidates func(context.Context, string) []discovery.Connection) (*daemon.Trajectory, error) {
-	traj, err := Fetch(ctx, client, s)
+// FetchCandidatesContext fetches s through client and, after a content
+// mismatch or a failed shared CLI server, through other candidate daemons.
+//
+// err is the outcome of the returned trajectory, and from is the client that
+// answered it. own is the outcome of the fetch through the endpoint and
+// credential client holds on return, with its reply evidence (daemon.Served).
+// They differ only when a standalone session served the conversation after
+// the shared CLI server failed it: from is then that session, err is nil, and
+// own keeps the shared server's own error, which says whether it served the
+// conversation with its credential (agy-reader#8d4y, agy-reader#2wzn). After
+// a content mismatch, client itself moves to the daemon that served, so from
+// is client and own is err.
+func FetchCandidatesContext(ctx context.Context, client *daemon.Client, root string, s discovery.Session, pinned bool, candidates func(context.Context, string) []discovery.Connection) (traj *daemon.Trajectory, from *daemon.Client, own, err error) {
+	traj, err = Fetch(ctx, client, s)
 	var contentErr *CompletenessError
 	incomplete := errors.As(err, &contentErr) && contentErr.Result.State == completeness.Incomplete
 	// A request the shared CLI server failed (not a refusal of the source,
@@ -150,7 +172,7 @@ func FetchCandidatesContext(ctx context.Context, client *daemon.Client, root str
 	sharedFailed := err != nil && client.Shared && contentErr == nil && !errors.Is(err, daemon.ErrAuthentication) &&
 		(ctx == nil || ctx.Err() == nil)
 	if err == nil || pinned || (!incomplete && !sharedFailed) {
-		return traj, err
+		return traj, client, err, err
 	}
 	seen := map[string]bool{client.BaseURL: true}
 	attempts := 0
@@ -168,13 +190,14 @@ func FetchCandidatesContext(ctx context.Context, client *daemon.Client, root str
 		if nextErr == nil {
 			if incomplete {
 				*client = *next
+				return recovered, client, nil, nil
 			}
-			return recovered, nil
+			return recovered, next, err, nil
 		}
 		// Keep the reachable-but-incomplete diagnosis: an alternative endpoint's
 		// failure must not turn a content problem into an idle/unreachable state.
 	}
-	return nil, err
+	return nil, client, err, err
 }
 
 // SourceOnlyVerified reports a verified result that relies on declared

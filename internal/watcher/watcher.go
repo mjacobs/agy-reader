@@ -30,14 +30,21 @@ import (
 // port), the client bound to it, and the consecutive-failure streak used for
 // retry/log bookkeeping.
 type Watcher struct {
-	Ctx                    context.Context
-	Root                   string
-	BaseURL                string
-	Client                 *daemon.Client
-	UrlPinned              bool
-	Logger                 *log.Logger
-	ConsecutiveFailures    int
-	AuthBlocked            bool
+	Ctx                 context.Context
+	Root                string
+	BaseURL             string
+	Client              *daemon.Client
+	UrlPinned           bool
+	Logger              *log.Logger
+	ConsecutiveFailures int
+	AuthBlocked         bool
+	// authRefused records that the last poll got a 401 or 403, even one
+	// that did not block the watch, so this poll rediscovers the daemon.
+	authRefused bool
+	// forbiddenOnly lists conversations the daemon refuses while serving
+	// others with the same endpoint and credential; their refusals do not
+	// count toward the idle timeout.
+	forbiddenOnly          forbiddenOnly
 	Held                   RefusalMemo
 	Verification           *vcache.Cache
 	VerificationSaveFailed bool
@@ -106,7 +113,12 @@ func (w *Watcher) Tick() (idleExpired bool) {
 		return false
 	}
 	haveScannedToken := false
-	if (w.ConsecutiveFailures > 0 || w.AuthBlocked || w.BaseURL == "") && !w.UrlPinned {
+	wasAuthBlocked := w.AuthBlocked
+	priorURL, priorToken := w.BaseURL, ""
+	if w.Client != nil {
+		priorToken = w.Client.CSRFToken
+	}
+	if (w.ConsecutiveFailures > 0 || w.AuthBlocked || w.authRefused || w.BaseURL == "") && !w.UrlPinned {
 		next, moved := RediscoverDaemonConnectionContext(ctx, w.Root, w.BaseURL, w.Logger)
 		if ctx.Err() != nil {
 			return false
@@ -145,13 +157,23 @@ func (w *Watcher) Tick() (idleExpired bool) {
 			w.Client.CSRFToken = token
 		}
 	}
+	if w.AuthBlocked && (w.Client.BaseURL != priorURL || w.Client.CSRFToken != priorToken) {
+		// The rejection was for the previous endpoint or credential. Nothing
+		// is known yet about the new pair, so it starts unblocked.
+		w.AuthBlocked = false
+	}
 	if w.Held == nil {
 		w.Held = RefusalMemo{}
+	}
+	if w.forbiddenOnly == nil {
+		w.forbiddenOnly = forbiddenOnly{}
 	}
 	if w.Verification != nil {
 		w.Verification.ResetStats()
 	}
-	synced, skipped, upToDate, failed, authBlocked := watchTickCachedPolicy(ctx, w.Client, w.Root, w.Logger, &w.ConsecutiveFailures, w.UrlPinned, w.Held, w.Verification, w.verifier)
+	refused := false
+	synced, skipped, upToDate, failed, authBlocked := watchTickCachedPolicy(ctx, w.Client, w.Root, w.Logger, &w.ConsecutiveFailures, w.UrlPinned, w.Held, w.Verification, w.verifier, w.AuthBlocked, &refused, w.forbiddenOnly)
+	w.authRefused = refused
 	if w.Verification != nil {
 		if err := w.Verification.Save(); err != nil {
 			if !w.VerificationSaveFailed {
@@ -163,7 +185,7 @@ func (w *Watcher) Tick() (idleExpired bool) {
 		}
 	}
 	w.BaseURL = w.Client.BaseURL
-	if w.AuthBlocked && !authBlocked && synced > 0 {
+	if wasAuthBlocked && !authBlocked && synced > 0 {
 		w.Logger.Printf("watch: authentication recovered; syncing resumed")
 	}
 	w.AuthBlocked = authBlocked
@@ -173,7 +195,19 @@ func (w *Watcher) Tick() (idleExpired bool) {
 		cacheNote = fmt.Sprintf(" (verification: %d reused, %d checked (%d private, %d deferred))", reused, checked, private, deferred)
 	}
 	w.Logger.Printf("tick: %d synced, %d skipped, %d up-to-date, %d failed%s", synced, skipped, upToDate, failed, cacheNote)
-	return w.UpdateIdle(w.ConsecutiveFailures > 0)
+	return w.UpdateIdle(pollCountsTowardIdle(synced, w.ConsecutiveFailures))
+}
+
+// pollCountsTowardIdle is the one decision whether a finished poll counts
+// toward the idle timeout. A poll in which any conversation synced keeps watch
+// running, whichever daemon served it: the watcher's own, a standalone session
+// after the shared CLI server failed, or the isolated verifier. That holds
+// also when the same poll was refused or then found its daemon unreachable
+// (Matt on agy-reader#8d4y, 2026-12-07). Otherwise the poll counts while the
+// failure streak runs. The streak itself, and which daemon a refusal belongs
+// to, are not changed by a sync elsewhere.
+func pollCountsTowardIdle(synced, consecutiveFailures int) bool {
+	return synced == 0 && consecutiveFailures > 0
 }
 
 func (w *Watcher) UpdateIdle(idle bool) (idleExpired bool) {
@@ -188,7 +222,11 @@ func (w *Watcher) UpdateIdle(idle bool) (idleExpired bool) {
 	}
 	if time.Duration(w.IdleTicks)*w.Interval >= w.IdleTimeout {
 		if !w.IdleExpired {
-			w.Logger.Printf("watch: daemon unreachable for ~%s; root is idle (still polling; the process exits once every root is idle)", w.IdleTimeout)
+			if w.AuthBlocked {
+				w.Logger.Printf("watch: daemon rejected authentication for ~%s; root is idle (still polling; the process exits once every root is idle)", w.IdleTimeout)
+			} else {
+				w.Logger.Printf("watch: daemon unreachable for ~%s; root is idle (still polling; the process exits once every root is idle)", w.IdleTimeout)
+			}
 		}
 		w.IdleExpired = true
 		return true
@@ -471,10 +509,38 @@ func WatchTickPolicy(ctx context.Context, client *daemon.Client, root string, lo
 }
 
 func WatchTickCachedPolicy(ctx context.Context, client *daemon.Client, root string, logger *log.Logger, consecutiveFailures *int, pinned bool, held RefusalMemo, verified *vcache.Cache) (synced, skipped, upToDate, failed int, authBlocked bool) {
-	return watchTickCachedPolicy(ctx, client, root, logger, consecutiveFailures, pinned, held, verified, nil)
+	return watchTickCachedPolicy(ctx, client, root, logger, consecutiveFailures, pinned, held, verified, nil, false, nil, nil)
 }
 
-func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root string, logger *log.Logger, consecutiveFailures *int, pinned bool, held RefusalMemo, verified *vcache.Cache, verifier *copyVerifier) (synced, skipped, upToDate, failed int, authBlocked bool) {
+// watchTickCachedPolicy runs one poll of root. priorAuthBlocked says the
+// daemon rejected this client's credential on an earlier poll; the returned
+// authBlocked is the state after this poll.
+//
+// A 401 or 403 on one conversation does not end the poll: the other pending
+// conversations are still fetched, and the refusals are judged once the poll is
+// done, so a refused conversation cannot hide one the daemon serves. A refusal
+// in a poll where the daemon served another conversation with the same
+// endpoint and credential is specific to its conversation: it sets no
+// rejection, and forbidden remembers the conversation as forbidden-only. Later
+// refusals of a forbidden-only conversation count as daemon contact, as any
+// direct 403 did before rejections counted, until the conversation is served,
+// the endpoint or credential changes, or it is no longer listed. A refusal
+// after the daemon returned that fetch's own trajectory
+// (daemon.ErrCredentialAccepted) also shows the credential works.
+//
+// Any other refusal rejects the credential: the poll counts toward the idle
+// timeout, and the rejection stays in force until a fetch, or a listing this
+// poll already sends to a directly reachable daemon, succeeds with the
+// credential. Through a forward proxy only a fetch that returns a conversation
+// clears it or resets the failure streak: the listing may answer without
+// checking the credential (agy-reader#qv0r). A poll that only shows
+// something is listening (a direct TCP dial, a non-2xx answer) neither clears
+// it nor resets the failure streak, so a watcher every daemon rejects reaches
+// its idle timeout. Unblocked polls without a fetch keep the plain dial and send
+// no credential. authRefused, when not nil, is set when any fetch in this poll
+// got a 401 or 403, blocking or not.
+func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root string, logger *log.Logger, consecutiveFailures *int, pinned bool, held RefusalMemo, verified *vcache.Cache, verifier *copyVerifier, priorAuthBlocked bool, authRefused *bool, forbidden forbiddenOnly) (synced, skipped, upToDate, failed int, authBlocked bool) {
+	authBlocked = priorAuthBlocked
 	if ctx.Err() != nil {
 		return
 	}
@@ -496,12 +562,44 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 
 	tickHadSuccess := false
 	tickContactedDaemon := false
+	// tickAuthenticated: a fetch in this poll got a reply the daemon gives
+	// only to an accepted credential.
+	tickAuthenticated := false
 	triedVerifier := false
 	var answerProbe *error
 	held.Prune(sessions)
 	verified.Prune(sessions)
 	if verifier != nil {
 		verifier.order(sessions)
+	}
+	forbidden.prune(sessions, client)
+	// pending holds this poll's refusals until the poll shows whether the
+	// daemon served another conversation with the same endpoint and credential.
+	var pending []pendingRefusal
+	served := map[authRefusal]bool{}
+	settle := func() (rejected error) {
+		for _, p := range pending {
+			switch {
+			case served[p.key]:
+				forbidden.mark(p.path, p.key)
+				logger.Printf("watch: skip %s (%v); the daemon serves other conversations with this credential, so it refuses only this one", p.id, p.err)
+			case tickAuthenticated:
+				logger.Printf("watch: skip %s (%v); the daemon accepted the credential in this poll", p.id, p.err)
+			case rejected == nil:
+				rejected = p.err
+			}
+		}
+		pending = nil
+		return rejected
+	}
+	// logRejected reports a rejected credential. A poll that synced a
+	// conversation elsewhere was not blocked, so it says so instead.
+	logRejected := func(rejected error) {
+		if synced > 0 {
+			logger.Printf("watch: authentication failed; %d other conversation(s) synced this poll, retrying discovery next tick (%v)", synced, rejected)
+			return
+		}
+		logger.Printf("watch: authentication failed; sync blocked, retrying discovery next tick (%v)", rejected)
 	}
 	poll := verified.BeginPoll()
 	heldReader := heldSourceDigest
@@ -529,7 +627,32 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			continue
 		}
 		endpoint := client.BaseURL
-		traj, err := session.FetchCandidatesContext(ctx, client, root, s, pinned, discoverRecoveryConnections)
+		traj, from, own, err := session.FetchCandidatesContext(ctx, client, root, s, pinned, discoverRecoveryConnections)
+		key := refusalKey(client)
+		proxied := daemon.ClientProxied(client)
+		// answer is what this client's endpoint and credential got for this
+		// fetch, carrying its reply evidence (daemon.Served). A standalone
+		// session that served the conversation after the shared server
+		// failed it (agy-reader#8d4y, #2wzn), an isolated agy that verifies a
+		// copy, and a capture that fails to save locally after the daemon
+		// served the trajectory (agy-reader#zf7k) do not change it.
+		answer := own
+		// credit records answer's evidence for this client before any branch
+		// below can postpone the conversation (agy-reader#18d3). Only this
+		// client's own answer releases a forbidden-only conversation
+		// (agy-reader#x9w6r).
+		credit := func() {
+			if daemon.Served(answer) {
+				tickContactedDaemon = true
+				tickAuthenticated = true
+				served[key] = true
+				forbidden.release(s.PBPath)
+			}
+		}
+		credit()
+		if err == nil && from != client {
+			reason += " via standalone session " + from.BaseURL
+		}
 		verifierFailed := false
 		if verifier != nil && canVerifyCopy(s, err) && ctx.Err() == nil {
 			if triedVerifier {
@@ -553,26 +676,42 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		var refusal *session.CompletenessError
 		if errors.As(err, &refusal) && refusal.CaptureID != "" && !cache.Exists(s.SidecarPath) {
 			err = captureRefusal(ctx, client, s, refusal, logger)
-			captureFailed = err != refusal
+			captureFailed = !errors.Is(err, refusal)
+			if !daemon.Served(answer) {
+				// The capture's own requests are evidence too.
+				answer = err
+				credit()
+			}
 		}
-		proxied := daemon.ClientProxied(client)
-		if FetchContactedDaemon(err, proxied) {
+		authErr := errors.Is(err, daemon.ErrAuthentication)
+		// servedThis: this client's fetch succeeded, or a reply in it carried
+		// the conversation; accepted: it carried it before a request failed.
+		servedThis := daemon.Served(answer)
+		accepted := servedThis && answer != nil
+		if !authErr && FetchContactedDaemon(answer, proxied) {
 			tickContactedDaemon = true
 		}
 		if err != nil {
 			failed++
-			if errors.Is(err, daemon.ErrAuthentication) {
-				authBlocked = true
-				logger.Printf("watch: authentication failed; sync blocked, retrying discovery next tick (%v)", err)
-				if !tickContactedDaemon {
-					if err := daemon.ReachesDaemon(ctx, client); err != nil {
-						logger.Printf("watch: daemon not confirmed behind its proxy after the authentication failure (%v); retrying next tick", err)
-						*consecutiveFailures++
-						return
-					}
+			if authErr {
+				if authRefused != nil {
+					*authRefused = true
 				}
-				*consecutiveFailures = 0
-				return
+				switch {
+				case accepted:
+					logger.Printf("watch: skip %s (%v); the daemon returned its trajectory with this credential", s.CascadeID, err)
+				case forbidden.has(s.PBPath, key):
+					// The daemon refused it before while serving another
+					// conversation with this endpoint and credential: it
+					// still answers, as main counted a direct refusal.
+					if FetchContactedDaemon(err, proxied) {
+						tickContactedDaemon = true
+					}
+					logger.Printf("watch: skip %s (%v); refused for this conversation only", s.CascadeID, err)
+				default:
+					pending = append(pending, pendingRefusal{path: s.PBPath, id: s.CascadeID, key: key, err: err})
+				}
+				continue
 			}
 			down := IsConnRefused(err, proxied)
 			if down && AnswerQuotesRefusal(err, proxied) {
@@ -581,8 +720,17 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 					answerProbe = &probeErr
 				}
 				down = *answerProbe != nil
+				if !down {
+					// The listing answered with the credential: the
+					// daemon accepts it, whatever this fetch hit.
+					tickAuthenticated = true
+				}
 			}
 			if down {
+				if rejected := settle(); rejected != nil {
+					authBlocked = true
+					logRejected(rejected)
+				}
 				if *consecutiveFailures == 0 {
 					if answerProbe != nil && *answerProbe != nil {
 						logger.Printf("watch: daemon unreachable (%v; its listing RPC failed too: %v); retrying next tick", err, *answerProbe)
@@ -630,6 +778,23 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		synced++
 	}
 
+	if rejected := settle(); rejected != nil {
+		logRejected(rejected)
+		authBlocked = true
+		if daemon.ClientProxied(client) {
+			// Through a forward proxy the listing only tells the log whether
+			// the daemon is still behind the proxy. Its answer does not show
+			// the credential was accepted, since the listing may not check it
+			// (agy-reader#qv0r), so it never resets the count.
+			if err := daemon.ReachesDaemon(ctx, client); err != nil {
+				logger.Printf("watch: daemon not confirmed behind its proxy after the authentication failure (%v); retrying next tick", err)
+			}
+		}
+		// A daemon that rejects the credential is not usable: count it
+		// toward the idle timeout.
+		*consecutiveFailures++
+		return
+	}
 	if !tickContactedDaemon {
 		if err := daemon.ReachesDaemon(ctx, client); err != nil {
 			if *consecutiveFailures == 0 {
@@ -638,7 +803,19 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			*consecutiveFailures++
 			return
 		}
+		// Through a proxy, ReachesDaemon sent the listing RPC, which shows
+		// the daemon answers but not that it accepted the credential
+		// (agy-reader#qv0r); a direct dial shows less. Neither clears a
+		// rejection.
 	}
+	if authBlocked && !tickAuthenticated {
+		// Only a listener, a listing or a non-2xx answer: the credential is
+		// still unproven, so the rejection keeps counting toward the idle
+		// timeout.
+		*consecutiveFailures++
+		return
+	}
+	authBlocked = false
 	if *consecutiveFailures > 0 && tickHadSuccess {
 		logger.Printf("watch: daemon recovered after %d failed tick(s)", *consecutiveFailures)
 	}
@@ -648,7 +825,12 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 
 // captureRefusal returns the original refusal after publication so the watcher
 // still records its reason and releases the hold on a profile or source change.
-func captureRefusal(ctx context.Context, client *daemon.Client, s discovery.Session, refusal *session.CompletenessError, logger *log.Logger) error {
+// Its own requests keep their reply evidence: an error, or the returned
+// refusal, is marked daemon.ErrCredentialAccepted when one of their replies
+// carried the conversation.
+func captureRefusal(ctx context.Context, client *daemon.Client, s discovery.Session, refusal *session.CompletenessError, logger *log.Logger) (err error) {
+	ctx, evidence := daemon.WithReplyEvidence(ctx)
+	defer func() { err = evidence.Mark(err) }()
 	t := refusal.Presentation
 	if t == nil {
 		if err := client.LoadTrajectory(ctx, s.CascadeID); err != nil {
@@ -678,6 +860,58 @@ func captureRefusal(ctx context.Context, client *daemon.Client, s discovery.Sess
 	}
 	refusal.BeforeRPC = false
 	return refusal
+}
+
+// forbiddenOnly maps the source path of a forbidden-only conversation to the
+// endpoint and credential that refused it while serving another conversation.
+type forbiddenOnly map[string]authRefusal
+
+type authRefusal struct {
+	endpoint string
+	token    string
+}
+
+type pendingRefusal struct {
+	path, id string
+	key      authRefusal
+	err      error
+}
+
+func refusalKey(client *daemon.Client) authRefusal {
+	return authRefusal{endpoint: client.BaseURL, token: client.CSRFToken}
+}
+
+// prune forgets conversations no longer listed, and every conversation when
+// the client's endpoint or credential differs from the one that refused it.
+func (m forbiddenOnly) prune(sessions []discovery.Session, client *daemon.Client) {
+	if len(m) == 0 {
+		return
+	}
+	present := make(map[string]bool, len(sessions))
+	for _, s := range sessions {
+		present[s.PBPath] = true
+	}
+	key := refusalKey(client)
+	for path, refusal := range m {
+		if !present[path] || refusal != key {
+			delete(m, path)
+		}
+	}
+}
+
+func (m forbiddenOnly) has(path string, key authRefusal) bool {
+	refusal, ok := m[path]
+	return ok && refusal == key
+}
+
+func (m forbiddenOnly) mark(path string, key authRefusal) {
+	if m != nil {
+		m[path] = key
+	}
+}
+
+func (m forbiddenOnly) release(path string) {
+	delete(m, path)
 }
 
 func FetchContactedDaemon(err error, proxied bool) bool {

@@ -200,6 +200,120 @@ which slows those polls but does not change what is written.
 
 Only version 1 of `cli-server.json` is accepted. If a later agy changes it,
 discovery falls back to the other methods and `doctor` reports why.
-Authentication rejection stops the batch
-with one `authentication failed; sync blocked` message per poll instead of
-repeating the same failure for every session.
+A rejected credential is reported with one `authentication failed; sync
+blocked` message per poll, however many conversations it refused. In a poll
+that synced another conversation the message reads `authentication failed; N
+other conversation(s) synced this poll` instead.
+
+A daemon that rejects the credential (HTTP 401 or 403 when fetching a
+conversation) counts toward `--watch-idle-timeout` the same way as a daemon
+that is down, so a watcher that every daemon rejects exits instead of retrying
+forever. The rejection stays in force until a request succeeds with the
+credential (a fetch, or, for a directly reachable daemon, a listing the reader
+already sends, such as the check after a fetch error that quotes a refused
+connection) or discovery finds a different endpoint or token. Through a forward
+proxy only a fetch that returns a conversation counts. Until then, a poll that
+only shows that the daemon's port is open, or that gets an error such as HTTP
+503, does not reset the idle clock.
+
+A poll in which any conversation syncs does not count toward the idle timeout,
+whichever daemon served it: the watcher's own daemon, a standalone session that
+served it after the shared CLI server failed, or an isolated agy that verified a
+copy. That holds for the whole poll, also when the same poll was refused or
+then found its daemon unreachable. Matt's rule, on agy-reader#8d4y
+(2026-12-07): "any successful sync keeps watch running for that poll,
+regardless of route." The poll does not change whose refusal it was: a
+refusal stays the refusing daemon's own. A sync through another daemon does
+not make it forbidden-only, does not end a remembered forbidden-only
+conversation, and does not clear the rejection, so once nothing syncs, the
+refusals count toward the idle timeout again.
+
+A refusal does not end the poll: the reader still fetches every other
+conversation that needs it, so one refused conversation cannot hide another
+that the daemon serves. A refused conversation is tried again on every poll.
+When the daemon serves one conversation (returns its trajectory, even if the
+reader then cannot save it) and refuses another in the same poll, with the same
+endpoint and token, the refusal is about that conversation, not
+the credential: it does not count toward the idle timeout, though the next
+poll still rediscovers the daemon. The reader then remembers that conversation
+as forbidden-only. Later refusals of it do not count either, even in polls that
+fetch nothing else, so the watch keeps running while other conversations are
+up to date, as it did before refusals counted. A conversation stops being
+forbidden-only when:
+
+- the daemon that refused it serves it (returns its trajectory with the same
+  endpoint and token; a standalone session or isolated agy serving it does not
+  count);
+- the endpoint or token changes, for example after the daemon restarts;
+- it is no longer listed in the store.
+
+For example, with `denied` always refused and `allowed` served, the first poll
+syncs `allowed`, and later polls keep running while `allowed` is up to date, so
+a change to `allowed` still syncs.
+
+The daemon serves a conversation, for all of these rules, when a reply to that
+fetch from the same endpoint and token carries a conversation identity (any
+non-empty `cascadeId`; the reader does not compare it with the source's) or at
+least one step. Every reply counts: the first trajectory reply, the full-detail
+copy, each page of the remaining steps, the compact binary reply (its steps are
+counted before the reader sets them aside), and the requests that save an
+unverified transcript. Once one reply has carried the conversation, a refusal
+or other failure later in the same fetch is not a rejected credential, for
+example a refused full-detail copy or step page, or a page with more steps than
+the daemon announced. A reply that carries neither, such as an empty `{}` or a
+binary reply with an empty trajectory (whatever record totals it states), does
+not count, and neither does a source the reader refuses after only loading it,
+such as one with an empty persisted identity. A copy that an isolated agy
+verifies counts only by the daemon's own replies to that fetch. A conversation
+that a standalone session serves after the shared CLI server failed it counts
+only by the shared server's own replies: if the shared server returned the
+conversation before its failure, it served it; if it only failed, it did not.
+The compact binary reply's conversation identity counts even when its header
+carries a field this reader does not know.
+
+Through a forward proxy, a listing that answers does not show that the daemon
+accepted the credential: the proxy or the daemon may answer the listing without
+checking it. Matt's rule, on agy-reader#qv0r (2026-12-08): "after an
+authentication error through a forward proxy, reset the failure count only when
+an authenticated fetch returns a conversation. A successful listing alone
+doesn't prove the token was accepted." So refusals that a served conversation
+does not explain count toward the idle timeout through a proxy too, whatever
+the listing answers, and a later listing does not clear the rejection. A
+forbidden-only refusal through a proxy still relies on the listing to show that
+the daemon is reachable, as before.
+
+For a directly reachable daemon, idle checks never send the credential. A poll
+with nothing to fetch, such as an empty store or one whose sidecars are all
+current, and the read-only lock retry only open a TCP connection, so the reader
+learns about a rejected credential only when it next fetches a conversation.
+Through a forward proxy a TCP connection proves nothing, so those checks send
+the listing RPC with the credential through the proxy, as before. Its answer
+shows the daemon is reachable; it does not clear a rejected credential.
+
+## Known limits
+
+- An up-to-date store with a directly reachable daemon keeps the process alive
+  while its daemon's port is open, even if another store's daemon rejects the
+  credential: the up-to-date store sends no request that could be rejected.
+- An up-to-date watcher on a directly reachable daemon does not notice that its
+  credential was revoked until a conversation changes and the fetch is refused.
+  Until then the watch keeps running, as it did before rejections counted
+  toward the idle timeout.
+- If the credential is revoked while only forbidden-only conversations need
+  fetching, the watch keeps running, because their refusals look the same as
+  before. It notices once another conversation is refused, or discovery finds
+  a different endpoint or token. This matches the behaviour before refusals
+  counted toward the idle timeout.
+- A conversation refused in a poll in which nothing else was served is treated
+  as a rejected credential, even when the daemon would serve other
+  conversations that are already up to date: nothing in that poll shows the
+  credential works. This happens when the watch starts, or after the endpoint
+  or token changes, with only refused conversations left to fetch. It holds
+  through a forward proxy too: a listing that answers there does not show the
+  credential works, so a restarted proxied watch whose only pending
+  conversation is refused exits after its idle timeout.
+- With a rejected credential, each poll sends one refused request per
+  conversation that needs fetching, until the idle timeout.
+- While a default store's lock file is read-only, its idle check for a directly
+  reachable daemon only opens a TCP connection, so a daemon that rejects the
+  credential keeps that store from going idle.

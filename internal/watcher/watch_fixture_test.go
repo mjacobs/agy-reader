@@ -155,6 +155,7 @@ func unsupportedPayload() []byte {
 
 type payloadDaemon struct {
 	URL          string
+	Close        func()
 	calls        atomic.Int64
 	full         atomic.Pointer[[]byte]
 	presentation atomic.Pointer[[]byte]
@@ -185,6 +186,7 @@ func newPayloadDaemon(t *testing.T, payload []byte) *payloadDaemon {
 	}))
 	t.Cleanup(srv.Close)
 	d.URL = srv.URL
+	d.Close = srv.Close
 	return d
 }
 

@@ -54,6 +54,33 @@
 - A canceled timed foreground command saved without a working directory or
   shell name verifies and exports again, as it did before the 1.5.23
   qualification. Other canceled command forms still require both.
+- `agy-reader --watch` with `--watch-idle-timeout` now exits when every daemon
+  rejects its credential with HTTP 401 or 403. It used to treat a rejection as a
+  live daemon and retry every poll indefinitely. A poll that syncs any
+  conversation, through any daemon, a standalone session or the isolated
+  verifier, does not count toward the idle timeout, even if the same poll was
+  refused or then found its daemon unreachable (Matt, agy-reader#8d4y: "any
+  successful sync keeps watch running for that poll, regardless of route").
+  A refusal stays the refusing daemon's own: a sync through another daemon
+  does not excuse it once polls stop syncing. A valid token found later also
+  keeps the watch running, and a
+  refusal that follows the daemon returning that conversation's trajectory does
+  not count (a reply counts as a trajectory only if it carries a conversation
+  identity or a step). A refusal no longer ends the poll, so a refused
+  conversation cannot keep the others from syncing. A conversation the daemon
+  refuses while it serves another with the same endpoint and token is
+  forbidden-only: its refusals do not count, so the watch keeps running while
+  the other conversations are up to date, until that daemon serves it, the
+  endpoint or token changes, or it is no longer listed. Idle checks against a
+  directly reachable daemon still send no credential; through a forward proxy
+  they send the listing RPC with it, as before, but its answer only shows the
+  daemon is reachable. After a refusal through a forward proxy, only a fetch
+  that returns a conversation resets the idle count or clears the rejection
+  (Matt, agy-reader#qv0r: "A successful listing alone doesn't prove the token
+  was accepted"), so a listing that answers without checking the token no
+  longer keeps a rejected watch running. See
+  [Watch mode](docs/watch-mode.md#known-limits) for the cases that keep a
+  rejected watcher alive.
 - agy 1.5.25 conversations can now sync and export. The reader refused every
   release conversation for an unknown stored field: a trajectory conversion
   setting agy now saves in each executor record. Checklist updates whose

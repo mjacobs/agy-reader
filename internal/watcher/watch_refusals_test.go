@@ -2,6 +2,8 @@ package watcher
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -440,6 +442,62 @@ func TestFailedFirstCaptureBacksOffAndRecovers(t *testing.T) {
 	w.Tick()
 	if _, err := os.Stat(s.SidecarPath); err != nil {
 		t.Fatal(err, logs.String())
+	}
+}
+
+// agy-reader#zf7k: the daemon serves the newest conversation, but its
+// unverified transcript cannot be saved (conversations/ is read-only), and it
+// refuses an older conversation with HTTP 403. The daemon still served a
+// trajectory with this endpoint and token, so the refusal is forbidden-only:
+// it does not count toward the idle timeout, also once the failed capture is
+// held and later polls fetch only the refused conversation.
+func TestFailedCaptureOfServedConversationKeepsRefusalForbiddenOnly(t *testing.T) {
+	isolateTestHome(t)
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "valid")
+	root, s, _ := unsupportedProjectionFixture(t)
+	seedPB(t, root, "conversations", "denied", time.Now().Add(-time.Hour))
+	dir := filepath.Dir(s.SidecarPath)
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+	if probe, err := os.CreateTemp(dir, "probe"); err == nil {
+		probe.Close()
+		t.Skip("process can write read-only directory")
+	}
+	d := &authDaemon{rejectStatus: http.StatusUnauthorized}
+	valid := "valid"
+	d.token.Store(&valid)
+	d.forbid("denied")
+	payload := unsupportedProjectionPayload("first")
+	var served atomic.Int32
+	d.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") && r.Header.Get(daemon.CSRFHeader) == "valid" {
+			body, _ := io.ReadAll(r.Body)
+			if bytes.Contains(body, []byte(completeID)) {
+				served.Add(1)
+				fmt.Fprintf(w, `{"trajectory":%s}`, payload)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		d.serve(w, r)
+	}))
+	t.Cleanup(d.Close)
+	var logs bytes.Buffer
+	w := authWatcher(t, root, authClient(t, d, false), &logs)
+
+	for poll := 1; poll <= 4; poll++ {
+		assertTick(t, w, &logs, "poll with the served capture unsaved and the other conversation refused", false, 0)
+		if w.AuthBlocked {
+			t.Fatalf("poll %d: the refusal blocked a credential the daemon served a trajectory with\n%s", poll, logs.String())
+		}
+	}
+	if served.Load() == 0 || !strings.Contains(logs.String(), "retrying capture") {
+		t.Fatalf("fixture did not serve the conversation and hold the failed capture\n%s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "refused for this conversation only") {
+		t.Fatalf("later polls did not treat the refusal as forbidden-only\n%s", logs.String())
 	}
 }
 
