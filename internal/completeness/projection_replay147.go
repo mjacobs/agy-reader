@@ -22,11 +22,18 @@ func compareProjections147(source, historical proto.Message, raw []byte) Result 
 	if r.State == Unknown {
 		return r
 	}
-	hasWait, err := hasCommandWait147(source, raw)
+	hasWait, sourceWaits, err := hasCommandWait147(source, historical, raw)
 	if err != nil {
 		return Result{Unknown, "invalid command presentation JSON"}
 	}
-	if !hasWait {
+	// A matching historical projection stands when every wait the response
+	// presents is one that projection already carries from a separately
+	// qualified source rule (a nonzero wait on that step). Such a wait is
+	// not the 1.4.7 trajectory rule, so filling waits on every other
+	// command would add waits the daemon never presents (agy-reader#z8q0).
+	// A presented wait on a step the projection leaves without one, an
+	// explicit zero included, still selects the whole-trajectory rule.
+	if !hasWait || (r.State == Verified && sourceWaits) {
 		return r
 	}
 	current, err := commandWaits147(source, historical)
@@ -43,20 +50,25 @@ func compareProjections147(source, historical proto.Message, raw []byte) Result 
 // Scalar protobuf equality treats an explicit zero as absent. Presence in the
 // JSON selects the current whole-trajectory rule, so a corrupted zero cannot
 // masquerade as the historical omission of a nonzero stored wait.
-func hasCommandWait147(source proto.Message, raw []byte) (bool, error) {
+// sourceWaits reports whether every presented wait falls on a step whose
+// historical projection already sets a nonzero wait; it is false when no
+// wait is presented.
+func hasCommandWait147(source, historical proto.Message, raw []byte) (present, sourceWaits bool, err error) {
 	// Match protobuf JSON keys exactly. A Go struct would also accept "Steps",
 	// letting an unrelated ignored field change this presence check.
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &top); err != nil {
-		return false, err
+		return false, false, err
 	}
 	var incoming []map[string]json.RawMessage
 	if data, ok := top["steps"]; ok {
 		if err := json.Unmarshal(data, &incoming); err != nil {
-			return false, err
+			return false, false, err
 		}
 	}
 	steps := tool143Get(source.ProtoReflect(), "steps").List()
+	projected := tool143Get(historical.ProtoReflect(), "steps").List()
+	sourceWaits = true
 	for i := 0; i < steps.Len() && i < len(incoming); i++ {
 		step := steps.Get(i).Message()
 		generic := tool143Get(step, "generic").Message()
@@ -71,12 +83,27 @@ func hasCommandWait147(source proto.Message, raw []byte) (bool, error) {
 			}
 			for _, field := range []string{"waitMsBeforeAsync", "wait_ms_before_async"} {
 				if _, ok := command[field]; ok {
-					return true, nil
+					present = true
+					if !historicalCommandWait147(projected, i) {
+						sourceWaits = false
+					}
 				}
 			}
 		}
 	}
-	return false, nil
+	return present, present && sourceWaits, nil
+}
+
+// historicalCommandWait147 reports whether step i of a projection is a
+// RUN_COMMAND step with a nonzero wait.
+func historicalCommandWait147(steps protoreflect.List, i int) bool {
+	if i >= steps.Len() {
+		return false
+	}
+	step := steps.Get(i).Message()
+	field := step.Descriptor().Fields().ByName("run_command")
+	return field != nil && step.Has(field) &&
+		tool143Get(step.Get(field).Message(), "wait_ms_before_async").Uint() != 0
 }
 
 func commandWaits147(source, historical proto.Message) (proto.Message, error) {

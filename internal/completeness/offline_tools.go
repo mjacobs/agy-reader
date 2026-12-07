@@ -1,6 +1,7 @@
 package completeness
 
 import (
+	"errors"
 	"strings"
 
 	"google.golang.org/protobuf/proto"
@@ -109,4 +110,69 @@ func offlineUnfinishedCommand(step, generic protoreflect.Message, status protore
 	_, notification := genericArg(generic, "NotificationTimeoutSeconds")
 	return (notification && exactGenericArgs(step, generic, "CommandLine", "NotificationTimeoutSeconds", "WaitMsBeforeAsync", "toolSummary") && historicalTransitions(step, pending, running, canceled)) ||
 		(step.Has(f.ByName("permissions")) && step.Has(f.ByName("completed_interactions")) && exactGenericArgs(step, generic, "CommandLine", "WaitMsBeforeAsync", "toolSummary") && historicalTransitions(step, pending, running, "CORTEX_STEP_STATUS_WAITING", running, canceled))
+}
+
+var errOfflineTerminalExit = errors.New("saved terminal exit code differs from the reconstructed command")
+
+// offlineTerminalExitAgrees reports whether an offline RUN_COMMAND
+// reconstruction keeps every exit code the saved terminal records it discards
+// report. The reconstruction replaces the generic wrapper, dropping its render
+// info, so a terminal record saying a command failed would otherwise vanish
+// behind the payload's exit code (an absent payload code reads as 0, a
+// success; agy-reader#tjfh). Terminal records are found at any depth of the
+// render info, including inside nested step blocks (agy-reader#rpsk). Each
+// one with an exit code requires the RUN_COMMAND to present the same exit
+// code. A step kept unchanged (nil projection), a projection that is not a
+// RUN_COMMAND, or one that keeps the saved render info unchanged loses no
+// terminal record and is not checked (agy-reader#yg99).
+func offlineTerminalExitAgrees(source protoreflect.Message, projected proto.Message) bool {
+	f := source.Descriptor().Fields()
+	out := projected.ProtoReflect()
+	commandField := out.Descriptor().Fields().ByName("run_command")
+	if !source.Has(f.ByName("generic")) || commandField == nil || !out.Has(commandField) {
+		return true
+	}
+	result := tool143Get(tool143Get(source, "generic").Message(), "result").Message()
+	renderField := result.Descriptor().Fields().ByName("step_render_info")
+	if !result.Has(renderField) {
+		return true
+	}
+	render := result.Get(renderField).Message()
+	if out.Has(out.Descriptor().Fields().ByName("generic")) {
+		kept := tool143Get(tool143Get(out, "generic").Message(), "result").Message()
+		if kept.Has(renderField) && proto.Equal(kept.Get(renderField).Message().Interface(), render.Interface()) {
+			return true
+		}
+	}
+	command := out.Get(commandField).Message()
+	presentedField := command.Descriptor().Fields().ByName("exit_code")
+	terminalType := tool143Get(render, "content_blocks").List().NewElement().Message().Descriptor().Fields().ByName("terminal").Message().FullName()
+	agrees := true
+	var walk func(m protoreflect.Message)
+	walk = func(m protoreflect.Message) {
+		if m.Descriptor().FullName() == terminalType {
+			exitField := m.Descriptor().Fields().ByName("exit_code")
+			if m.Has(exitField) && (!command.Has(presentedField) || command.Get(presentedField).Int() != m.Get(exitField).Int()) {
+				agrees = false
+			}
+		}
+		m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+			switch {
+			case fd.IsList() && fd.Message() != nil:
+				for i := 0; i < v.List().Len(); i++ {
+					walk(v.List().Get(i).Message())
+				}
+			case fd.IsMap() && fd.MapValue().Message() != nil:
+				v.Map().Range(func(_ protoreflect.MapKey, e protoreflect.Value) bool {
+					walk(e.Message())
+					return true
+				})
+			case !fd.IsList() && !fd.IsMap() && fd.Message() != nil:
+				walk(v.Message())
+			}
+			return agrees
+		})
+	}
+	walk(render)
+	return agrees
 }

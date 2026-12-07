@@ -21,6 +21,20 @@
 
 ### Fixed
 
+- A conversation that mixes a command whose ordinary response shows its saved
+  wait (a 5000 ms `IsDaemon` command or a canceled timed command) with a
+  command whose response omits it now verifies, as each command does alone.
+  A wait shown on a command that has no qualified wait still requires the
+  saved wait on every command.
+- Offline export no longer reports success for a saved command whose terminal
+  record, at any depth of its display data, reports a different exit code,
+  such as `7` against an exported `0`. Steps that keep their terminal records,
+  such as background task status checks, export them unchanged.
+  The export now fails with "saved terminal exit code differs from the
+  reconstructed command", like other records it cannot reproduce.
+- A canceled timed foreground command saved without a working directory or
+  shell name verifies and exports again, as it did before the 1.5.23
+  qualification. Other canceled command forms still require both.
 - agy 1.5.25 conversations can now sync and export. The reader refused every
   release conversation for an unknown stored field: a trajectory conversion
   setting agy now saves in each executor record. Checklist updates whose
@@ -28,7 +42,6 @@
   command whose permission prompt was rejected, or approved for the rest of
   the conversation, now verifies. See the
   [1.5.25 compatibility audit](docs/compatibility/agy-1.5.25.md).
-
 - CLI 1.5.23 and Antigravity desktop 2.38.0 conversations using image intrinsic
   metadata (`Media.intrinsic_metadata`), canceled `run_command` payloads,
   2-argument `INVALID` `run_command` calls without `toolSummary`,

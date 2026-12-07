@@ -570,7 +570,8 @@ func tool143Native(m protoreflect.Message, kind protoreflect.Name, field protore
 }
 
 // canceledCommandPayloadWait qualifies a CANCELED builtin run_command that
-// saved a RunCommand payload (exit_code -1, command_line, cwd, shell_name).
+// saved a RunCommand payload (exit_code -1, command_line, cwd, shell_name;
+// the timed foreground form may omit cwd and shell_name).
 // Unlike DONE commands, a canceled daemon command retains task_details with
 // is_daemon=true and WaitMsBeforeAsync from the call, and foreground/background
 // non-daemon calls may carry BypassSandbox and/or NotificationTimeoutSeconds.
@@ -589,14 +590,21 @@ func canceledCommandPayloadWait(step, generic, payload protoreflect.Message) (ui
 		return 0, false
 	}
 	if !onlyFields(payload, fieldSet("exit_code", "sandbox_details", "shell_name", "command_line", "cwd")) ||
-		!payload.Has(payload.Descriptor().Fields().ByName("exit_code")) || tool143Get(payload, "exit_code").Int() != -1 ||
-		tool143Get(payload, "shell_name").String() == "" || tool143Get(payload, "cwd").String() == "" {
+		!payload.Has(payload.Descriptor().Fields().ByName("exit_code")) || tool143Get(payload, "exit_code").Int() != -1 {
 		return 0, false
 	}
 	names := []string{"CommandLine", "WaitMsBeforeAsync", "toolSummary"}
 	bypass, hasBypass := genericArg(generic, "BypassSandbox")
 	daemon, hasDaemon := genericArg(generic, "IsDaemon")
 	timeout, timed := genericArg(generic, "NotificationTimeoutSeconds")
+	// Before agy 1.5.23 qualified the other canceled forms, the timed,
+	// sandboxed, non-daemon foreground cancellation qualified without a working
+	// directory or shell: the projection copies them only when present
+	// (agy-reader#fp3n). Every other canceled form still requires both.
+	timedForeground := timed && !hasBypass && !hasDaemon && !step.Has(step.Descriptor().Fields().ByName("task_details"))
+	if !timedForeground && (tool143Get(payload, "shell_name").String() == "" || tool143Get(payload, "cwd").String() == "") {
+		return 0, false
+	}
 	if hasBypass {
 		names = append(names, "BypassSandbox")
 	}

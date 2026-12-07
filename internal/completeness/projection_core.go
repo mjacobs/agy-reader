@@ -196,6 +196,9 @@ func projectTrajectory(source proto.Message, offline bool) (proto.Message, error
 		if err != nil && offline {
 			projected, err = projectOfflineTool(step, err)
 		}
+		if err == nil && offline && projected != nil && !offlineTerminalExitAgrees(step, projected) {
+			err = errOfflineTerminalExit
+		}
 		if err != nil {
 			return nil, err
 		}

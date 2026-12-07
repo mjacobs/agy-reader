@@ -44,5 +44,7 @@ attestation. This is a transcript export, not a lossless database backup;
 qualified generic wrappers are converted to their display form.
 
 Unknown schemas, protobuf fields, or unsupported tool projections fail without
-publishing an output file. For a background record in `implicit/*.pb`, Markdown identifies the record as
+publishing an output file. So does a saved command whose terminal record
+reports a different exit code from the one the export would show, since the
+conversion drops that record. For a background record in `implicit/*.pb`, Markdown identifies the record as
 implicit and JSON includes its workspace scope under `agyReader.offline.implicitScope`.
