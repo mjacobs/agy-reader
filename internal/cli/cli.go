@@ -49,6 +49,8 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 			return RunAuditQualifyTo(argv[1:], stdout)
 		case "verify-contract":
 			return RunVerifyContract(argv[1:], stdout, stderr)
+		case "usage":
+			return RunUsage(argv[1:], stdout, stderr)
 		case "doctor":
 			return runDoctorSubcommand(argv[1:], stdout, stderr)
 		case "--version", "-version":
@@ -233,6 +235,7 @@ Usage:
   agy-reader audit-sweep --out=NEW_DIRECTORY [--root=PATH] [--timeout=30s]
   agy-reader audit-qualify --root=PATH [--manifest=PATH] CONVERSATION_ID...
   agy-reader verify-contract [--schema] <FILE_OR_DIR...>
+  agy-reader usage [--since=TIME] [--until=TIME] [--format=text|json]
   agy-reader doctor
   agy-reader --version
 

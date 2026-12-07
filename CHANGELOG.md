@@ -4,6 +4,12 @@
 
 ### Added
 
+- `agy-reader usage` reports model calls, uncached and cached input, output
+  and cache-hit rate by day, session and model for a time range, and lists
+  calls that sent 100K or more uncached input tokens. It reads the saved
+  `.trajectory.json` files only and counts each call once, even when the
+  daemon retried it or a restored copy repeats it. See
+  [Token usage](docs/usage.md).
 - Release archives for Linux and macOS (x86-64 and ARM64). Pushing a `vX.Y.Z`
   tag builds them with `make dist` and publishes them with a checksum file, so
   installing no longer requires Go. See
