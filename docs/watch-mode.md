@@ -154,6 +154,52 @@ macOS uses the system `/usr/sbin/lsof` to check the daemon's files and sockets,
 and the OS process table to find readable tools under the same user. Restricted
 process access, custom log locations, and other platforms can use the
 `ANTIGRAVITY_DAEMON_URL` and `ANTIGRAVITY_CSRF_TOKEN` overrides.
+
+### Shared CLI server
+
+agy 1.5.25 added an experimental shared server: with
+`AGY_ENABLE_SHARED_SERVER=1`, `agy server start` runs one background language
+server, and interactive `agy` sessions started afterwards attach to it. Their
+conversations run in the server, so they keep going after the terminal closes.
+`agy -p` does not attach.
+
+The server publishes its port and token in `daemon/cli-server.json` inside the
+CLI store and logs to `daemon/cli-server.log`. On Linux and macOS, agy-reader
+uses that server first. It reads the file only when it and the `daemon`
+directory belong to you and nobody else can write them. It uses the token only
+after checking that the process the file names is a running agy that has this
+store's `cli-server.log` open and listens on the published port, and that the
+log names that port as HTTP. A file left behind by a crashed server fails those
+checks and is ignored.
+
+A session attached to the server still starts a local language server of its
+own, but that server holds none of the session's conversations and rejects the
+shared server's token. Discovery skips a session whose log says it attached.
+Sessions started apart from the server remain candidates when a conversation
+fetched from the server is incomplete. A conversation that is on no disk yet
+and that the server cannot serve is asked of those sessions too, for at most
+5 seconds each.
+
+If you pin `ANTIGRAVITY_DAEMON_URL` to the server's address, written as an IP
+address such as `http://127.0.0.1:41767`, the reader sends the published token
+with it. It sends no token to a host name such as `localhost`, which can reach
+another service over IPv6.
+
+`doctor` reports a `shared:` line whenever a published server was not used,
+with the reason, including when `ANTIGRAVITY_DAEMON_URL` pins another address.
+
+The watcher confirms the shared server once per poll, just before syncing. When
+it cannot, it stops sending the server's token. An unpinned watcher also drops
+the address and looks for another daemon; one pinned with
+`ANTIGRAVITY_DAEMON_URL` keeps trying the pinned address, without the token
+unless `ANTIGRAVITY_CSRF_TOKEN` supplies one. If the server stops after that
+check and another program takes its port within the same poll, that program can
+still receive the token. A shared server that keeps returning an outdated copy
+of a conversation is asked again on each poll before a standalone session is,
+which slows those polls but does not change what is written.
+
+Only version 1 of `cli-server.json` is accepted. If a later agy changes it,
+discovery falls back to the other methods and `doctor` reports why.
 Authentication rejection stops the batch
 with one `authentication failed; sync blocked` message per poll instead of
 repeating the same failure for every session.

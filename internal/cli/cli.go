@@ -293,7 +293,9 @@ func RequireDaemonConnectionContext(ctx context.Context, root string) (discovery
 		"Use the port logged as 'for HTTP', not HTTPS/gRPC. Then:\n\n"+
 		"    export ANTIGRAVITY_DAEMON_URL=http://127.0.0.1:<port>\n\n"+
 		"If the daemon requires CSRF, also set ANTIGRAVITY_CSRF_TOKEN\n"+
-		"to the matching token exported to a CLI tool process.", err)
+		"to the matching token exported to a CLI tool process.\n\n"+
+		"A shared CLI server (`agy server start`) publishes its port and\n"+
+		"token in daemon/cli-server.json inside the CLI store.", err)
 }
 
 func RequireDaemonURL(root string) (string, error) {
@@ -494,7 +496,61 @@ func FetchFromRootDaemon(ctx context.Context, root, id string) (*daemon.Trajecto
 	if err != nil {
 		return nil, err
 	}
-	return FetchTrajectory(ctx, conn, root, "", id, "")
+	// Decided before the fetch: the server may stop while it runs.
+	shared := strings.TrimSpace(os.Getenv("ANTIGRAVITY_DAEMON_URL")) == "" && isSharedServer(root, conn)
+	traj, err := FetchTrajectory(ctx, conn, root, "", id, "")
+	// With no disk copy, a reply without a conversation id is not the
+	// conversation, whichever server sent it.
+	if err == nil && (traj == nil || traj.CascadeID == "" || shared && !strings.EqualFold(traj.CascadeID, id)) {
+		// The address is left out: a pinned URL may carry credentials.
+		err = fmt.Errorf("daemon did not return conversation %s", id)
+	}
+	if err == nil || !shared || (ctx != nil && ctx.Err() != nil) {
+		return traj, err
+	}
+	// The id is on no disk, so only the server holding it in memory can
+	// serve it. Discovery prefers a shared CLI server, but the conversation
+	// may be running in a standalone agy session in the same store. Ask
+	// those briefly, so a stalled one cannot hold up the next store, and
+	// accept only a reply that is this conversation.
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	attempts := 0
+	for _, cand := range rootConnections(ctx, root) {
+		if sameEndpoint(cand.BaseURL, conn.BaseURL) {
+			continue
+		}
+		if attempts >= 8 || ctx.Err() != nil {
+			break
+		}
+		attempts++
+		attemptCtx, cancel := context.WithTimeout(ctx, fallbackFetchTimeout)
+		next, nextErr := FetchTrajectory(attemptCtx, cand, root, "", id, "")
+		cancel()
+		if nextErr == nil && next != nil && strings.EqualFold(next.CascadeID, id) {
+			return next, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return nil, err
+}
+
+// fallbackFetchTimeout bounds each request to a standalone server tried after
+// the shared CLI server could not serve a conversation.
+var fallbackFetchTimeout = 5 * time.Second
+
+// isSharedServer reports whether discovery chose root's confirmed shared CLI
+// server for conn; tests replace it.
+var isSharedServer = func(_ string, conn discovery.Connection) bool { return conn.Shared }
+
+// rootConnections lists a store's servers; tests replace it.
+var rootConnections = discovery.ConnectionsContext
+
+func sameEndpoint(a, b string) bool {
+	return strings.TrimSuffix(a, "/") == strings.TrimSuffix(b, "/")
 }
 
 func FetchTrajectory(ctx context.Context, conn discovery.Connection, root, sidecarPath, id, fallbackID string) (*daemon.Trajectory, error) {

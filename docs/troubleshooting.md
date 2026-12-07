@@ -2,7 +2,9 @@
 
 **`Auto-discovery failed and ANTIGRAVITY_DAEMON_URL is not set`**
 
-On Linux and macOS, `agy-reader` first looks for the active CLI process and its
+On Linux and macOS, `agy-reader` first looks for a running
+[shared CLI server](watch-mode.md#shared-cli-server) in the store's
+`daemon/cli-server.json`, then for the active CLI process and its
 credentials. As a fallback, it scans `cli.log` inside the
 session root directory
 (`~/.gemini/antigravity-cli/` or `$ANTIGRAVITY_CLI_ROOT`) to locate the active

@@ -41,12 +41,14 @@ const (
 
 // DetectSurface reports whether root belongs to the Antigravity CLI or the
 // IDE. A cli.log inside the root is authoritative for the CLI — agy writes
-// it on every run and the IDE never does. Otherwise the root is the IDE's
+// it on every run and the IDE never does — and so are the shared CLI server's
+// daemon/cli-server.json and daemon/cli-server.log, which a store used only
+// through that server has instead. Otherwise the root is the IDE's
 // when it carries the IDE-only antigravity_state.pbtxt marker or is the
 // default IDE location. Everything else defaults to the CLI surface,
 // preserving the original behavior for custom CLI roots.
 func DetectSurface(root string) Surface {
-	if fileExists(filepath.Join(root, "cli.log")) {
+	if fileExists(filepath.Join(root, "cli.log")) || hasSharedServerFiles(root) {
 		return SurfaceCLI
 	}
 	if fileExists(filepath.Join(root, ideStateFile)) {
@@ -202,6 +204,11 @@ func DiscoverCSRFTokenForURL(root, baseURL string) string {
 	if DetectSurface(root) != SurfaceIDE {
 		if baseURL == "" {
 			return ""
+		}
+		// The shared server's token goes only to the exact address it was
+		// verified on: "localhost" may reach another service over IPv6.
+		if shared, ok, _ := SharedServerConnection(root); ok && SameNumericEndpoint(baseURL, shared.BaseURL) {
+			return shared.Token
 		}
 		_, token := discoverCLIEndpoint(root, baseURL)
 		return token

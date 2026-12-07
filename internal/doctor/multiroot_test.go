@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
@@ -102,5 +103,34 @@ func TestWriteMultiDoctorReportDiscoveredSoftFails(t *testing.T) {
 	}, false)
 	if code == 0 {
 		t.Fatalf("all discovered roots unhealthy must fail doctor:\n%s", buf.String())
+	}
+}
+
+// A published shared server the reader would not use is named with its
+// reason, so "not running" does not stand alone while agy runs.
+func TestDoctorReportsUnusedSharedServer(t *testing.T) {
+	r := healthyReport("/home/x/.gemini/antigravity-cli", discovery.SurfaceCLI)
+	r.DaemonURL = ""
+	r.SharedServerErr = errors.New("shared CLI server file has schema 2, protocol 1; this reader knows only 1 and 1")
+	var buf bytes.Buffer
+	WriteReport(&buf, r)
+	if !strings.Contains(buf.String(), "shared:      published shared CLI server not used: shared CLI server file has schema 2") {
+		t.Fatalf("doctor did not explain the unused server:\n%s", buf.String())
+	}
+	r.SharedServerErr = nil
+	r.SharedServerURL = "http://127.0.0.1:46391"
+	buf.Reset()
+	WriteReport(&buf, r)
+	if !strings.Contains(buf.String(), "shared:      shared CLI server at http://127.0.0.1:46391 not used: ANTIGRAVITY_DAEMON_URL is pinned") {
+		t.Fatalf("doctor did not say a pin bypasses the shared server:\n%s", buf.String())
+	}
+	r.SharedServerURL = ""
+	r.SharedServerErr = errors.New("shared CLI server file has schema 2, protocol 1; this reader knows only 1 and 1")
+	// Also when a standalone session answered instead.
+	r.DaemonURL = "http://127.0.0.1:45993"
+	buf.Reset()
+	WriteReport(&buf, r)
+	if !strings.Contains(buf.String(), "shared:      published shared CLI server not used") {
+		t.Fatalf("a reachable standalone server hid the unused shared server:\n%s", buf.String())
 	}
 }
