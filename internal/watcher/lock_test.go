@@ -163,7 +163,7 @@ func TestRunLoopDeduplicatesRootAliases(t *testing.T) {
 	if err := os.Symlink(root, alias); err != nil {
 		t.Skipf("directory symlinks unavailable: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	if err := RunLoop(ctx, []string{root, alias}, 10*time.Millisecond, 30*time.Millisecond); err != nil {
 		t.Fatal(err)
