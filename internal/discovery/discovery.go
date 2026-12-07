@@ -99,31 +99,62 @@ func DefaultStoreRoots() ([]string, error) {
 // inject a read that fails partway through.
 var readProvidersDir = os.ReadDir
 
-func acpStoreRootsUnder(home string) []string {
+// acpStoreRootsUnder lists the T3 Code store candidates under home. problem is
+// "dir: error" when the providers directory exists but could not be listed in
+// full, so the stores in it may be missing from roots; it is empty otherwise.
+func acpStoreRootsUnder(home string) (roots []string, problem string) {
 	dir := filepath.Join(home, acpProvidersSubpath)
 	// os.ReadDir returns the entries it read before an error along with the
 	// error. A read that fails partway still names instances that exist, and
 	// DefaultStoreRootsUnder stats each candidate, so keep what was listed. A
 	// read that fails at once lists nothing.
-	entries, _ := readProvidersDir(dir)
-	roots := make([]string, 0, len(entries))
+	entries, err := readProvidersDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		problem = fmt.Sprintf("%s: %v", dir, err)
+	}
+	roots = make([]string, 0, len(entries))
 	for _, entry := range entries {
 		// os.ReadDir returns entries sorted by name and leaves directory/symlink
 		// checks to os.Stat in DefaultStoreRootsUnder.
 		roots = append(roots, filepath.Join(dir, entry.Name(), "antigravity-acp"))
 	}
-	return roots
+	return roots, problem
 }
 
 // DefaultStoreRootsUnder computes the default store roots under an explicit
 // home directory — for reasoning about a process whose home is not this
 // process's (e.g. doctor attributing another user context's watcher).
 func DefaultStoreRootsUnder(home string) []string {
+	roots, _ := DefaultStoreRootsAndProblemsUnder(home)
+	return roots
+}
+
+// DefaultStoreRootsAndProblems is DefaultStoreRoots plus the default store
+// locations that exist but could not be searched for stores, each as
+// "path: error". Today that is T3 Code's providers directory: when it cannot
+// be listed, the stores inside it are missing from roots, and a caller should
+// say so. Both come from one read of each location, so they always agree.
+func DefaultStoreRootsAndProblems() (roots, problems []string, err error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, nil, fmt.Errorf("resolve home: %w", err)
+	}
+	roots, problems = DefaultStoreRootsAndProblemsUnder(home)
+	return roots, problems, nil
+}
+
+// DefaultStoreRootsAndProblemsUnder is DefaultStoreRootsAndProblems for an
+// explicit home.
+func DefaultStoreRootsAndProblemsUnder(home string) (roots, problems []string) {
+	acpRoots, problem := acpStoreRootsUnder(home)
+	if problem != "" {
+		problems = []string{problem}
+	}
 	cli := filepath.Join(home, DefaultRootSubpath)
-	roots := []string{}
+	roots = []string{}
 	foundExisting := false
 	candidates := []string{cli, filepath.Join(home, DefaultIDERootSubpath)}
-	candidates = append(candidates, acpStoreRootsUnder(home)...)
+	candidates = append(candidates, acpRoots...)
 	for _, root := range candidates {
 		info, err := os.Stat(root)
 		if err == nil {
@@ -146,7 +177,7 @@ func DefaultStoreRootsUnder(home string) []string {
 	if !foundExisting && !slices.Contains(roots, cli) {
 		roots = append([]string{cli}, roots...)
 	}
-	return roots
+	return roots, problems
 }
 
 // storeReadable reports whether root and its conversations/ directory, when

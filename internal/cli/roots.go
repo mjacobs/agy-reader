@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -64,6 +65,27 @@ func findSessionRootPolicy(roots []string, id string, skipUnreadable bool, warn 
 // twice. With no explicit roots, resolution falls back to ANTIGRAVITY_CLI_ROOT
 // or default-store discovery (see discovery.DefaultRoots).
 func ResolveRoots(explicit []string) ([]string, error) {
+	roots, _, err := ResolveRootsWithProblems(explicit)
+	return roots, err
+}
+
+// ResolveRootsWithProblems is ResolveRoots plus the default store locations
+// that could not be searched for stores (see
+// discovery.DefaultStoreRootsAndProblems), read in the same pass as the roots.
+// Explicit roots, from --root or ANTIGRAVITY_CLI_ROOT, have none: discovery
+// does not run.
+func ResolveRootsWithProblems(explicit []string) (roots, problems []string, err error) {
+	if len(explicit) == 0 {
+		if v := os.Getenv("ANTIGRAVITY_CLI_ROOT"); v != "" {
+			return []string{v}, nil, nil
+		}
+		return discovery.DefaultStoreRootsAndProblems()
+	}
+	roots, err = resolveExplicitRoots(explicit)
+	return roots, nil, err
+}
+
+func resolveExplicitRoots(explicit []string) ([]string, error) {
 	if len(explicit) > 0 {
 		seen := map[string]bool{}
 		roots := []string{}
@@ -78,4 +100,12 @@ func ResolveRoots(explicit []string) ([]string, error) {
 		return roots, nil
 	}
 	return discovery.DefaultRoots()
+}
+
+// warnDefaultRootProblems prints one warning per default store location that
+// could not be searched, so stores hidden behind it are not missed silently.
+func warnDefaultRootProblems(w io.Writer, problems []string) {
+	for _, p := range problems {
+		fmt.Fprintf(w, "warning: cannot search for stores in %s\n", p)
+	}
 }

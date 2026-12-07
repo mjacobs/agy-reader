@@ -27,6 +27,11 @@
 
 ### Fixed
 
+- When T3 Code's providers directory (`~/.t3/userdata/providers/antigravity`)
+  cannot be listed, the stores inside it are no longer missed without a word.
+  `--list`, `--watch` and a fetch warn when they start, `doctor` names the
+  directory and exits 1, and `usage` fails instead of reporting zero calls when
+  it read no other store.
 - A conversation that mixes a command whose ordinary response shows its saved
   wait (a 5000 ms `IsDaemon` command or a canceled timed command) with a
   command whose response omits it now verifies, as each command does alone.

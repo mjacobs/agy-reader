@@ -200,3 +200,122 @@ func TestRunUsageChecksTheCleanedRoot(t *testing.T) {
 		t.Errorf("output:\n%s", out.String())
 	}
 }
+
+// agy-reader#7ypn: on a T3 Code-only home whose providers directory cannot be
+// listed, usage must not report zero calls as a success.
+func TestRunUsageFailsWhenProvidersDirHidesOnlyStore(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root lists mode-000 directories")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
+	providers := filepath.Join(home, ".t3", "userdata", "providers", "antigravity")
+	store := filepath.Join(providers, "abcd", "antigravity-acp")
+	if err := os.MkdirAll(filepath.Join(store, "conversations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store, "conversations", "11111111-2222-3333-4444-555555555555.trajectory.json"), []byte(usageFixture), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(providers, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(providers, 0o755) })
+
+	var out, errOut bytes.Buffer
+	now := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	err := runUsageAt([]string{"--since", "2026-12-05", "--format", "json"}, &out, &errOut, now, time.UTC)
+	if err == nil || !strings.Contains(err.Error(), providers) {
+		t.Fatalf("err = %v, want a failure naming %s; stdout:\n%s", err, providers, out.String())
+	}
+	if !strings.Contains(errOut.String(), "cannot search for stores in "+providers) {
+		t.Errorf("stderr lacks the warning:\n%s", errOut.String())
+	}
+
+	// With a readable CLI store beside it, the report succeeds and warns.
+	cliConv := filepath.Join(home, ".gemini", "antigravity-cli", "conversations")
+	if err := os.MkdirAll(cliConv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cliConv, "11111111-2222-3333-4444-555555555555.trajectory.json"), []byte(usageFixture), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errOut.Reset()
+	if err := runUsageAt([]string{"--since", "2026-12-05", "--format", "json"}, &out, &errOut, now, time.UTC); err != nil {
+		t.Fatalf("with a readable CLI store: %v", err)
+	}
+	if !strings.Contains(errOut.String(), "cannot search for stores in "+providers) {
+		t.Errorf("stderr lacks the warning:\n%s", errOut.String())
+	}
+}
+
+func TestListWarnsWhenProvidersDirCannotBeSearched(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root lists mode-000 directories")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
+	if err := os.MkdirAll(filepath.Join(home, ".gemini", "antigravity-cli", "conversations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	providers := filepath.Join(home, ".t3", "userdata", "providers", "antigravity")
+	if err := os.MkdirAll(providers, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(providers, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(providers, 0o755) })
+	var out, errOut bytes.Buffer
+	if err := Run([]string{"--list"}, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(errOut.String(), "cannot search for stores in "+providers) {
+		t.Errorf("stderr lacks the warning:\n%s", errOut.String())
+	}
+}
+
+func TestDoctorReportsProvidersDirThatCannotBeSearched(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root lists mode-000 directories")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
+	providers := filepath.Join(home, ".t3", "userdata", "providers", "antigravity")
+	if err := os.MkdirAll(providers, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(providers, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(providers, 0o755) })
+	cliConv := filepath.Join(home, ".gemini", "antigravity-cli", "conversations")
+	if err := os.MkdirAll(cliConv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir()) // no agy, no daemon probes
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	roots, problems, err := ResolveRootsWithProblems(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 1 {
+		t.Fatalf("problems = %v", problems)
+	}
+	var out bytes.Buffer
+	if code := runDoctor(&out, roots, problems, false); code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	got := out.String()
+	if !strings.Contains(got, "Stores that could not be searched") || !strings.Contains(got, providers) {
+		t.Errorf("doctor output lacks the providers problem:\n%s", got)
+	}
+	if strings.Contains(got, "healthy") || strings.Index(got, providers) > strings.LastIndex(got, "exit 1") {
+		t.Errorf("exit line must say exit 1 and follow the problem:\n%s", got)
+	}
+}
