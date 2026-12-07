@@ -84,10 +84,13 @@ func runUsageAt(argv []string, stdout, stderr io.Writer, now time.Time, loc *tim
 		return fmt.Errorf("usage: unknown --format %q (want text or json)", formatFlag)
 	}
 
-	roots, err := ResolveRoots(rootFlags)
+	roots, problems, err := ResolveRootsWithProblems(rootFlags)
 	if err != nil {
 		return err
 	}
+	// Printed before the scan, so a failure below still names a providers
+	// directory that hid stores.
+	warnDefaultRootProblems(stderr, problems)
 	// Like --list: with default roots, one unreadable store is reported and
 	// skipped; a root named with --root or ANTIGRAVITY_CLI_ROOT must be read.
 	explicitRoots := len(rootFlags) > 0 || os.Getenv("ANTIGRAVITY_CLI_ROOT") != ""
@@ -115,6 +118,11 @@ func runUsageAt(argv []string, stdout, stderr io.Writer, now time.Time, loc *tim
 	}
 	for _, r := range scan.SkippedRoots {
 		fmt.Fprintf(stderr, "warning: skipping unreadable store %s\n", r)
+	}
+	// A store hidden by an unsearchable providers directory is a store this
+	// report could not read: with nothing else read, zero calls would be false.
+	if len(problems) > 0 && scan.Sidecars == 0 {
+		return fmt.Errorf("usage: no sidecar could be read: %s", strings.Join(problems, "; "))
 	}
 	for _, u := range scan.Unreadable {
 		fmt.Fprintf(stderr, "warning: skipping unreadable sidecar %s\n", u)

@@ -102,6 +102,14 @@ func WriteReport(w io.Writer, r Report) int {
 // (e.g. its daemon is down while another surface works) and only
 // all-roots-unhealthy fails the run.
 func WriteMultiReport(w io.Writer, reports []Report, explicit bool) int {
+	return WriteMultiReportWithProblems(w, reports, explicit, nil)
+}
+
+// WriteMultiReportWithProblems is WriteMultiReport plus store locations that
+// could not be searched (see discovery.DefaultStoreProblems). They are listed
+// before the exit line, and any of them fails the run: the stores behind them
+// are missing from every report above.
+func WriteMultiReportWithProblems(w io.Writer, reports []Report, explicit bool, storeProblems []string) int {
 	multi := len(reports) > 1
 	unhealthy := 0
 	present, unhealthyPresent := 0, 0
@@ -138,6 +146,13 @@ func WriteMultiReport(w io.Writer, reports []Report, explicit bool) int {
 	// A reachable daemon rejecting credentials is blocked, not waiting for
 	// the user to open another surface. A healthy IDE must not hide it.
 	fail = fail || authRejected
+	if len(storeProblems) > 0 {
+		fmt.Fprintln(w, "\nStores that could not be searched (their sessions are not covered above):")
+		for _, p := range storeProblems {
+			fmt.Fprintf(w, "  %s\n", p)
+		}
+		fail = true
+	}
 	waiting := 0
 	if !fail {
 		waiting = unhealthy
@@ -678,11 +693,17 @@ func BuildReport(root string) Report {
 // RunTo renders the doctor report for roots to w and returns the
 // process exit code (0 for healthy, 1 for action needed).
 func RunTo(w io.Writer, roots []string, explicit bool) int {
+	return RunToWithProblems(w, roots, explicit, nil)
+}
+
+// RunToWithProblems is RunTo plus store locations that could not be searched;
+// see WriteMultiReportWithProblems.
+func RunToWithProblems(w io.Writer, roots []string, explicit bool, storeProblems []string) int {
 	reports := make([]Report, 0, len(roots))
 	for _, root := range roots {
 		reports = append(reports, BuildReport(root))
 	}
-	return WriteMultiReport(w, reports, explicit)
+	return WriteMultiReportWithProblems(w, reports, explicit, storeProblems)
 }
 
 // Run prints the doctor report to stdout and exits non-zero when there is

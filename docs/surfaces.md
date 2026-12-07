@@ -62,7 +62,11 @@ logs its ports to `antigravity-acp/log/acp-server-<time>-<pid>.log`; there is
 no `cli.log`.
 
 A bare invocation covers every such root that exists, after the CLI and IDE
-stores. To pin one, pass it with `--root`. On Linux the daemon is found from
+stores. To pin one, pass it with `--root`. If
+`~/.t3/userdata/providers/antigravity` itself cannot be listed (for example,
+its permissions were changed), agy-reader cannot find the stores inside it.
+`--list`, `--watch` and a fetch then warn when they start. `doctor` names the
+directory and exits 1. `usage` warns, and fails if it read nothing else. On Linux the daemon is found from
 the running `antigravity acp` process and the log it holds open; otherwise
 agy-reader checks the port in the newest `acp-server-*.log`. It requests a
 trajectory listing without credentials and uses the port only if the response

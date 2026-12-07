@@ -1,10 +1,12 @@
 package discovery
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -256,6 +258,48 @@ func TestDefaultStoreRootsUnderKeepsCLIFallbackWhenT3StoreUnusable(t *testing.T)
 			got := DefaultStoreRootsUnder(home)
 			if want := []string{cli, store}; !slices.Equal(got, want) {
 				t.Fatalf("DefaultStoreRootsUnder = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// A providers directory that cannot be listed hides every T3 Code store in
+// it, so it is reported as a problem whether the read fails at once or
+// partway, from the same read that lists the stores. A missing or readable
+// providers directory is not a problem.
+func TestDefaultStoreRootsAndProblemsUnderReportsUnlistableProviders(t *testing.T) {
+	home := t.TempDir()
+	if _, got := DefaultStoreRootsAndProblemsUnder(home); got != nil {
+		t.Errorf("no providers directory: problems = %v", got)
+	}
+	providers := filepath.Join(home, acpProvidersSubpath)
+	store := filepath.Join(providers, "abcd", "antigravity-acp")
+	if err := os.MkdirAll(store, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, got := DefaultStoreRootsAndProblemsUnder(home); got != nil {
+		t.Errorf("readable providers directory: problems = %v", got)
+	}
+	for _, keep := range []int{0, 1} {
+		t.Run(fmt.Sprintf("fails after %d entries", keep), func(t *testing.T) {
+			calls := 0
+			failProvidersRead(t, providers, keep)
+			inner := readProvidersDir
+			readProvidersDir = func(name string) ([]os.DirEntry, error) {
+				if name == providers {
+					calls++
+				}
+				return inner(name)
+			}
+			roots, got := DefaultStoreRootsAndProblemsUnder(home)
+			if len(got) != 1 || !strings.HasPrefix(got[0], providers+": ") {
+				t.Errorf("problems = %v", got)
+			}
+			if hasStore := slices.Contains(roots, store); hasStore != (keep == 1) {
+				t.Errorf("roots = %v, store listed = %v, want %v", roots, hasStore, keep == 1)
+			}
+			if calls != 1 {
+				t.Errorf("providers directory read %d times, want once", calls)
 			}
 		})
 	}

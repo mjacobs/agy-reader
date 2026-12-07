@@ -112,22 +112,24 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
-	roots, err := ResolveRoots(rootFlags)
+	roots, problems, err := ResolveRootsWithProblems(rootFlags)
 	if err != nil {
 		return err
 	}
 	explicitRoots := len(rootFlags) > 0 || os.Getenv("ANTIGRAVITY_CLI_ROOT") != ""
 
 	if watchFlag {
+		warnDefaultRootProblems(stderr, problems)
 		return watcher.Run(roots, watchIntervalFlag, watchIdleTimeoutFlag, !explicitRoots)
 	}
 	if listFlag {
+		warnDefaultRootProblems(stderr, problems)
 		return RunListToPolicy(stdout, stderr, roots, includeImplicitFlag, !explicitRoots)
 	}
 
 	args := fs.Args()
 	if len(args) > 0 && args[0] == "doctor" {
-		if doctor.RunTo(stdout, roots, explicitRoots) != 0 {
+		if runDoctor(stdout, roots, problems, explicitRoots) != 0 {
 			os.Exit(1)
 		}
 		return nil
@@ -148,6 +150,7 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	warnDefaultRootProblems(stderr, problems)
 	traj, sidecarPath, err := FetchByIDPolicy(ctx, roots, id, !explicitRoots, stderr)
 	if err != nil {
 		return err
@@ -212,15 +215,21 @@ func runDoctorSubcommand(argv []string, stdout, stderr io.Writer) error {
 	if err := fs.Parse(argv); err != nil {
 		return err
 	}
-	roots, err := ResolveRoots(rootFlags)
+	roots, problems, err := ResolveRootsWithProblems(rootFlags)
 	if err != nil {
 		return err
 	}
 	explicitRoots := len(rootFlags) > 0 || os.Getenv("ANTIGRAVITY_CLI_ROOT") != ""
-	if doctor.RunTo(stdout, roots, explicitRoots) != 0 {
+	if runDoctor(stdout, roots, problems, explicitRoots) != 0 {
 		os.Exit(1)
 	}
 	return nil
+}
+
+// runDoctor runs doctor over roots and also reports any default store
+// location that could not be searched, as ResolveRootsWithProblems found it.
+func runDoctor(stdout io.Writer, roots []string, problems []string, explicitRoots bool) int {
+	return doctor.RunToWithProblems(stdout, roots, explicitRoots, problems)
 }
 
 func Usage(w io.Writer, fs *flag.FlagSet) {
