@@ -22,6 +22,19 @@ var ErrRecovery = errors.New("trajectory recovery failed")
 // disagree with the persisted transcript.
 var ErrTranscriptTotalsMismatch = errors.New("daemon trajectory totals differ from source")
 
+// ErrCredentialAccepted marks an error from a fetch in which a daemon reply
+// had already carried the conversation (ReplyEvidence), so the daemon accepted
+// the credential whatever the later request hit. The marked error keeps its
+// message and still matches what it wraps, including ErrAuthentication for a
+// refused follow-up request.
+var ErrCredentialAccepted = errors.New("daemon accepted the credential earlier in this fetch")
+
+type credentialAcceptedError struct{ err error }
+
+func (e *credentialAcceptedError) Error() string        { return e.err.Error() }
+func (e *credentialAcceptedError) Unwrap() error        { return e.err }
+func (e *credentialAcceptedError) Is(target error) bool { return target == ErrCredentialAccepted }
+
 type recordCounts struct {
 	Steps      *int `json:"numTotalSteps"`
 	Generators *int `json:"numTotalGeneratorMetadata"`
@@ -30,6 +43,7 @@ type recordCounts struct {
 
 // completeLists resumes a truncated list at its exact offset. The caller checks
 // the assembled raw and presented records against one persisted snapshot.
+// Each page of steps reports to the fetch's ReplyEvidence.
 func (c *Client) completeLists(ctx context.Context, id string, full bool, fields map[string]json.RawMessage, counts recordCounts) (bool, error) {
 	changed := false
 	budget := responseLimit
@@ -100,6 +114,9 @@ func (c *Client) completeLists(ctx context.Context, id string, full bool, fields
 					return false, err
 				}
 			}
+			if spec.field == "steps" {
+				noteReply(ctx, "", len(next))
+			}
 			if len(next) == 0 || len(next) > target-len(rows) {
 				return false, fmt.Errorf("%s returned invalid page length", spec.method)
 			}
@@ -140,6 +157,12 @@ func lookupEnvelopeField(env map[string]json.RawMessage, name string) (json.RawM
 // GetTranscript uses the compact binary envelope because its JSON rendering
 // can exceed the response bound even when the daemon capped the protobuf.
 func (c *Client) GetTranscript(ctx context.Context, id string, full bool, steps, generators, executors int) (*Trajectory, error) {
+	ctx, ev := replyEvidence(ctx)
+	t, err := c.getTranscript(ctx, id, full, steps, generators, executors)
+	return t, ev.Mark(err)
+}
+
+func (c *Client) getTranscript(ctx context.Context, id string, full bool, steps, generators, executors int) (*Trajectory, error) {
 	req := protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), id)
 	if full {
 		req = protowire.AppendVarint(protowire.AppendTag(req, 3, protowire.VarintType), 3)
@@ -149,11 +172,19 @@ func (c *Client) GetTranscript(ctx context.Context, id string, full bool, steps,
 	if err != nil {
 		return nil, err
 	}
-	header, err := transcriptHeader(data, [3]int{steps, generators, executors})
-	if err != nil {
-		return nil, err
+	header, stepRecords, totalsErr := transcriptHeader(data, [3]int{steps, generators, executors})
+	if totalsErr != nil && header == nil {
+		return nil, totalsErr
 	}
+	// Report the reply before the strict header conversion, which refuses a
+	// field this reader does not know: the conversation identity and the
+	// envelope's step records are evidence whatever else the header carries
+	// (agy-reader#yaqv), also when the totals differ from the source.
+	noteReply(ctx, headerCascadeID(header), stepRecords)
 	fields, err := completeness.TranscriptHeaderJSON(header)
+	if totalsErr != nil {
+		return nil, totalsErr
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +201,40 @@ func (c *Client) GetTranscript(ctx context.Context, id string, full bool, steps,
 	return trajectoryFromJSON(raw)
 }
 
-func transcriptHeader(data []byte, expected [3]int) ([]byte, error) {
+// headerCascadeID returns the conversation identity (gemini_coder.Trajectory
+// field 6, cascade_id) from a transcript header, or "" when the header has
+// none or cannot be read. It reads only that field, so a field this reader
+// does not know elsewhere in the header does not hide the identity.
+func headerCascadeID(header []byte) string {
+	id := ""
+	for len(header) > 0 {
+		n, t, k := protowire.ConsumeTag(header)
+		if k < 0 {
+			return ""
+		}
+		header = header[k:]
+		if n == 6 && t == protowire.BytesType {
+			v, k := protowire.ConsumeBytes(header)
+			if k < 0 {
+				return ""
+			}
+			id = string(v)
+			header = header[k:]
+			continue
+		}
+		k = protowire.ConsumeFieldValue(n, t, header)
+		if k < 0 {
+			return ""
+		}
+		header = header[k:]
+	}
+	return id
+}
+
+// transcriptHeader returns the trajectory without its list fields and the
+// number of step records it carried. When the totals differ from expected it
+// still returns them, with ErrTranscriptTotalsMismatch.
+func transcriptHeader(data []byte, expected [3]int) (header []byte, stepRecords int, err error) {
 	var trajectory []byte
 	var totals [3]int
 	bad := errors.New("invalid trajectory protobuf envelope")
@@ -178,7 +242,7 @@ func transcriptHeader(data []byte, expected [3]int) ([]byte, error) {
 	for len(data) > 0 {
 		n, t, k := protowire.ConsumeTag(data)
 		if k < 0 || seen[n] {
-			return nil, bad
+			return nil, 0, bad
 		}
 		seen[n] = true
 		data = data[k:]
@@ -186,46 +250,49 @@ func transcriptHeader(data []byte, expected [3]int) ([]byte, error) {
 		case n == 1 && t == protowire.BytesType:
 			v, k := protowire.ConsumeBytes(data)
 			if k < 0 {
-				return nil, bad
+				return nil, 0, bad
 			}
 			trajectory = v
 			data = data[k:]
 		case n >= 2 && n <= 5 && t == protowire.VarintType:
 			v, k := protowire.ConsumeVarint(data)
 			if k < 0 || v > 1<<32-1 {
-				return nil, bad
+				return nil, 0, bad
 			}
 			if n >= 3 {
 				totals[n-3] = int(v)
 			}
 			data = data[k:]
 		default:
-			return nil, bad
+			return nil, 0, bad
 		}
 	}
 	if trajectory == nil {
-		return nil, bad
+		return nil, 0, bad
 	}
-	if totals != expected {
-		return nil, ErrTranscriptTotalsMismatch
-	}
+	mismatch := totals != expected
 	// The dedicated RPCs supply complete step and generator lists. Executor
 	// records are outside the transcript representation.
-	var header []byte
+	header = []byte{}
 	for len(trajectory) > 0 {
 		n, t, k := protowire.ConsumeField(trajectory)
-		if k < 0 {
-			return nil, bad
+		if k < 0 || (n == 2 || n == 3 || n == 9) && t != protowire.BytesType {
+			if mismatch {
+				return nil, 0, ErrTranscriptTotalsMismatch
+			}
+			return nil, 0, bad
 		}
 		switch n {
-		case 2, 3, 9:
-			if t != protowire.BytesType {
-				return nil, bad
-			}
+		case 2:
+			stepRecords++
+		case 3, 9:
 		default:
 			header = append(header, trajectory[:k]...)
 		}
 		trajectory = trajectory[k:]
 	}
-	return header, nil
+	if mismatch {
+		return header, stepRecords, ErrTranscriptTotalsMismatch
+	}
+	return header, stepRecords, nil
 }

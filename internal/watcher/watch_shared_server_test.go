@@ -3,9 +3,11 @@ package watcher
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -32,9 +34,12 @@ func TestFetchFallsBackFromFailedSharedServer(t *testing.T) {
 		candidates := func(context.Context, string) []discovery.Connection {
 			return []discovery.Connection{{BaseURL: failing.URL}, {BaseURL: standalone.URL}}
 		}
-		traj, err := session.FetchCandidatesContext(t.Context(), client, root, s, false, candidates)
+		traj, from, own, err := session.FetchCandidatesContext(t.Context(), client, root, s, false, candidates)
 		if shared && (err != nil || traj == nil || standalone.calls.Load() == 0) {
 			t.Fatalf("shared server failure did not reach the standalone session: %v", err)
+		}
+		if shared && (from == nil || from.BaseURL != standalone.URL || own == nil || daemon.Served(own)) {
+			t.Fatalf("the standalone session's answer was reported as the shared server's: from=%+v own=%v", from, own)
 		}
 		if !shared && (err == nil || standalone.calls.Load() != 0) {
 			t.Fatalf("a standalone failure asked another server: %v, %d calls", err, standalone.calls.Load())
@@ -169,5 +174,67 @@ func TestWatcherMovesToStandaloneInTheTickSharedServerGoes(t *testing.T) {
 	}
 	if r := session.Completeness(s); r.State != "verified" {
 		t.Fatalf("conversation not synced through the standalone session: %+v", r)
+	}
+}
+
+// agy-reader#8d4y: the shared server refuses the newer conversation with HTTP
+// 401 and fails the older one with HTTP 500, which a standalone session then
+// serves. That success is not the shared server serving a conversation with
+// its endpoint and token, so the refusal is not forbidden-only. Once the
+// standalone session stops and only the refused conversation is pending, every
+// poll counts toward the idle timeout.
+func TestStandaloneSuccessDoesNotExcuseSharedServerRefusal(t *testing.T) {
+	isolateTestHome(t)
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	root, s, _ := completeFixture(t)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(s.PBPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	seedPB(t, root, "conversations", "denied", time.Now())
+	var refusals atomic.Int32
+	shared := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			CascadeID string `json:"cascadeId"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.CascadeID == "denied" {
+			refusals.Add(1)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		http.Error(w, "internal error", http.StatusInternalServerError)
+	}))
+	defer shared.Close()
+	standalone := newPayloadDaemon(t, completePayload("current"))
+	advertiseCLIDaemon(t, root, standalone.URL)
+	client := &daemon.Client{BaseURL: shared.URL, HTTP: &http.Client{Timeout: time.Second}, CSRFToken: "shared-secret", Shared: true}
+	var logs bytes.Buffer
+	logger := log.New(&logs, "", 0)
+	failures := 0
+	forbidden := forbiddenOnly{}
+	held := RefusalMemo{}
+	authBlocked := false
+	poll := func() (synced int, blocked bool) {
+		synced, _, _, _, authBlocked = watchTickCachedPolicy(t.Context(), client, root, logger, &failures, false, held, nil, nil, authBlocked, nil, forbidden)
+		return synced, authBlocked
+	}
+
+	if synced, _ := poll(); synced != 1 || standalone.calls.Load() == 0 {
+		t.Fatalf("the standalone session did not serve the older conversation: synced=%d\n%s", synced, logs.String())
+	}
+	if len(forbidden) != 0 {
+		t.Fatalf("marked forbidden-only after only another endpoint served a conversation: %v\n%s", forbidden, logs.String())
+	}
+	standalone.Close()
+	before := failures
+	for i := 1; i <= 3; i++ {
+		_, blocked := poll()
+		if failures != before+i || !blocked {
+			t.Fatalf("poll %d with only the shared server's refusal pending: failures=%d blocked=%v, want %d and blocked\n%s", i+1, failures, blocked, before+i, logs.String())
+		}
+	}
+	if refusals.Load() < 4 {
+		t.Fatalf("shared server refused %d requests, want one per poll\n%s", refusals.Load(), logs.String())
 	}
 }

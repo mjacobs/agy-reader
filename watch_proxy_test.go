@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -87,6 +88,12 @@ func (b *lockedBuffer) String() string {
 // to the child's environment.
 func startProxiedWatch(t *testing.T, root, proxyURL string, extraEnv ...string) (logs *lockedBuffer, exited <-chan struct{}) {
 	t.Helper()
+	return startWatchCLI(t, proxiedWatchEnv(proxyURL, extraEnv...), "--root", root, "--watch-interval=1s", "--watch-idle-timeout=2s")
+}
+
+// proxiedWatchEnv is startProxiedWatch's child environment, for a test that
+// passes its own watch flags to startWatchCLI.
+func proxiedWatchEnv(proxyURL string, extraEnv ...string) []string {
 	env := []string{}
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
@@ -103,13 +110,20 @@ func startProxiedWatch(t *testing.T, root, proxyURL string, extraEnv ...string) 
 		"HTTP_PROXY="+proxyURL,
 		"NO_PROXY=",
 	)
-	env = append(env, extraEnv...)
-	return startWatchCLI(t, env, "--root", root, "--watch-interval=1s", "--watch-idle-timeout=2s")
+	return append(env, extraEnv...)
 }
 
 func startWatchCLI(t *testing.T, env []string, args ...string) (logs *lockedBuffer, exited <-chan struct{}) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], append([]string{"--watch"}, args...)...)
+	_, logs, exited = startWatchProcess(t, env, args...)
+	return logs, exited
+}
+
+// startWatchProcess is startWatchCLI, also returning the child so a test can
+// stop it before starting another watcher on the same store.
+func startWatchProcess(t *testing.T, env []string, args ...string) (cmd *exec.Cmd, logs *lockedBuffer, exited <-chan struct{}) {
+	t.Helper()
+	cmd = exec.Command(os.Args[0], append([]string{"--watch"}, args...)...)
 	cmd.Env = env
 	logs = &lockedBuffer{}
 	cmd.Stderr = logs
@@ -125,7 +139,7 @@ func startWatchCLI(t *testing.T, env []string, args ...string) (logs *lockedBuff
 		cmd.Process.Kill()
 		<-done
 	})
-	return logs, done
+	return cmd, logs, done
 }
 
 // waitForLog waits until logs satisfy ok, failing if the child exits first or
@@ -907,5 +921,130 @@ func TestAnswerQuotesRefusalClassification(t *testing.T) {
 		if got := watcher.AnswerQuotesRefusal(tc.err, tc.proxied); got != tc.want {
 			t.Errorf("%s: answerQuotesRefusal = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// tokenDaemon answers LoadTrajectory and GetCascadeTrajectory only for its
+// token, and refuses the ids in refuse with HTTP 401 whatever the token. With
+// openListing, it answers the GetAllCascadeTrajectories listing without
+// checking the token; otherwise the listing needs the token too.
+type tokenDaemon struct {
+	token       string
+	openListing bool
+	refuse      []string
+	listings    atomic.Int64
+	refusals    atomic.Int64
+}
+
+func (d *tokenDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	listing := strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories")
+	if listing {
+		d.listings.Add(1)
+	}
+	var req struct {
+		CascadeID string `json:"cascadeId"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	checkToken := !listing || !d.openListing
+	if checkToken && r.Header.Get(daemon.CSRFHeader) != d.token || slices.Contains(d.refuse, req.CascadeID) {
+		d.refusals.Add(1)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	switch {
+	case listing:
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"trajectorySummaries":{}}`)
+	case strings.HasSuffix(r.URL.Path, "/LoadTrajectory"):
+		io.WriteString(w, `{}`)
+	case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory"):
+		fmt.Fprintf(w, `{"trajectory":{"cascadeId":%q}}`, req.CascadeID)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// agy-reader#qv0r, the review's scenario: an expired token, a non-loopback
+// daemon reached through HTTP_PROXY, a listing that answers without checking
+// the token, and HTTP 401 on every LoadTrajectory. A listing alone does not
+// show the token was accepted (Matt, 2026-12-08), so the watch exits after
+// its 3s idle timeout instead of retrying forever.
+func TestWatchProxiedOpenListingExitsWhenEveryFetchIsRejected(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	now := time.Now()
+	seedPB(t, root, "conversations", "newer", now.Add(-time.Minute))
+	seedPB(t, root, "conversations", "older", now.Add(-time.Hour))
+	d := &tokenDaemon{token: "fresh-token", openListing: true}
+	proxy := httptest.NewServer(d)
+	t.Cleanup(proxy.Close)
+
+	start := time.Now()
+	logs, exited := startWatchCLI(t, proxiedWatchEnv(proxy.URL, "ANTIGRAVITY_CSRF_TOKEN=expired-token"),
+		"--root", root, "--watch-interval=1s", "--watch-idle-timeout=3s")
+	select {
+	case <-exited:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("watcher kept running 15s after start with a 3s idle timeout while every fetch was rejected:\n%s", logs.String())
+	}
+	elapsed := time.Since(start)
+	s := logs.String()
+	if !strings.Contains(s, "HTTP 401 on LoadTrajectory") || !strings.Contains(s, "daemon rejected authentication for ~3s") || !strings.Contains(s, "all roots idle for ~3s") {
+		t.Fatalf("exit not caused by the rejected credential at the idle timeout:\n%s", s)
+	}
+	if d.listings.Load() == 0 || d.refusals.Load() == 0 {
+		t.Fatalf("fixture listings=%d refusals=%d, want the open listing answered and the fetches refused:\n%s", d.listings.Load(), d.refusals.Load(), s)
+	}
+	// Three rejected polls, one interval apart, make the 3s of idle time.
+	if n := strings.Count(s, "authentication failed; sync blocked"); n != 3 {
+		t.Fatalf("watcher exited after %d rejected polls, want 3:\n%s", n, s)
+	}
+	t.Logf("exited %.1fs after start", elapsed.Seconds())
+}
+
+// agy-reader#qv0r: a conversation the daemon refuses while serving another
+// is forbidden-only, and through a proxy the watch keeps running on it. The
+// memory does not survive a restart: a restarted watch with only that refused
+// conversation left to fetch sees nothing served, and the listing, which
+// accepts the token, no longer excuses the refusal. It exits after its idle
+// timeout, the same known limit as for a directly reachable daemon.
+func TestWatchProxiedRestartWithOnlyRefusedConversationExits(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	now := time.Now()
+	seedPB(t, root, "conversations", "allowed", now.Add(-time.Minute))
+	seedPB(t, root, "conversations", "denied", now.Add(-time.Hour))
+	d := &tokenDaemon{token: "valid", refuse: []string{"denied"}}
+	proxy := httptest.NewServer(d)
+	t.Cleanup(proxy.Close)
+	env := proxiedWatchEnv(proxy.URL, "ANTIGRAVITY_CSRF_TOKEN=valid")
+	args := []string{"--root", root, "--watch-interval=1s", "--watch-idle-timeout=2s"}
+
+	first, logs, exited := startWatchProcess(t, env, args...)
+	waitForLog(t, logs, exited, "four ticks with denied forbidden-only", func(s string) bool {
+		return strings.Contains(s, "synced allowed") && strings.Count(s, "tick: ") >= 4
+	})
+	select {
+	case <-exited:
+		t.Fatalf("watcher exited while denied was forbidden-only:\n%s", logs.String())
+	default:
+	}
+	if s := logs.String(); !strings.Contains(s, "refused for this conversation only") {
+		t.Fatalf("denied was not remembered as forbidden-only:\n%s", s)
+	}
+	// Stop the first watcher so the restarted one takes the store lock.
+	if err := first.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	<-exited
+
+	relogs, reexited := startWatchCLI(t, env, args...)
+	select {
+	case <-reexited:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("restarted watcher kept running with only a refused conversation to fetch:\n%s", relogs.String())
+	}
+	if s := relogs.String(); !strings.Contains(s, "daemon rejected authentication") || !strings.Contains(s, "all roots idle") {
+		t.Fatalf("restarted watcher's exit not caused by the refusal:\n%s", s)
 	}
 }

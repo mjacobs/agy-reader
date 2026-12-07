@@ -115,6 +115,12 @@ func (c *Client) GetFullRawTrajectory(ctx context.Context, cascadeID string) (*T
 }
 
 func (c *Client) getTrajectory(ctx context.Context, id string, full bool, request any) (*Trajectory, error) {
+	ctx, ev := replyEvidence(ctx)
+	t, err := c.decodeTrajectory(ctx, id, full, request)
+	return t, ev.Mark(err)
+}
+
+func (c *Client) decodeTrajectory(ctx context.Context, id string, full bool, request any) (*Trajectory, error) {
 	// Decode the envelope only. The trajectory object stays raw until we have
 	// retained an owned copy, otherwise typed unmarshalling would discard new
 	// daemon fields before cache.Write ever sees them.
@@ -163,10 +169,14 @@ func (c *Client) getTrajectory(ctx context.Context, id string, full bool, reques
 		// It decodes to the same zero Trajectory the old typed envelope produced.
 		trajRaw = json.RawMessage(`{}`)
 	}
+	var fields map[string]json.RawMessage
+	fieldsErr := json.Unmarshal(trajRaw, &fields)
+	if fieldsErr == nil {
+		noteFields(ctx, fields)
+	}
 	if counts.Steps != nil || counts.Generators != nil || counts.Executors != nil {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(trajRaw, &fields); err != nil {
-			return nil, err
+		if fieldsErr != nil {
+			return nil, fieldsErr
 		}
 		if fields == nil {
 			return nil, errors.New("missing trajectory")
