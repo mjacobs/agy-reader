@@ -53,6 +53,17 @@
   it could not read even when another store is healthy. `--watch` keeps
   syncing the readable conversations and exits no sooner than before. See
   [Troubleshooting](docs/troubleshooting.md).
+- Antigravity desktop sidecars no longer stop at a step the reader did not
+  recognize. Five shapes the desktop saved are now verified: failed
+  multi-edit `edit_file` calls, missing-file reads with `StartLine` 1 alone
+  or a range past line one, `skipped` checklist items, literal skill
+  descriptions without a blank line, and commands whose working directory
+  was gone. Before, the watcher refused such a conversation and kept its
+  older sidecar, so later turns were missing from it (on one machine, 12 of
+  316 desktop conversations). A conversation with an `AskQuestion` payload
+  is still refused. See
+  [the completeness notes](docs/completeness.md#antigravity-desktop-step-shapes-that-held-sidecars-back-agy-readeryakm).
+
 - A T3 Code conversations folder that lists file names but cannot be searched
   (for example mode `0400`) is now reported as unreadable. `--list` fails with
   a permission error, or warns and keeps listing when another store is

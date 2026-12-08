@@ -198,11 +198,20 @@ func projectFailedRead158(step, generic protoreflect.Message) (proto.Message, er
 		}
 		start, end = av-1, bv-1
 	} else if short == missingFileError {
+		// Antigravity desktop also saved a missing-file read with StartLine
+		// "1" and no EndLine, presented without a line range
+		// (agy-reader#yakm). Any other lone line argument stays unsupported.
+		if first, ok := genericArg(generic, "StartLine"); ok && first == "1" && exactGenericArgs(step, generic, "Path", "StartLine") {
+			start, end, valid = 0, 0, true
+		}
 		if !valid || full != short {
 			return nil, unsupported
 		}
-		// Missing-file ranges retain the qualified readlines150 boundary.
-		if _, lines := genericArg(generic, "StartLine"); lines && (start != 0 || end == 0) {
+		// Missing-file ranges keep the qualified readlines150 boundary of a
+		// nonzero end line. Desktop also presented one starting past line
+		// one, lines 200-420 as start_line 199 and end_line 419
+		// (agy-reader#yakm), so the zero-based start is no longer limited.
+		if _, lines := genericArg(generic, "StartLine"); lines && start == 0 && end == 0 && !exactGenericArgs(step, generic, "Path", "StartLine") {
 			return nil, unsupported
 		}
 	} else if strings.HasPrefix(short, "failed to unmarshal result from hook ") {

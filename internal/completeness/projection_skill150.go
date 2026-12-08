@@ -13,6 +13,17 @@ import (
 // modern skill read that starts at line one. It reads the persisted, numbered
 // tool result, never the filesystem or incoming RPC (skillFrontmatter150).
 func skillMetadata150(historical proto.Message) proto.Message {
+	return skillMetadata(historical, true)
+}
+
+// skillMetadataBeforeYakm derives metadata as before agy-reader#yakm, without
+// the timestamped literal block that has no blank line. A presentation that
+// matched it then still verifies (compareProjections147).
+func skillMetadataBeforeYakm(historical proto.Message) proto.Message {
+	return skillMetadata(historical, false)
+}
+
+func skillMetadata(historical proto.Message, literalNoBlank bool) proto.Message {
 	out := proto.Clone(historical)
 	steps := tool143Get(out.ProtoReflect(), "steps").List()
 	for i := 0; i < steps.Len(); i++ {
@@ -25,7 +36,7 @@ func skillMetadata150(historical proto.Message) proto.Message {
 		if !tool143Get(view, "is_skill_file").Bool() || tool143Get(view, "start_line").Uint() != 0 || view.Has(view.Descriptor().Fields().ByName("skill_metadata")) {
 			continue
 		}
-		values, ok := skillFrontmatter150(tool143Get(view, "content").String())
+		values, ok := skillFrontmatter(tool143Get(view, "content").String(), literalNoBlank)
 		if !ok {
 			continue
 		}
@@ -66,6 +77,10 @@ func skillMetadata150(historical proto.Message) proto.Message {
 // chomping indicator returns false, so the comparison falls back to the
 // presentation without metadata.
 func skillFrontmatter150(content string) (map[string]string, bool) {
+	return skillFrontmatter(content, true)
+}
+
+func skillFrontmatter(content string, literalNoBlank bool) (map[string]string, bool) {
 	lines := strings.Split(content, "\n")
 	if len(lines) < 2 {
 		return nil, false
@@ -157,6 +172,13 @@ func skillFrontmatter150(content string) (map[string]string, bool) {
 		description, ok = blockSkillScalar150(body[2:], true)
 	case value == "|" && !partial:
 		description, ok = blockSkillScalar150(body[2:], false)
+		// Antigravity desktop presents a timestamped literal block with no
+		// blank line the same way: its lines joined by line breaks, with no
+		// final line break (agy-reader#yakm). Untimestamped, it stays
+		// unobserved.
+		if !ok && timestamped && literalNoBlank {
+			description, ok = literalSkillScalarNoBlank(body[2:])
+		}
 	case len(body) == 2 && !partial:
 		description, ok = flowSkillScalar150(value)
 	default:
@@ -214,6 +236,30 @@ func blockSkillScalar150(block []string, folded bool) (string, bool) {
 		return "", false
 	}
 	return strings.Join(texts, "\n"), true
+}
+
+// literalSkillScalarNoBlank returns the presented value of a literal block of
+// at least two lines without blank lines, under blockSkillScalar150's other
+// bounds.
+func literalSkillScalarNoBlank(block []string) (string, bool) {
+	for _, line := range block {
+		if line == "" {
+			return "", false
+		}
+	}
+	// A folded read of the same lines passes the same per-line checks.
+	if _, ok := blockSkillScalar150(block, true); !ok {
+		return "", false
+	}
+	return strings.Join(trimSkillIndent(block), "\n"), true
+}
+
+func trimSkillIndent(block []string) []string {
+	out := make([]string, len(block))
+	for i, line := range block {
+		out[i] = strings.TrimPrefix(line, "  ")
+	}
+	return out
 }
 
 // flowSkillScalar150 returns the presented value of a single-line description:

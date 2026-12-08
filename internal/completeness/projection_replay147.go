@@ -17,7 +17,7 @@ import (
 func compareProjections147(source, historical proto.Message, raw []byte) Result {
 	r := compareProjection(historical, raw)
 	if r.State == Incomplete {
-		r = compareProjection(skillMetadata150(historical), raw)
+		r = compareSkillMetadata(historical, raw)
 	}
 	if r.State == Unknown {
 		return r
@@ -42,7 +42,18 @@ func compareProjections147(source, historical proto.Message, raw []byte) Result 
 	}
 	r = compareProjection(current, raw)
 	if r.State == Incomplete {
-		r = compareProjection(skillMetadata150(current), raw)
+		r = compareSkillMetadata(current, raw)
+	}
+	return r
+}
+
+// compareSkillMetadata compares the projection with derived skill metadata,
+// then, if that differs, with the metadata derived before agy-reader#yakm, so a
+// presentation that verified before still does.
+func compareSkillMetadata(projected proto.Message, raw []byte) Result {
+	r := compareProjection(skillMetadata150(projected), raw)
+	if r.State == Incomplete {
+		r = compareProjection(skillMetadataBeforeYakm(projected), raw)
 	}
 	return r
 }

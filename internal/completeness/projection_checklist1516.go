@@ -39,8 +39,10 @@ func qualifyChecklist1516(step, generic, result protoreflect.Message) error {
 		if len(entry) != 2 || entry["title"] == "" {
 			return unsupported
 		}
+		// Antigravity desktop also marks an item "skipped", rendered "[-]"
+		// (agy-reader#yakm). The step is presented unchanged.
 		switch entry["status"] {
-		case "pending", "in_progress", "done":
+		case "pending", "in_progress", "done", "skipped":
 		default:
 			return unsupported
 		}

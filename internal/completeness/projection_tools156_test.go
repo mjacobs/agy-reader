@@ -132,8 +132,9 @@ func TestTimestampedFoldedSkill156(t *testing.T) {
 		t.Fatal(err)
 	}
 	require1216(t, s, raw, string(offline), Verified)
+	// A timestamped literal block without a blank line is qualified
+	// separately (TestDesktopLiteralSkillWithoutBlankLine).
 	for _, bad := range []string{
-		strings.Replace(content, "description: >-", "description: |", 1),
 		strings.Replace(content, "description: >-", "description: >", 1),
 		strings.Replace(content, "4:   A sample", "4:    A sample", 1),
 		strings.Replace(strings.Replace(content, "Showing lines 1-", "Partial read (lines 1-", 1), "description: >-", "description: |", 1),
