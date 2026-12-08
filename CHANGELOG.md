@@ -35,6 +35,31 @@
 
 ### Fixed
 
+- One conversation entry that cannot be read (a link into a folder you cannot
+  search, or a link that points at itself) no longer hides readable
+  conversations or fails commands that do not depend on it. `--list` with two
+  `--root` values prints both roots' rows whichever order they are in, then
+  exits 1 naming the entry. A fetch of any other ID reaches the daemon. A fetch
+  of an ID the entry may be the source of (its filename is the ID, and no
+  readable `.db` of that ID shadows it) fails naming the entry and never asks a
+  daemon for a transcript it could not check against that source. With
+  `--root`, a root holding such an entry fails the fetch unless an earlier root
+  holds the ID readably. With default roots that store is skipped with a
+  warning, another store that holds the ID readably can still serve it, and
+  when none does the fetch fails. `audit-qualify` qualifies the IDs you name
+  unless one of them has that entry's name. An
+  unreadable `.pb` beside a readable `.db` of the same conversation is only
+  named in a warning, since the `.db` wins. `doctor` exits 1 and names a store
+  it could not read even when another store is healthy. `--watch` keeps
+  syncing the readable conversations and exits no sooner than before. See
+  [Troubleshooting](docs/troubleshooting.md).
+- A T3 Code conversations folder that lists file names but cannot be searched
+  (for example mode `0400`) is now reported as unreadable. `--list` fails with
+  a permission error, or warns and keeps listing when another store is
+  readable, and `doctor` names the store and exits 1. Before, both reported a
+  healthy empty store. A file that disappears while the folder is listed is
+  still skipped, and one unreadable entry (such as a symlink loop) no longer
+  stops `--list` or `--watch` from using the readable ones.
 - When T3 Code's providers directory (`~/.t3/userdata/providers/antigravity`)
   cannot be listed, the stores inside it are no longer missed without a word.
   `--list`, `--watch` and a fetch warn when they start, `doctor` names the

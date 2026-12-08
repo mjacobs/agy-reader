@@ -312,19 +312,45 @@ func RunListTo(out, msg io.Writer, roots []string, includeImplicit bool) error {
 	return RunListToPolicy(out, msg, roots, includeImplicit, false)
 }
 
+// RunListToPolicy lists the sessions under roots. An entry that cannot be read
+// is named and never hides the readable rows, in the root that holds it or in
+// any other root. The exit status follows what the user asked for:
+//
+//   - With default roots (skipUnreadable), an unreadable entry or store is a
+//     warning. The command fails only when no store could be read at all.
+//   - With explicit roots (--root, ANTIGRAVITY_CLI_ROOT), the user named every
+//     store and asked for every conversation in it, and an unreadable entry may
+//     be one of them. The command prints every readable row from every root,
+//     then fails with each entry or store it could not read.
+//   - An unreadable .pb beside a readable .db of the same conversation changes
+//     neither: the .db is the source, so the .pb is only named in a warning.
 func RunListToPolicy(out, msg io.Writer, roots []string, includeImplicit, skipUnreadable bool) error {
 	sessions := []ListedSession{}
 	read := 0
 	var lastErr error
+	var strictErrs []error
 	for _, root := range roots {
 		found, err := listSessionsForDisplayHook(root, includeImplicit)
+		if p := discovery.AsPartialList(err); p != nil {
+			for _, e := range p.Shadowed() {
+				fmt.Fprintf(msg, "warning: ignoring unreadable %s: %v (the readable database of the same conversation is listed)\n", e.Path, e.Err)
+			}
+			err = discovery.ListProblem(err)
+		}
 		if err != nil {
-			if skipUnreadable {
+			switch {
+			case skipUnreadable && len(found) > 0:
+				fmt.Fprintf(msg, "warning: listing the readable sessions under %s; unreadable: %v\n", root, err)
+				lastErr = err
+			case skipUnreadable:
 				fmt.Fprintf(msg, "warning: skipping unreadable store %s: %v\n", root, err)
 				lastErr = err
+			default:
+				strictErrs = append(strictErrs, err)
+			}
+			if len(found) == 0 {
 				continue
 			}
-			return err
 		}
 		// An absent store lists nothing and proves nothing was readable; a
 		// store that listed sessions was read even if it moved since.
@@ -342,7 +368,11 @@ func RunListToPolicy(out, msg io.Writer, roots []string, includeImplicit, skipUn
 	if read == 0 && lastErr != nil {
 		return fmt.Errorf("no readable stores found: %w", lastErr)
 	}
+	strictErr := joinErrors(strictErrs)
 	if len(sessions) == 0 {
+		if strictErr != nil {
+			return strictErr
+		}
 		fmt.Fprintf(msg, "no sessions found under %s\n", strings.Join(roots, ", "))
 		return nil
 	}
@@ -359,7 +389,21 @@ func RunListToPolicy(out, msg io.Writer, roots []string, includeImplicit, skipUn
 		}
 	}
 	fmt.Fprintf(msg, "\n(* = sidecar present)\n")
-	return nil
+	// Explicit roots fail when any entry or store was unreadable, after the
+	// readable sessions are shown.
+	return strictErr
+}
+
+// joinErrors is nil for none, the error itself for one, and errors.Join for
+// several.
+func joinErrors(errs []error) error {
+	switch len(errs) {
+	case 0:
+		return nil
+	case 1:
+		return errs[0]
+	}
+	return errors.Join(errs...)
 }
 
 // listSessionsForDisplayHook is ListSessionsForDisplay, replaceable in tests.
@@ -439,9 +483,18 @@ func FetchByIDPolicy(ctx context.Context, roots []string, id string, skipUnreada
 		return traj, served.SidecarPath, err
 	}
 
+	// No store holds id readably. A store skipped because an entry in it may
+	// be id's source (as opposed to one that could not be listed at all) means
+	// nothing here can be checked against that source, and a daemon asked for
+	// the id would answer without one: fail, naming the entry. Main refuses
+	// such a fetch too, before it calls any daemon.
+	if sourceErr := unreadableSources(roots, skipped); sourceErr != nil {
+		return nil, "", sourceErr
+	}
+
 	var errs []error
 	for _, r := range roots {
-		if skipped[r] {
+		if skipped[r] != nil {
 			continue
 		}
 		traj, err := FetchFromRootDaemon(ctx, r, id)
@@ -459,9 +512,32 @@ func FetchByIDPolicy(ctx context.Context, roots []string, id string, skipUnreada
 		errs = append(errs, fmt.Errorf("%s: %w", r, err))
 	}
 	if len(errs) == 0 {
+		// Every store was skipped: say why, since the warnings may be gone.
+		var why []error
+		for _, r := range roots {
+			if err := skipped[r]; err != nil {
+				why = append(why, err)
+			}
+		}
+		if len(why) > 0 {
+			return nil, "", fmt.Errorf("no readable stores found for %s: %w", id, errors.Join(why...))
+		}
 		return nil, "", fmt.Errorf("no readable stores found for %s", id)
 	}
 	return nil, "", errors.Join(errs...)
+}
+
+// unreadableSources joins, in root order, the reasons skipped stores were skipped
+// when they are discovery.UnreadableSourceError, nil when there are none.
+func unreadableSources(roots []string, skipped map[string]error) error {
+	var errs []error
+	for _, r := range roots {
+		var src *discovery.UnreadableSourceError
+		if errors.As(skipped[r], &src) {
+			errs = append(errs, skipped[r])
+		}
+	}
+	return joinErrors(errs)
 }
 
 // sidecarFallback says which sidecars may stand in for id when no daemon can

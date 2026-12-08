@@ -56,6 +56,42 @@ resolves it under `conversations/`; `implicit/` files are hidden by default and
 are not synced by watch mode. Use `--list --include-implicit` only when
 debugging those unsupported background traces.
 
+**`read <store>/conversations/<id>.pb: ... permission denied` (or `too many levels of symbolic links`)**
+
+One entry in a conversations folder could not be read, for example a symbolic
+link whose target is in a folder you cannot search, or a link that points at
+itself. The entry is named and never hides the readable conversations, in its
+store or any other. What it changes beyond that follows from what you asked for:
+
+- `--list` with default roots warns and succeeds. With `--root` or
+  `ANTIGRAVITY_CLI_ROOT` it prints every readable conversation from every
+  root, then exits 1 naming each entry: you named the store, and the entry may
+  be one of its conversations. A folder that cannot be listed at all fails the
+  same way.
+- A fetch by ID works as usual unless the entry is, or may be, that
+  conversation's source (its filename is the ID, and no readable `.db` of that
+  ID shadows it). Then the fetch fails and names the entry, and no daemon is
+  asked for a transcript there is no source to check. With `--root` or
+  `ANTIGRAVITY_CLI_ROOT`, a root holding such an entry fails the fetch unless
+  an earlier root holds the ID readably. With default roots that store is skipped with a warning: another store that
+  holds the ID readably can still serve it (checked against its own copy), and
+  when none does the fetch fails. A store that cannot be listed at all is
+  skipped the same way, but it does not stop a daemon from answering an ID that
+  is on no disk.
+- `doctor` exits 1 and names the store, even when another store is healthy.
+- `audit-qualify` qualifies the IDs you pass unless the entry has one of their
+  names, which it refuses with the entry named. `audit-sweep` fails, since it
+  covers every conversation.
+- `--watch` logs the entry each poll and syncs the readable conversations as
+  it would without the entry. The entry never makes it exit, or stop syncing,
+  sooner than before.
+
+An unreadable `.pb` beside a readable `.db` of the same conversation changes
+none of this: the `.db` wins and the `.pb` is never read, so it is named in a
+warning (`doctor` prints an `ignored:` line) and nothing more. An unreadable
+`.db` beside a readable `.pb` is not harmless, because the `.db` would have won.
+Fix the link or its target's permissions to clear the report.
+
 **`no sessions found`**
 
 Set `ANTIGRAVITY_CLI_ROOT` (or pass `--root`) if your sessions are not at the

@@ -155,6 +155,14 @@ an explicit corpus does not stand in for it. Unverified historical conversations
 `not gating`. Run the check directly with
 `bin/agy-reader audit-qualify --root ROOT [--manifest PATH] ID...`.
 
+A store entry that cannot be read (a link into a folder you cannot search, a
+link that points at itself) does not stop `audit-qualify` from qualifying the
+IDs you name, unless the entry could be a source of one of them: an unreadable
+entry whose filename is the ID (a `.pb` beside a readable `.db` of that ID does
+not count, since the `.db` wins). Such an ID is printed `NOT VERIFIED`, naming
+the entry, and the command fails. `audit-sweep` still fails on any such entry,
+because it covers the whole store.
+
 Inspect the manifest's `complete: true`, the reader-sync results, the
 helper's schema and shape results, and the changelog delta. Compare the path listing with a prior snapshot when
 shape drift appears. Optional-feature coverage can cause drift; an unchanged

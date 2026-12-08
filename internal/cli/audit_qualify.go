@@ -50,22 +50,22 @@ func RunAuditQualifyTo(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		sessions, err := discovery.ListConversationSessions(absRoot)
-		if err != nil {
-			return err
+		sessions, listErr := discovery.ListConversationSessions(absRoot)
+		if listErr != nil && !discovery.IsPartialList(listErr) {
+			return listErr
 		}
 		source = "audit-sweep manifest"
-		check = manifestQualification(m, sessions)
+		check = refuseUnreadableSources(manifestQualification(m, sessions), listErr)
 		r := m.ReaderSync
 		if _, err := fmt.Fprintf(out, "reader sync (whole sweep, not gating): %s\n", r.Counts()); err != nil {
 			return err
 		}
 	} else {
-		sessions, err := discovery.ListConversationSessions(absRoot)
-		if err != nil {
-			return err
+		sessions, listErr := discovery.ListConversationSessions(absRoot)
+		if listErr != nil && !discovery.IsPartialList(listErr) {
+			return listErr
 		}
-		check = liveQualification(sessions)
+		check = refuseUnreadableSources(liveQualification(sessions), listErr)
 	}
 	failed := 0
 	for _, id := range ids {
@@ -91,6 +91,33 @@ func RunAuditQualifyTo(args []string, out io.Writer) error {
 		return fmt.Errorf("audit-qualify: %d of %d required conversation(s) not verified by the reader; fetch/render success does not qualify a record", failed, len(ids))
 	}
 	return nil
+}
+
+// refuseUnreadableSources keeps a store entry that could not be listed from
+// changing the result for conversations it cannot be the source of, and from
+// being passed over for the one it may be. The listing returns every readable
+// conversation beside the entries it could not read, so a requested ID that
+// none of them can be the source of qualifies as it would in a store without
+// them. An entry with a requested ID's filename stem (and no readable .db that
+// shadows it) may hold that conversation: what the sweep or sidecar attested
+// is not known to be what the entry holds, so the ID is not verified. Only the
+// filename can be compared, since the entry cannot be opened.
+func refuseUnreadableSources(check func(string) (string, string), listErr error) func(string) (string, string) {
+	p := discovery.AsPartialList(listErr)
+	if p == nil {
+		return check
+	}
+	return func(id string) (string, string) {
+		entries := p.MayBeSourceOf(id)
+		if len(entries) == 0 {
+			return check(id)
+		}
+		reasons := make([]string, len(entries))
+		for i, e := range entries {
+			reasons[i] = e.Error()
+		}
+		return string(completeness.Unknown), "an entry that may be this conversation's source could not be read: " + strings.Join(reasons, "; ")
+	}
 }
 
 func readQualifyingManifest(path, absRoot string) (SweepManifest, error) {

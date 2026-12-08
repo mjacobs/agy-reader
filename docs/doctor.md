@@ -67,6 +67,13 @@ stale pin never self-heals, since `agy` rebinds a new port each start). A daemon
 that is simply not running with no pin is not by itself an error, so `doctor` is
 safe to wire into a health check that runs while `agy` is closed.
 
+A store whose conversations could not all be read (an unreadable entry, such as
+a link into a folder you cannot search, or a folder that cannot be listed) also
+exits 1 and is named in its block. Another root being healthy does not offset
+it, even for a discovered root. An unreadable old `.pb` that sits beside a
+readable `.db` of the same conversation is listed on an `ignored:` line and does
+not count. See [Troubleshooting](troubleshooting.md).
+
 With multiple roots, explicitly requested roots (`--root` or
 `ANTIGRAVITY_CLI_ROOT`) are hard requirements: any unhealthy one fails the run.
 A discovered root with an unavailable daemon can report *waiting* while another

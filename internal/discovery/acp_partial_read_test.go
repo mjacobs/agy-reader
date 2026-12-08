@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -300,6 +301,121 @@ func TestDefaultStoreRootsAndProblemsUnderReportsUnlistableProviders(t *testing.
 			}
 			if calls != 1 {
 				t.Errorf("providers directory read %d times, want once", calls)
+			}
+		})
+	}
+}
+
+// agy-reader#wbhp (the rest of agy-reader#dvt9): a conversations folder that
+// lists names but cannot be searched makes every entry unstatable. That is an
+// unreadable store, not an empty one; an entry that merely vanished is skipped.
+func TestListSessionsFailsWhenConversationEntriesUnstatable(t *testing.T) {
+	root := t.TempDir()
+	conv := filepath.Join(root, "conversations")
+	if err := os.MkdirAll(conv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(conv, "example.pb"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(conv, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(conv, 0o755) })
+	if _, err := os.Stat(filepath.Join(conv, "example.pb")); err == nil {
+		t.Skip("the current account can search a mode-0400 directory")
+	}
+	for name, list := range map[string]func(string) ([]Session, error){
+		"ListSessions":             ListSessions,
+		"ListConversationSessions": ListConversationSessions,
+		"ListConversationFiles":    ListConversationFiles,
+	} {
+		got, err := list(root)
+		if !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("%s = %v, %v; want a permission error", name, got, err)
+		}
+	}
+}
+
+// An entry that disappears between the directory read and the stat is not an
+// error: a dangling symlink stands in for it.
+func TestListSessionsSkipsEntryThatVanished(t *testing.T) {
+	root := t.TempDir()
+	conv := filepath.Join(root, "conversations")
+	if err := os.MkdirAll(conv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "gone"), filepath.Join(conv, "gone.pb")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(conv, "kept.pb"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ListConversationFiles(root)
+	if err != nil {
+		t.Fatalf("ListConversationFiles = %v", err)
+	}
+	if len(got) != 1 || got[0].CascadeID != "kept" {
+		t.Fatalf("ListConversationFiles = %+v, want only kept", got)
+	}
+}
+
+// seedMixedConversations writes good.pb plus one unreadable entry of the given
+// kind: "loop" is a symlink to itself (ELOOP), "denied" a symlink into a
+// mode-000 folder (EACCES). It skips when the account ignores permissions.
+func seedMixedConversations(t *testing.T, root, kind string) {
+	t.Helper()
+	conv := filepath.Join(root, "conversations")
+	if err := os.MkdirAll(conv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(conv, "good.pb"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	switch kind {
+	case "loop":
+		if err := os.Symlink(filepath.Join(conv, "loop.pb"), filepath.Join(conv, "loop.pb")); err != nil {
+			t.Fatal(err)
+		}
+	case "denied":
+		locked := filepath.Join(root, "locked")
+		if err := os.MkdirAll(locked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(locked, "t.pb"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+		if _, err := os.Stat(filepath.Join(locked, "t.pb")); err == nil {
+			t.Skip("the current account can search a mode-000 directory")
+		}
+		if err := os.Symlink(filepath.Join(locked, "t.pb"), filepath.Join(conv, "link.pb")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// One unreadable entry must not hide the readable ones: the listing returns
+// good.pb together with an error naming the bad entry.
+func TestListSessionsKeepsReadableEntriesBesideUnreadableOne(t *testing.T) {
+	for _, kind := range []string{"loop", "denied"} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			seedMixedConversations(t, root, kind)
+			for name, list := range map[string]func(string) ([]Session, error){
+				"ListConversationSessions": ListConversationSessions,
+				"ListConversationFiles":    ListConversationFiles,
+			} {
+				got, err := list(root)
+				if len(got) != 1 || got[0].CascadeID != "good" {
+					t.Errorf("%s = %+v, want only good", name, got)
+				}
+				if err == nil || !IsPartialList(err) {
+					t.Errorf("%s error = %v, want a partial-list error", name, err)
+				}
 			}
 		})
 	}

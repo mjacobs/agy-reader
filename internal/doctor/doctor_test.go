@@ -867,3 +867,193 @@ func TestRunDoctorFailsWhenOnlyExistingStoreUnreadable(t *testing.T) {
 		t.Fatalf("doctor exit = %d, want 1:\n%s", code, buf.String())
 	}
 }
+
+// agy-reader#wbhp: conversation entries that cannot be statted must not look
+// like a healthy empty store.
+func TestRunDoctorFailsWhenT3ConversationEntriesUnstatable(t *testing.T) {
+	t.Setenv("PATH", "")
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	home := t.TempDir()
+	store := filepath.Join(home, ".t3", "userdata", "providers", "antigravity", "abcd", "antigravity-acp")
+	conv := filepath.Join(store, "conversations")
+	writeFileT(t, filepath.Join(conv, "example.pb"), []byte("x"))
+	if err := os.Chmod(conv, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(conv, 0o755) })
+	if _, err := os.Stat(filepath.Join(conv, "example.pb")); err == nil {
+		t.Skip("the current account can search a mode-0400 directory")
+	}
+	roots := discovery.DefaultStoreRootsUnder(home)
+
+	var buf bytes.Buffer
+	if code := RunTo(&buf, roots, false); code != 1 {
+		t.Fatalf("doctor exit = %d, want 1:\n%s", code, buf.String())
+	}
+	if !strings.Contains(buf.String(), store) {
+		t.Fatalf("doctor output does not name the store %s:\n%s", store, buf.String())
+	}
+}
+
+// seedMixedConversations writes good.pb plus one unreadable entry of the given
+// kind: "loop" is a symlink to itself (ELOOP), "denied" a symlink into a
+// mode-000 folder (EACCES). It skips when the account ignores permissions.
+func seedMixedConversations(t *testing.T, root, kind string) {
+	t.Helper()
+	conv := filepath.Join(root, "conversations")
+	if err := os.MkdirAll(conv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(conv, "good.pb"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	switch kind {
+	case "loop":
+		if err := os.Symlink(filepath.Join(conv, "loop.pb"), filepath.Join(conv, "loop.pb")); err != nil {
+			t.Fatal(err)
+		}
+	case "denied":
+		locked := filepath.Join(root, "locked")
+		if err := os.MkdirAll(locked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(locked, "t.pb"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+		if _, err := os.Stat(filepath.Join(locked, "t.pb")); err == nil {
+			t.Skip("the current account can search a mode-000 directory")
+		}
+		if err := os.Symlink(filepath.Join(locked, "t.pb"), filepath.Join(conv, "link.pb")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRunDoctorFailsWhenOneConversationEntryUnreadable(t *testing.T) {
+	t.Setenv("PATH", "")
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	for _, kind := range []string{"loop", "denied"} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			seedMixedConversations(t, root, kind)
+			var buf bytes.Buffer
+			if code := RunTo(&buf, []string{root}, false); code != 1 {
+				t.Fatalf("doctor exit = %d, want 1:\n%s", code, buf.String())
+			}
+			if !strings.Contains(buf.String(), root) {
+				t.Fatalf("doctor output does not name the store:\n%s", buf.String())
+			}
+		})
+	}
+}
+
+// agy-reader#7r2b: a healthy CLI store beside a T3 Code store whose
+// conversations cannot be enumerated does not make doctor healthy. The failure
+// names the T3 Code store.
+func TestRunDoctorFailsWhenT3ConversationsUnreadableBesideHealthyCLIStore(t *testing.T) {
+	t.Setenv("PATH", "")
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".gemini", "antigravity-cli"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store := filepath.Join(home, ".t3", "userdata", "providers", "antigravity", "abcd", "antigravity-acp")
+	conv := filepath.Join(store, "conversations")
+	writeFileT(t, filepath.Join(conv, "example.pb"), []byte("x"))
+	if err := os.Chmod(conv, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(conv, 0o755) })
+	if _, err := os.Stat(filepath.Join(conv, "example.pb")); err == nil {
+		t.Skip("the current account can search a mode-0400 directory")
+	}
+	roots := discovery.DefaultStoreRootsUnder(home)
+	if len(roots) != 2 {
+		t.Fatalf("DefaultStoreRootsUnder = %v, want the CLI store and the T3 Code store", roots)
+	}
+
+	var buf bytes.Buffer
+	if code := RunTo(&buf, roots, false); code != 1 {
+		t.Fatalf("doctor exit = %d, want 1:\n%s", code, buf.String())
+	}
+	if !strings.Contains(buf.String(), store+":") || !strings.Contains(buf.String(), "could not read sessions") {
+		t.Fatalf("doctor output does not name the unreadable store %s:\n%s", store, buf.String())
+	}
+}
+
+// The same holds when one entry of a store cannot be read beside a healthy
+// store, and the other way round: the order of the roots does not matter.
+func TestRunDoctorFailsWhenOneEntryUnreadableBesideHealthyStore(t *testing.T) {
+	t.Setenv("PATH", "")
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	healthy := t.TempDir()
+	bad := t.TempDir()
+	loop := filepath.Join(bad, "conversations", "loop.pb")
+	if err := os.MkdirAll(filepath.Dir(loop), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	for name, roots := range map[string][]string{"healthy first": {healthy, bad}, "bad first": {bad, healthy}} {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if code := RunTo(&buf, roots, false); code != 1 {
+				t.Fatalf("doctor exit = %d, want 1:\n%s", code, buf.String())
+			}
+			if !strings.Contains(buf.String(), bad+":") {
+				t.Fatalf("doctor output does not name the store %s:\n%s", bad, buf.String())
+			}
+		})
+	}
+}
+
+// agy-reader#nqvr: a database beside an unreadable old .pb of the same
+// conversation is the source whatever the .pb is. Doctor names the entry but
+// does not count it as a store it could not read.
+func TestRunDoctorNamesButIgnoresUnreadableOldPBBesideDatabase(t *testing.T) {
+	t.Setenv("PATH", "")
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	root := t.TempDir()
+	const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	db := testfixture.Source(t, filepath.Join(root, "conversations", id+".db"), []byte(`{"cascadeId":"`+id+`","steps":[]}`))
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(root, "archive")
+	writeFileT(t, filepath.Join(archive, id+".pb"), []byte("old"))
+	if err := os.Chmod(archive, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(archive, 0o755) })
+	if _, err := os.Stat(filepath.Join(archive, id+".pb")); err == nil {
+		t.Skip("the current account can search a mode-000 directory")
+	}
+	link := filepath.Join(root, "conversations", id+".pb")
+	if err := os.Symlink(filepath.Join(archive, id+".pb"), link); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	RunTo(&buf, []string{root}, false)
+	out := buf.String()
+	if strings.Contains(out, "could not read sessions") {
+		t.Fatalf("an old .pb beside its database made doctor report an unreadable store:\n%s", out)
+	}
+	if !strings.Contains(out, link) {
+		t.Fatalf("doctor does not name the ignored entry %s:\n%s", link, out)
+	}
+	if !strings.Contains(out, "SQLite 0 verified") && !strings.Contains(out, "1 incomplete") && !strings.Contains(out, "unknown") {
+		t.Fatalf("the database was not counted:\n%s", out)
+	}
+}

@@ -82,8 +82,9 @@ type Report struct {
 	Unreadable                            int      // Sources that could not be read now (lock, access)
 	UnreadableReason                      string   // the first unreadable source's error
 	VerifiedTranscript                    int
-	VerifiedSourceOnly                    int   // verified with declared source-only fields; fresh, not in verified
-	CoverageErr                           error // non-nil when sidecar coverage could not be read
+	VerifiedSourceOnly                    int      // verified with declared source-only fields; fresh, not in verified
+	CoverageErr                           error    // non-nil when sidecar coverage could not be read
+	IgnoredEntries                        []string // unreadable .pb entries a readable database for the same conversation makes harmless
 	WatchRunning                          bool
 	WatchKnown                            bool
 }
@@ -102,7 +103,9 @@ func WriteReport(w io.Writer, r Report) int {
 // explicitly requested roots are hard requirements, so any unhealthy one
 // fails; discovered roots soft-fail — an unhealthy root there is WAITING
 // (e.g. its daemon is down while another surface works) and only
-// all-roots-unhealthy fails the run.
+// all-roots-unhealthy fails the run. A root whose conversations could not all
+// be read is not waiting but unknown, whichever root it is and whatever the
+// other roots report: doctor cannot vouch for it, so the run fails.
 func WriteMultiReport(w io.Writer, reports []Report, explicit bool) int {
 	return WriteMultiReportWithProblems(w, reports, explicit, nil)
 }
@@ -148,6 +151,11 @@ func WriteMultiReportWithProblems(w io.Writer, reports []Report, explicit bool, 
 	// A reachable daemon rejecting credentials is blocked, not waiting for
 	// the user to open another surface. A healthy IDE must not hide it.
 	fail = fail || authRejected
+	// A store whose conversations could not all be read is no evidence of
+	// health, and a healthy store beside it does not make up for it.
+	for _, r := range reports {
+		fail = fail || r.CoverageErr != nil
+	}
 	if len(storeProblems) > 0 {
 		fmt.Fprintln(w, "\nStores that could not be searched (their sessions are not covered above):")
 		for _, p := range storeProblems {
@@ -282,6 +290,9 @@ func WriteReportBody(w io.Writer, r Report) int {
 		problems++
 		fmt.Fprintf(w, "  sidecars:    unknown (could not read sessions: %v)\n", r.CoverageErr)
 	default:
+		for _, entry := range r.IgnoredEntries {
+			fmt.Fprintf(w, "  ignored:     %s (the readable database of the same conversation is used)\n", entry)
+		}
 		sourceOnly := ""
 		if r.VerifiedSourceOnly > 0 {
 			sourceOnly = fmt.Sprintf(" %d verified with source-only fields,", r.VerifiedSourceOnly)
@@ -755,8 +766,15 @@ type sidecarCheck struct {
 // worker pool while aggregating results in deterministic session order.
 func PopulateSidecarCoverage(r *Report, root string) {
 	sessions, err := discovery.ListConversationSessions(root)
-	r.CoverageErr = err
-	if err != nil {
+	// An old .pb that a readable .db shadows is named but is not a failure to
+	// read the store: every conversation in it was read.
+	r.CoverageErr = discovery.ListProblem(err)
+	if p := discovery.AsPartialList(err); p != nil {
+		for _, e := range p.Shadowed() {
+			r.IgnoredEntries = append(r.IgnoredEntries, e.Error())
+		}
+	}
+	if err != nil && !discovery.IsPartialList(err) {
 		return
 	}
 	dir := filepath.Join(root, "conversations")

@@ -218,7 +218,10 @@ func storeReadable(root string) bool {
 // agy-reader#3g5w). The .pb is not read.
 //
 // Missing subdirs are silently skipped; a missing root returns an empty list
-// without error.
+// without error. An entry that exists but cannot be read (a symlink loop, or a
+// link into a folder that cannot be searched) is left out of the list and
+// returned in a PartialListError beside the sessions that could be read. A
+// folder that cannot be listed at all returns no sessions and its own error.
 func ListSessions(root string) ([]Session, error) {
 	return listSessions(root, subdirs, true)
 }
@@ -238,6 +241,131 @@ func ListConversationFiles(root string) ([]Session, error) {
 	return listSessions(root, []string{"conversations"}, false)
 }
 
+// UnreadableEntry is one conversation entry that exists but could not be read,
+// such as a symlink loop or a link into a folder that cannot be searched.
+type UnreadableEntry struct {
+	// ID is the entry's filename minus its .pb or .db suffix: the conversation
+	// the entry may be a source of.
+	ID string
+	// Path is the entry's path under the store.
+	Path string
+	// Err is why the entry could not be read.
+	Err error
+	// IsShadowed marks an unreadable .pb whose conversation has a readable .db
+	// in the same folder. The .db wins (see ListSessions), so the .pb is never
+	// read and cannot be the source of anything.
+	IsShadowed bool
+}
+
+func (u UnreadableEntry) Error() string { return fmt.Sprintf("read %s: %v", u.Path, u.Err) }
+
+func (u UnreadableEntry) Unwrap() error { return u.Err }
+
+// PartialListError reports conversation entries that exist but could not be
+// read. The sessions returned beside it are every entry that could be read;
+// callers use them and report this error. An entry is named here whether or not
+// it matters: see Shadowed, MayBeSourceOf and ListProblem for telling which.
+type PartialListError struct {
+	Entries []UnreadableEntry
+}
+
+func (e *PartialListError) Error() string {
+	const shown = 3
+	var parts []string
+	for i, entry := range e.Entries {
+		if i == shown {
+			parts = append(parts, fmt.Sprintf("and %d more unreadable entries", len(e.Entries)-shown))
+			break
+		}
+		parts = append(parts, entry.Error())
+	}
+	return strings.Join(parts, "; ")
+}
+
+func (e *PartialListError) Unwrap() []error {
+	errs := make([]error, len(e.Entries))
+	for i, entry := range e.Entries {
+		errs[i] = entry
+	}
+	return errs
+}
+
+// Shadowed returns the entries a readable .db makes harmless, which are
+// reported by name but change no result.
+func (e *PartialListError) Shadowed() []UnreadableEntry {
+	var out []UnreadableEntry
+	for _, entry := range e.Entries {
+		if entry.IsShadowed {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// Blocking returns the entries that are, or may be, the source of a
+// conversation: every entry except the shadowed ones.
+func (e *PartialListError) Blocking() []UnreadableEntry {
+	var out []UnreadableEntry
+	for _, entry := range e.Entries {
+		if !entry.IsShadowed {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// MayBeSourceOf returns the blocking entries whose filename id is id, compared
+// without regard to case. Only the filename is compared: an unreadable file's
+// stored id is unknown. Each is an entry the listing could not read that may
+// hold the conversation, so its result for id is not known.
+func (e *PartialListError) MayBeSourceOf(id string) []UnreadableEntry {
+	var out []UnreadableEntry
+	for _, entry := range e.Blocking() {
+		if strings.EqualFold(entry.ID, id) {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// IsPartialList reports whether err is only a PartialListError, that is,
+// whether the sessions returned with it are a usable listing.
+func IsPartialList(err error) bool {
+	return AsPartialList(err) != nil
+}
+
+// AsPartialList returns the PartialListError in err, or nil if there is none.
+func AsPartialList(err error) *PartialListError {
+	var p *PartialListError
+	if errors.As(err, &p) {
+		return p
+	}
+	return nil
+}
+
+// ListProblem is err without what a listing can ignore. An unreadable entry
+// that a readable .db shadows changes no listed conversation, so a listing
+// whose only problem is such entries returns nil. A listing that failed for
+// any other reason, or has an entry that may be the source of a conversation,
+// returns that failure, naming only the entries that matter.
+func ListProblem(err error) error {
+	if err == nil {
+		return nil
+	}
+	p := AsPartialList(err)
+	if p == nil {
+		return err
+	}
+	blocking := p.Blocking()
+	if len(blocking) == 0 {
+		return nil
+	}
+	if len(blocking) == len(p.Entries) {
+		return err
+	}
+	return &PartialListError{Entries: blocking}
+}
+
 func listSessions(root string, buckets []string, readInternalID bool) ([]Session, error) {
 	if _, err := os.Stat(root); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -247,6 +375,7 @@ func listSessions(root string, buckets []string, readInternalID bool) ([]Session
 	}
 
 	out := []Session{}
+	var unreadable []UnreadableEntry
 	for _, sub := range buckets {
 		dir := filepath.Join(root, sub)
 		entries, err := os.ReadDir(dir)
@@ -259,6 +388,7 @@ func listSessions(root string, buckets []string, readInternalID bool) ([]Session
 		// One source per id within a bucket: a .db shadows a .pb of the same
 		// id whatever order the directory lists them in.
 		byID := map[string]int{}
+		firstBad := len(unreadable)
 		for _, e := range entries {
 			name := e.Name()
 			var suffix string
@@ -270,13 +400,28 @@ func listSessions(root string, buckets []string, readInternalID bool) ([]Session
 			if e.IsDir() || suffix == "" {
 				continue
 			}
+			// An entry that vanished since the listing (or a dangling symlink) is
+			// skipped. Any other failure, such as a folder that lists names but
+			// cannot be searched, means the store cannot be read: fail the root
+			// rather than report it empty.
 			info, err := e.Info()
 			if err != nil {
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				unreadable = append(unreadable, UnreadableEntry{ID: strings.TrimSuffix(name, suffix), Path: filepath.Join(dir, name), Err: err})
 				continue
 			}
 			fullPath := filepath.Join(dir, name)
 			targetInfo, statErr := os.Stat(fullPath)
-			if statErr != nil || targetInfo.IsDir() {
+			if statErr != nil {
+				if errors.Is(statErr, fs.ErrNotExist) {
+					continue
+				}
+				unreadable = append(unreadable, UnreadableEntry{ID: strings.TrimSuffix(name, suffix), Path: fullPath, Err: statErr})
+				continue
+			}
+			if targetInfo.IsDir() {
 				continue
 			}
 			id := strings.TrimSuffix(name, suffix)
@@ -322,10 +467,24 @@ func listSessions(root string, buckets []string, readInternalID bool) ([]Session
 			byID[id] = len(out)
 			out = append(out, session)
 		}
+		// An unreadable .pb beside a readable .db of the same id is never read:
+		// the .db wins. An unreadable .db beside a readable .pb is not harmless,
+		// since the .pb would have been the source only if the .db were absent.
+		for i := firstBad; i < len(unreadable); i++ {
+			if !strings.HasSuffix(unreadable[i].Path, ".pb") {
+				continue
+			}
+			if j, ok := byID[unreadable[i].ID]; ok && strings.HasSuffix(out[j].PBPath, ".db") {
+				unreadable[i].IsShadowed = true
+			}
+		}
 	}
 	slices.SortFunc(out, func(a, b Session) int {
 		return b.ModTime.Compare(a.ModTime)
 	})
+	if len(unreadable) > 0 {
+		return out, &PartialListError{Entries: unreadable}
+	}
 	return out, nil
 }
 
@@ -337,14 +496,26 @@ func listSessions(root string, buckets []string, readInternalID bool) ([]Session
 // newest-first pass let an imported database that happens to carry another
 // session's internal cascade_id answer for a filename id that names a
 // different transcript.
+//
+// An entry that could not be read is no obstacle to finding any other
+// conversation. When one may be the source of id (it has id's filename stem and
+// no readable .db shadows it), the lookup fails and names it instead of
+// returning an older copy or reporting id absent.
 func FindByID(root, id string) (Session, bool, error) {
 	id = strings.TrimSuffix(id, ".pb")
 	id = strings.TrimSuffix(id, ".db")
 	// Check conversations/ before implicit/ so a readable conversations/<id>
 	// match succeeds even if implicit/ is unreadable.
 	convSessions, err := listSessions(root, []string{"conversations"}, true)
-	if err != nil {
+	if err != nil && !IsPartialList(err) {
 		return Session{}, false, err
+	}
+	// An entry that cannot be read does not matter to the other conversations,
+	// but it may be the source of this one, even beside a readable copy: an
+	// unreadable .db would have won over a readable .pb of the same id. Say so
+	// rather than report the conversation absent or answer from the older copy.
+	if sourceErr := unreadableSourceError(id, err); sourceErr != nil {
+		return Session{}, false, sourceErr
 	}
 	for _, s := range convSessions {
 		if s.CascadeID == id {
@@ -352,13 +523,16 @@ func FindByID(root, id string) (Session, bool, error) {
 		}
 	}
 	impSessions, impErr := listSessions(root, []string{"implicit"}, true)
-	if impErr != nil {
+	if impErr != nil && !IsPartialList(impErr) {
 		for _, s := range convSessions {
 			if s.InternalCascadeID != "" && s.InternalCascadeID == id {
 				return s, true, nil
 			}
 		}
 		return Session{}, false, impErr
+	}
+	if sourceErr := unreadableSourceError(id, impErr); sourceErr != nil {
+		return Session{}, false, sourceErr
 	}
 	for _, s := range impSessions {
 		if s.CascadeID == id {
@@ -379,6 +553,39 @@ func FindByID(root, id string) (Session, bool, error) {
 	return Session{}, false, nil
 }
 
+// UnreadableSourceError is the error of a lookup of ID that found no readable
+// source while entries that may be one could not be read: each such entry has
+// ID's filename stem and no readable .db shadows it. The caller cannot check
+// any copy of the conversation against its source, so it must not answer from
+// a daemon either; stores that cannot be listed at all are not this error.
+type UnreadableSourceError struct {
+	ID      string
+	Entries []UnreadableEntry
+}
+
+func (e *UnreadableSourceError) Error() string {
+	return fmt.Sprintf("conversation %s: its source could not be read: %s", e.ID, (&PartialListError{Entries: e.Entries}).Error())
+}
+
+func (e *UnreadableSourceError) Unwrap() []error {
+	return (&PartialListError{Entries: e.Entries}).Unwrap()
+}
+
+// unreadableSourceError is the error for a lookup of id, when a listing error
+// shows an entry that may be its source: it names each such entry. It is nil
+// when err shows none.
+func unreadableSourceError(id string, err error) error {
+	p := AsPartialList(err)
+	if p == nil {
+		return nil
+	}
+	entries := p.MayBeSourceOf(id)
+	if len(entries) == 0 {
+		return nil
+	}
+	return &UnreadableSourceError{ID: id, Entries: entries}
+}
+
 // ExactMatchesByID returns every session under root whose filename id is
 // exactly id, newest first. A tie keeps conversations/ ahead of implicit/.
 //
@@ -395,7 +602,7 @@ func ExactMatchesByID(root, id string) ([]Session, error) {
 	var out []Session
 	for _, bucket := range []string{"conversations", "implicit"} {
 		sessions, err := listSessions(root, []string{bucket}, false)
-		if err != nil {
+		if err != nil && !IsPartialList(err) {
 			if len(out) > 0 {
 				break
 			}
