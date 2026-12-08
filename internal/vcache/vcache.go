@@ -833,10 +833,10 @@ func (p *Poll) LiveSourceDigest(path string) (string, error) {
 	return snap.Digest, nil
 }
 
+// Reuse in memory does not need a boot ID: one process never outlives a boot,
+// so file identity alone matches as it would with one. Without a boot ID, Open
+// leaves the cache path empty, so nothing is saved or loaded (agy-reader#wsqy).
 func (c *Cache) lookupEntry(path string, before Files, ok bool, now time.Time) bool {
-	if c.boot == "" {
-		return false
-	}
 	if entry, found := c.entries[path]; found {
 		age := now.Sub(entry.CheckedAt)
 		if ok && reusable(before) && entry.Files == before && !entry.CheckedAt.IsZero() && age >= 0 && age < ReuseLimit(path, entry.Files, entry.CheckedAt) {
@@ -850,7 +850,7 @@ func (c *Cache) lookupEntry(path string, before Files, ok bool, now time.Time) b
 }
 
 func (c *Cache) storeEntry(s discovery.Session, before Files, ok bool, now time.Time, readMode string) {
-	if !ok || c.boot == "" {
+	if !ok {
 		return
 	}
 	after, stable := Fingerprint(s)
@@ -861,7 +861,7 @@ func (c *Cache) storeEntry(s discovery.Session, before Files, ok bool, now time.
 }
 
 func (c *Cache) IsStale(s discovery.Session, checkStale func(discovery.Session) (bool, string)) (bool, string) {
-	if c == nil || c.boot == "" || (filepath.Ext(s.PBPath) != ".db" && filepath.Ext(s.PBPath) != ".pb") {
+	if c == nil || (filepath.Ext(s.PBPath) != ".db" && filepath.Ext(s.PBPath) != ".pb") {
 		return checkStale(s)
 	}
 	before, ok := Fingerprint(s)

@@ -62,6 +62,11 @@
   it could not read even when another store is healthy. `--watch` keeps
   syncing the readable conversations and exits no sooner than before. See
   [Troubleshooting](docs/troubleshooting.md).
+- On macOS, an idle watcher no longer copies every unchanged conversation
+  database into memory on each poll. A verified result is now reused within
+  the running process until the conversation's files change, as on Linux. It
+  is still never saved to disk there, since macOS has no boot ID
+  (agy-reader#wsqy).
 - Antigravity desktop sidecars no longer stop at a step the reader did not
   recognize. Five shapes the desktop saved are now verified: failed
   multi-edit `edit_file` calls, missing-file reads with `StartLine` 1 alone

@@ -274,25 +274,170 @@ func TestCacheDeferralCapResetPruneAndDarwinMode(t *testing.T) {
 		t.Fatalf("Prune left deferrals: %v", c.deferrals)
 	}
 
-	// 5. No-boot cache (macOS mode: boot == "") still takes private snapshot
-	// without reusing or persisting entries.
+	// 5. No-boot cache (macOS mode: boot == "") takes a private snapshot once,
+	// then reuses it in process; see TestEmptyBootReusesInProcess.
 	_, s2 := makeWALFixture(t, true)
 	darwinCache := Open(filepath.Dir(filepath.Dir(s2.PBPath)), "", "")
 	darwinCache.SetNow(func() time.Time { return time.Now().Add(SettleWindow + time.Second) })
-	for i := 0; i < 2; i++ {
-		darwinCache.ResetStats()
-		st, _ := darwinCache.Check(s2, session.IsStaleWith)
-		if st != CheckFresh {
-			t.Fatalf("darwin check %d = %v, want CheckFresh", i, st)
-		}
-		r, chk, p, d := darwinCache.DetailedStats()
-		if r != 0 || chk != 1 || p != 1 || d != 0 {
-			t.Fatalf("darwin check %d stats = (%d,%d,%d,%d), want (0,1,1,0)", i, r, chk, p, d)
-		}
+	if st, _ := darwinCache.Check(s2, session.IsStaleWith); st != CheckFresh {
+		t.Fatalf("darwin check = %v, want CheckFresh", st)
+	}
+	if r, chk, p, d := darwinCache.DetailedStats(); r != 0 || chk != 1 || p != 1 || d != 0 {
+		t.Fatalf("darwin check stats = (%d,%d,%d,%d), want (0,1,1,0)", r, chk, p, d)
 	}
 	if _, err := os.Stat(s2.PBPath + "-wal"); !os.IsNotExist(err) {
 		t.Fatalf("darwin private check created WAL: %v", err)
 	}
+}
+
+// agy-reader#wsqy: without a boot ID (macOS), a second check of the same
+// unchanged files in one process reuses the first and copies nothing, nothing
+// is written to disk, and any change to the files makes the next check a miss.
+func TestEmptyBootReusesInProcess(t *testing.T) {
+	root, s := makeWALFixture(t, true)
+	cacheDir := t.TempDir()
+	c := Open(root, cacheDir, "")
+	c.SetNow(func() time.Time { return time.Now().Add(SettleWindow + time.Second) })
+	copies := 0
+	c.SetPrivateReadHooks(func(string) { copies++ }, nil)
+
+	if st, r := c.Check(s, session.IsStaleWith); st != CheckFresh {
+		t.Fatalf("first check = %v (%s), want CheckFresh", st, r)
+	}
+	if r, chk, p, d := c.DetailedStats(); r != 0 || chk != 1 || p != 1 || d != 0 || copies != 1 {
+		t.Fatalf("first check stats = (%d,%d,%d,%d) copies=%d, want (0,1,1,0) copies=1", r, chk, p, d, copies)
+	}
+	c.ResetStats()
+	if st, r := c.Check(s, session.IsStaleWith); st != CheckFresh || r != "verified-cached" {
+		t.Fatalf("second check = %v (%s), want CheckFresh verified-cached", st, r)
+	}
+	if r, chk, p, d := c.DetailedStats(); r != 1 || chk != 0 || p != 0 || d != 0 || copies != 1 {
+		t.Fatalf("second check stats = (%d,%d,%d,%d) copies=%d, want (1,0,0,0) copies=1", r, chk, p, d, copies)
+	}
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(cacheDir); err != nil || len(entries) != 0 {
+		t.Fatalf("empty boot ID wrote to the cache directory: %v %v", entries, err)
+	}
+
+	// Control: a metadata change (mtime here) makes the next check a miss.
+	info, err := os.Stat(s.PBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(s.PBPath, info.ModTime(), info.ModTime().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	c.SetNow(func() time.Time { return time.Now().Add(SettleWindow + time.Second) })
+	c.ResetStats()
+	if st, r := c.Check(s, session.IsStaleWith); st != CheckFresh {
+		t.Fatalf("check after change = %v (%s), want CheckFresh", st, r)
+	}
+	if r, chk, p, _ := c.DetailedStats(); r != 0 || chk != 1 || p != 1 || copies != 2 {
+		t.Fatalf("check after change stats = (%d,%d,%d) copies=%d, want a miss (0,1,1) copies=2", r, chk, p, copies)
+	}
+}
+
+// writeOlderSidecar replaces s's sidecar with one verified against an older
+// transcript, so s really is stale.
+func writeOlderSidecar(t *testing.T, s discovery.Session) {
+	t.Helper()
+	oldPath := filepath.Join(t.TempDir(), privateTestID+".db")
+	oldRaw := privateTestPayload("old")
+	oldDB := testfixture.Source(t, oldPath, oldRaw)
+	snap, err := completeness.ReadSnapshot(t.Context(), oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = oldDB.Close()
+	att, res := snap.VerifyResponses(oldRaw, oldRaw)
+	if res.State != completeness.Verified {
+		t.Fatalf("VerifyResponses: %+v", res)
+	}
+	oldSidecar := strings.TrimSuffix(oldPath, ".db") + ".trajectory.json"
+	if err := cache.Write(oldSidecar, &daemon.Trajectory{SourcePath: oldPath, RawJSON: oldRaw, Verification: att}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(oldSidecar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.SidecarPath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// replaceKeepingMtime writes content to a new file, gives it path's mtime and
+// renames it over path, as a same-size rewrite that hides its mtime would.
+func replaceKeepingMtime(t *testing.T, path string, content []byte) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := path + ".replacement"
+	if err := os.WriteFile(tmp, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(tmp, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// agy-reader#wsqy: with an empty boot ID, reuse is invalidated as with one. A
+// sidecar swapped for a stale one with its mtime restored is found stale, and
+// a same-size rewrite of the source with its mtime restored is a miss.
+func TestEmptyBootReuseInvalidation(t *testing.T) {
+	t.Run("swapped sidecar", func(t *testing.T) {
+		root, s := makeWALFixture(t, true)
+		c := Open(root, "", "")
+		c.SetNow(func() time.Time { return time.Now().Add(SettleWindow + time.Second) })
+		if st, r := c.Check(s, session.IsStaleWith); st != CheckFresh {
+			t.Fatalf("first check = %v (%s), want CheckFresh", st, r)
+		}
+		current, err := os.ReadFile(s.SidecarPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeOlderSidecar(t, s)
+		stale, err := os.ReadFile(s.SidecarPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(s.SidecarPath, current, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		replaceKeepingMtime(t, s.SidecarPath, stale)
+		c.SetNow(func() time.Time { return time.Now().Add(SettleWindow + time.Second) })
+		if st, r := c.Check(s, session.IsStaleWith); st != CheckStale {
+			t.Fatalf("check after swapped sidecar = %v (%s), want CheckStale", st, r)
+		}
+	})
+	t.Run("same-size source rewrite", func(t *testing.T) {
+		root, s := makeWALFixture(t, true)
+		c := Open(root, "", "")
+		c.SetNow(func() time.Time { return time.Now().Add(SettleWindow + time.Second) })
+		if st, r := c.Check(s, session.IsStaleWith); st != CheckFresh {
+			t.Fatalf("first check = %v (%s), want CheckFresh", st, r)
+		}
+		content, err := os.ReadFile(s.PBPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		replaceKeepingMtime(t, s.PBPath, content)
+		c.SetNow(func() time.Time { return time.Now().Add(SettleWindow + time.Second) })
+		c.ResetStats()
+		if st, r := c.Check(s, session.IsStaleWith); st != CheckFresh || r == "verified-cached" {
+			t.Fatalf("check after rewrite = %v (%s), want a fresh full check", st, r)
+		}
+		if reused, checked := c.Stats(); reused != 0 || checked != 1 {
+			t.Fatalf("check after rewrite stats = (%d reused, %d checked), want a miss", reused, checked)
+		}
+	})
 }
 
 // Test 10: Cache compatibility (v3 cache without Read loads and is reused;

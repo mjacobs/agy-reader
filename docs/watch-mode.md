@@ -36,7 +36,9 @@ for writing.
 
 On Linux, watch mode remembers successful SQLite and legacy protobuf verification checks in memory
 and in `$XDG_CACHE_HOME/agy-reader/verification-<root-hash>.json` (normally
-`~/.cache/agy-reader/`). A later tick or watcher process can reuse a check while
+`~/.cache/agy-reader/`). On macOS, which has no boot ID to tie a saved record
+to, it remembers them in memory only, so a new watcher process starts with full
+checks. A later tick or (on Linux) watcher process can reuse a check while
 the database, WAL, rollback journal and sidecar retain the same file identity,
 size, mtime and ctime. A missing WAL and a zero-byte WAL with a fresh or
 absent WAL-index header count as the same state. SQLite can create those
@@ -98,7 +100,8 @@ contains paths, file metadata, and an optional `Read` diagnostic (`"private"` or
 `"live"`), not transcript content or credentials. It is
 written atomically with private permissions; missing or damaged cache files cause
 full checks, and write failures leave the watcher working with its memory cache.
-Deleting the cache files is safe. Other platforms retain full checks.
+Deleting the cache files is safe. Platforms other than Linux and macOS retain
+full checks.
 
 `doctor` and one-shot operations always verify independently. This optimization
 assumes ordinary local filesystem metadata behavior; it is not protection against
