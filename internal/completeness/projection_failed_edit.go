@@ -10,10 +10,21 @@ import (
 // Failed edit_file calls (e.g. target content not found) leave only render
 // information in the result. The daemon retains the error and metadata and
 // derives a CODE_ACTION command from Path with isEdit=true.
+//
+// A failed call with an ordered Edits list instead of Target and Replacement
+// (Antigravity desktop, agy-reader#yakm: "no edits were applied; fix these
+// and send all the edits again") is presented the same way. Its retained call
+// must repeat exactly Path and a well-formed Edits list (multiEditList).
 func projectFailedEdit(step, generic, result protoreflect.Message) (proto.Message, error) {
-	path, ok := failedFileTool(step, generic, result, "edit_file", "Path", "Target", "Replacement")
-	if !ok {
-		return nil, errors.New("unsupported failed edit_file projection")
+	unsupported := errors.New("unsupported failed edit_file projection")
+	args := []string{"Path", "Target", "Replacement"}
+	_, multi := genericArg(generic, "Edits")
+	if multi {
+		args = []string{"Path", "Edits"}
+	}
+	path, ok := failedFileTool(step, generic, result, "edit_file", args...)
+	if !ok || (multi && (!exactGenericArgs(step, generic, "Path", "Edits") || !multiEditList(step))) {
+		return nil, unsupported
 	}
 	return editWithoutResult(step, path), nil
 }

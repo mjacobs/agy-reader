@@ -99,8 +99,16 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 				allowed = genericArgsAllowed(generic, "CommandLine", "WaitMsBeforeAsync", "BypassSandbox", "NotificationTimeoutSeconds") && argumentsPresented(generic, step)
 			}
 		}
+		// Antigravity desktop saved commands that could not start because
+		// their working directory was gone ("Command failed to run: <cwd>: no
+		// such directory.") with exit_code_unknown set and no exit code. The
+		// daemon presents them without an exit code (agy-reader#yakm).
+		exitUnknown := tool143Get(p, "exit_code_unknown").Bool()
+		if exitUnknown && !missingDirectoryCommand(step, generic, result, p, canceledPayloadCommand) {
+			return nil, unsupported
+		}
 		if tool != "run_command" || !allowed ||
-			!onlyFields(p, fieldSet("exit_code", "sandbox_details", "shell_name", "command_line", "cwd")) ||
+			!onlyFields(p, fieldSet("exit_code", "exit_code_unknown", "sandbox_details", "shell_name", "command_line", "cwd")) ||
 			(!canceledPayloadCommand && !qualifiedCommandDaemonFlag(generic, step)) {
 			return nil, unsupported
 		}
@@ -124,6 +132,12 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 				}
 			}
 		}
+		if exitUnknown && notificationWait == 0 {
+			// The ordinary response shows the saved 5000 ms wait
+			// (missingDirectoryCommand requires it). Carrying it here keeps
+			// the trajectory-wide wait rule from applying to other commands.
+			notificationWait = 5000
+		}
 		v := tool143Native(m, "RUN_COMMAND", "run_command")
 		if notificationWait > 0 {
 			tool143Set(v, "wait_ms_before_async", protoreflect.ValueOfUint64(notificationWait))
@@ -131,7 +145,9 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 		tool143Copy(v, p, "command_line", "cwd", "shell_name")
 		tool143Set(v, "proposed_command_line", tool143Get(p, "command_line"))
 		// The native exit_code is optional; the payload's zero is a real exit 0.
-		tool143Set(v, "exit_code", tool143Get(p, "exit_code"))
+		if !exitUnknown {
+			tool143Set(v, "exit_code", tool143Get(p, "exit_code"))
+		}
 		tool143Set(v, "blocking", protoreflect.ValueOfBool(!step.Has(step.Descriptor().Fields().ByName("task_details"))))
 		tool143Copy(v, sandbox, "ran_in_sandbox", "sandbox_errors")
 		tool143Set(tool143Mutable(v, "combined_output"), "full", tool143Get(result, "result"))
@@ -474,9 +490,12 @@ func editArgsSupported(step, generic protoreflect.Message, path string) bool {
 	// In 1.5.22 the ordinary call retains the ordered edit list, while the
 	// FileEdit payload supplies the combined diff and statistics.
 	argPath, _ := genericArg(generic, "Path")
-	if argPath != path || !exactGenericArgs(step, generic, "Path", "Edits") {
-		return false
-	}
+	return argPath == path && exactGenericArgs(step, generic, "Path", "Edits") && multiEditList(step)
+}
+
+// multiEditList reports whether the retained call's Edits argument is a
+// nonempty list of objects holding exactly a string Target and Replacement.
+func multiEditList(step protoreflect.Message) bool {
 	called, _ := calledArguments(step)
 	var edits []map[string]json.RawMessage
 	if json.Unmarshal(called["Edits"], &edits) != nil || len(edits) == 0 {
@@ -645,4 +664,34 @@ func canceledCommandPayloadWait(step, generic, payload protoreflect.Message) (ui
 		return 0, false
 	}
 	return wait, true
+}
+
+// missingDirectoryCommand qualifies a completed builtin run_command that could
+// not start because its working directory was gone, as Antigravity desktop
+// saved it (agy-reader#yakm): exit_code_unknown with no exit code, exactly
+// CommandLine, WaitMsBeforeAsync 5000 and toolSummary, no hook result, a
+// PENDING -> RUNNING -> DONE history, and a result that is the two timestamp
+// lines followed by exactly the observed failure text for the payload's cwd.
+func missingDirectoryCommand(step, generic, result, payload protoreflect.Message, canceled bool) bool {
+	if canceled || payload.Has(payload.Descriptor().Fields().ByName("exit_code")) {
+		return false
+	}
+	called, ok := calledArguments(step)
+	wait, _ := genericArg(generic, "WaitMsBeforeAsync")
+	meta := tool143Get(step, "metadata").Message()
+	if !ok || wait != "5000" || string(called["WaitMsBeforeAsync"]) != "5000" ||
+		!exactGenericArgs(step, generic, "CommandLine", "WaitMsBeforeAsync", "toolSummary") ||
+		!onlyFields(step, fieldSet("type", "status", "metadata", "generic")) ||
+		tool143Get(meta, "pre_tool_hook_results").List().Len() != 0 ||
+		!historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN") ||
+		!historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_DONE") {
+		return false
+	}
+	command, isString := literalString(called["CommandLine"])
+	if !isString || command == "" || command != tool143Get(payload, "command_line").String() {
+		return false
+	}
+	cwd := tool143Get(payload, "cwd").String()
+	body, ok := timestampedBody159(tool143Get(result, "result").String())
+	return ok && cwd != "" && body == "Command failed to run: "+cwd+": no such directory.\n\nNo output from the command."
 }

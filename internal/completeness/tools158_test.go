@@ -89,9 +89,12 @@ func TestTools158RejectsUnqualifiedShapes(t *testing.T) {
 	}
 }
 
+// A missing-file range starting past line one is qualified since
+// agy-reader#yakm (TestDesktopMissingFileReadLines). An end line of one still
+// has no observed presentation.
 func TestTools158MissingFileRangeRefusals(t *testing.T) {
 	for _, retainedResult := range []bool{true, false} {
-		for _, lines := range [][2]int{{2, 80}, {5, 5}, {100, 200}, {1, 1}} {
+		for _, lines := range [][2]int{{1, 1}} {
 			t.Run(fmt.Sprintf("result=%t/lines=%d-%d", retainedResult, lines[0], lines[1]), func(t *testing.T) {
 				raw, shown := tools158Pair(t, "missing-lines")
 				bad := mutateJSON158(t, raw, func(step map[string]any) {

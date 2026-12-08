@@ -2156,3 +2156,49 @@ step's own trajectory and index.
 
 A hook result, a bypassed sandbox, another wait, trigger, pattern, answer or
 scope, or any other field stays unsupported.
+
+### Antigravity desktop step shapes that held sidecars back (agy-reader#yakm)
+
+On 2026-12-08, 12 of 316 desktop sidecars held fewer steps than their
+databases. The watcher had refused each conversation at one step it did not
+recognize and held it until its source changed, so every later turn stayed
+out of the sidecar. The `desktopyakm` profile qualifies five of those shapes.
+Each was compared with the desktop daemon's ordinary response:
+
+- A failed `edit_file` whose call carries an ordered `Edits` list instead of
+  `Target` and `Replacement` ("no edits were applied; fix these and send all
+  the edits again"). It is presented like a failed single edit: a
+  `CODE_ACTION` with `isEdit` and the file URI, keeping the error and
+  metadata. The retained call must hold exactly `Path` and a nonempty list of
+  objects with only a string `Target` and `Replacement`.
+- A missing-file `read_file` with `StartLine` `1` and no `EndLine`, presented
+  without a line range; and one with a range starting past line one,
+  presented zero-based (`200`–`420` became `start_line` 199 and `end_line`
+  419). Another lone `StartLine`, or an end line of 1, stays refused.
+- An `update_steps` checklist item with status `skipped`, rendered `[-]`. The
+  step is presented unchanged.
+- A timestamped, complete skill read whose literal (`|`) description has no
+  blank line. The daemon presents its lines joined by line breaks with no
+  final line break, as for the literal blocks with blank lines qualified
+  earlier. Untimestamped or partial reads in this form stay refused.
+- A `run_command` that could not start because its working directory was
+  gone. The payload sets `exit_code_unknown` and has no exit code. The call
+  holds exactly `CommandLine`, `WaitMsBeforeAsync` `5000` and `toolSummary`,
+  with no hook result and a `PENDING -> RUNNING -> DONE` history, and after
+  the two timestamp lines the result is exactly `Command failed to run:
+  <cwd>: no such directory.`, a blank line, and `No output from the
+  command.` The daemon presents the command with the 5000 ms wait and no exit
+  code. The projection carries that wait itself, so the conversation-wide
+  wait rule does not reach other commands. A payload with both fields, or any
+  other wait or result text, is refused.
+
+A conversation whose ordinary response omits the skill metadata for such a
+literal read, while showing it for another skill read, verified before these
+rules and still does: the comparison also tries the metadata derived without
+the new literal form.
+
+One conversation is still refused: its steps carry an
+`exa.cortex.core.tools.AskQuestion` payload, a message type the reader's
+pinned schema does not declare. Qualifying it needs a schema overlay from a
+verified desktop protobuf snapshot. Until then the watcher logs the refusal
+once and keeps the older sidecar.
