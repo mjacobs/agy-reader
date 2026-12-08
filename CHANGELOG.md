@@ -35,6 +35,15 @@
 
 ### Fixed
 
+- `--watch` no longer re-reads every stale conversation each poll while the
+  daemon rejects its credential. Before, each poll read every unsynced
+  conversation database twice and then failed it with HTTP 401; on one
+  machine with about 490 CLI conversations that cost about 1.7 CPU cores for
+  as long as the token stayed wrong (agy-reader#mcfe). Now a conversation
+  that has not changed since it was found stale first gets only the fetch's
+  opening request, and a 401 or 403 there is taken as its refusal without
+  reading its database. Every conversation is still tried every poll, and the
+  idle timeout counts as before.
 - One conversation entry that cannot be read (a link into a folder you cannot
   search, or a link that points at itself) no longer hides readable
   conversations or fails commands that do not depend on it. `--list` with two

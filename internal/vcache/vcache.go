@@ -69,11 +69,17 @@ var (
 )
 
 type Cache struct {
-	path              string
-	boot              string
-	root              string
-	entries           map[string]Entry
-	deferrals         map[string]int
+	path      string
+	boot      string
+	root      string
+	entries   map[string]Entry
+	deferrals map[string]int
+	// stale remembers, in memory only, the fingerprint a source had when its
+	// last check found it stale. It is consulted only while the daemon rejects
+	// the watcher's credential (agy-reader#mcfe), when a stale conversation
+	// cannot be synced anyway and checking it again would only cost CPU. Being
+	// in memory, it needs no boot identifier and works where none exists.
+	stale             map[string]Files
 	dirty             bool
 	now               func() time.Time
 	reused, checked   int
@@ -124,6 +130,7 @@ func Open(root, dir, boot string) *Cache {
 		boot:      boot,
 		entries:   make(map[string]Entry),
 		deferrals: make(map[string]int),
+		stale:     make(map[string]Files),
 		now:       time.Now,
 	}
 	if err != nil || dir == "" || boot == "" {
@@ -307,6 +314,19 @@ func Fingerprint(s discovery.Session) (Files, bool) {
 		return Files{}, false
 	}
 	if files.Sidecar, ok = statFile(s.SidecarPath, true); !ok {
+		return Files{}, false
+	}
+	return files, true
+}
+
+// staleFingerprint is Fingerprint for a stale verdict: a missing sidecar is
+// part of what was found stale, not a reason to forget it.
+func staleFingerprint(s discovery.Session) (Files, bool) {
+	files, ok := sourceFingerprint(s.PBPath, true)
+	if !ok {
+		return Files{}, false
+	}
+	if files.Sidecar, ok = statFile(s.SidecarPath, false); !ok {
 		return Files{}, false
 	}
 	return files, true
@@ -895,6 +915,8 @@ func (p *Poll) Check(s discovery.Session, check func(discovery.Session, func(con
 		readMode = mode
 		return snap, err
 	}
+	delete(c.stale, s.PBPath)
+	staleBefore, staleOK := staleFingerprint(s)
 	stale, deferred, reason := check(s, read)
 	if deferred {
 		return CheckDeferred, reason
@@ -902,11 +924,48 @@ func (p *Poll) Check(s discovery.Session, check func(discovery.Session, func(con
 	c.checked++
 	if !stale {
 		c.storeEntry(s, before, ok, now, readMode)
+	} else {
+		c.storeStale(s, staleBefore, staleOK)
 	}
 	if stale {
 		return CheckStale, reason
 	}
 	return CheckFresh, reason
+}
+
+// storeStale remembers that s was stale when it had fingerprint before,
+// provided its files did not change during the check.
+func (c *Cache) storeStale(s discovery.Session, before Files, ok bool) {
+	if !ok || !reusable(before) {
+		return
+	}
+	if after, stable := staleFingerprint(s); stable && after == before {
+		if c.stale == nil {
+			c.stale = make(map[string]Files)
+		}
+		c.stale[s.PBPath] = before
+	}
+}
+
+// KnownStale reports whether the last check of s in this cache found it stale
+// and none of its files, sidecar included, has changed since. It reads only
+// file metadata, never the database. The watcher uses it only while the daemon
+// rejects its credential (agy-reader#mcfe), to refuse such a conversation
+// without reading it; any other answer still gets a full check.
+func (p *Poll) KnownStale(s discovery.Session) bool {
+	if p == nil || p.cache == nil {
+		return false
+	}
+	c := p.cache
+	want, found := c.stale[s.PBPath]
+	if !found {
+		return false
+	}
+	if got, ok := staleFingerprint(s); ok && reusable(got) && got == want {
+		return true
+	}
+	delete(c.stale, s.PBPath)
+	return false
 }
 
 func (c *Cache) Prune(sessions []discovery.Session) {
@@ -926,6 +985,11 @@ func (c *Cache) Prune(sessions []discovery.Session) {
 	for path := range c.deferrals {
 		if !present[path] {
 			delete(c.deferrals, path)
+		}
+	}
+	for path := range c.stale {
+		if !present[path] {
+			delete(c.stale, path)
 		}
 	}
 }

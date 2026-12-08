@@ -539,6 +539,15 @@ func WatchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 // its idle timeout. Unblocked polls without a fetch keep the plain dial and send
 // no credential. authRefused, when not nil, is set when any fetch in this poll
 // got a 401 or 403, blocking or not.
+//
+// While the credential stays rejected (priorAuthBlocked), a conversation whose
+// last check found it stale, and whose source and sidecar have not changed
+// since, is first sent only the fetch's opening LoadTrajectory request. A 401
+// or 403 there is that conversation's refusal, judged exactly as a refused
+// fetch, without reading its database: before, every such poll read each
+// unsynced database twice, which cost about 1.7 cores on a store of 490
+// (agy-reader#mcfe). Any other answer goes on to the full check and fetch, so
+// every conversation is still tried every poll.
 func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root string, logger *log.Logger, consecutiveFailures *int, pinned bool, held RefusalMemo, verified *vcache.Cache, verifier *copyVerifier, priorAuthBlocked bool, authRefused *bool, forbidden forbiddenOnly) (synced, skipped, upToDate, failed int, authBlocked bool) {
 	authBlocked = priorAuthBlocked
 	if ctx.Err() != nil {
@@ -614,6 +623,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		logger.Printf("watch: authentication failed; sync blocked, retrying discovery next tick (%v)", rejected)
 	}
 	poll := verified.BeginPoll()
+	refusedUnread := 0
 	heldReader := heldSourceDigest
 	liveReader := liveSourceDigest
 	if poll != nil {
@@ -629,17 +639,37 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			skipped++
 			continue
 		}
-		status, reason := poll.Check(s, session.IsStaleWith)
-		switch status {
-		case vcache.CheckDeferred:
-			skipped++
-			continue
-		case vcache.CheckFresh:
-			upToDate++
-			continue
+		// preflight is the refusal of an unchanged stale conversation's
+		// LoadTrajectory while the credential is rejected (agy-reader#mcfe).
+		var preflight error
+		if priorAuthBlocked && poll.KnownStale(s) {
+			if err := client.LoadTrajectory(ctx, s.CascadeID); errors.Is(err, daemon.ErrAuthentication) {
+				preflight = err
+			}
 		}
 		endpoint := client.BaseURL
-		traj, from, own, err := session.FetchCandidatesContext(ctx, client, root, s, pinned, discoverRecoveryConnections)
+		var (
+			traj     *daemon.Trajectory
+			from     *daemon.Client
+			own, err error
+			reason   string
+		)
+		if preflight != nil {
+			refusedUnread++
+			from, own, err = client, preflight, preflight
+		} else {
+			var status vcache.CheckStatus
+			status, reason = poll.Check(s, session.IsStaleWith)
+			switch status {
+			case vcache.CheckDeferred:
+				skipped++
+				continue
+			case vcache.CheckFresh:
+				upToDate++
+				continue
+			}
+			traj, from, own, err = session.FetchCandidatesContext(ctx, client, root, s, pinned, discoverRecoveryConnections)
+		}
 		key := refusalKey(client)
 		proxied := daemon.ClientProxied(client)
 		// answer is what this client's endpoint and credential got for this
@@ -790,6 +820,9 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		synced++
 	}
 
+	if refusedUnread > 0 {
+		logger.Printf("watch: credential still rejected; %d unchanged stale conversation(s) refused without re-reading their databases", refusedUnread)
+	}
 	if rejected := settle(); rejected != nil {
 		logRejected(rejected)
 		authBlocked = true

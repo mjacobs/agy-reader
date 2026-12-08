@@ -216,6 +216,19 @@ proxy only a fetch that returns a conversation counts. Until then, a poll that
 only shows that the daemon's port is open, or that gets an error such as HTTP
 503, does not reset the idle clock.
 
+While the rejection stays in force, a poll does not read every stale
+conversation again (agy-reader#mcfe). A conversation whose last check found it
+stale, and whose source and sidecar have not changed since, is first sent only
+the fetch's opening `LoadTrajectory` request. If the daemon refuses that with
+HTTP 401 or 403, the refusal counts exactly as a refused fetch would, and the
+conversation's database is not read. Any other answer goes on to the full check
+and fetch, so every conversation is still tried every poll, and one the daemon
+serves again syncs in that poll. The log says `credential still rejected; N
+unchanged stale conversation(s) refused without re-reading their databases`.
+Before, every poll read each unsynced database twice; with about 490 CLI
+conversations that cost about 1.7 CPU cores. The remembered verdicts are kept
+in memory only, so a restarted watcher checks everything once.
+
 A poll in which any conversation syncs does not count toward the idle timeout,
 whichever daemon served it: the watcher's own daemon, a standalone session that
 served it after the shared CLI server failed, or an isolated agy that verified a
