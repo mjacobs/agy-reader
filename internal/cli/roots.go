@@ -36,7 +36,13 @@ func FindSessionRootPolicy(roots []string, id string, skipUnreadable bool, warn 
 	return root, s, found, err
 }
 
-func findSessionRootPolicy(roots []string, id string, skipUnreadable bool, warn io.Writer) (root string, s discovery.Session, found bool, skipped map[string]bool, err error) {
+// findSessionRootPolicy returns, with skipUnreadable, the stores it skipped and
+// why. A store is skipped when it cannot be listed or when an entry in it that
+// cannot be read may be the source of id (discovery.FindByID); an unreadable
+// entry that cannot be id's source does not skip anything. A skip for such an
+// entry is a discovery.UnreadableSourceError: when no store then holds id
+// readably, the caller must not ask a daemon for it (see FetchByIDPolicy).
+func findSessionRootPolicy(roots []string, id string, skipUnreadable bool, warn io.Writer) (root string, s discovery.Session, found bool, skipped map[string]error, err error) {
 	for _, r := range roots {
 		s, found, err = discovery.FindByID(r, id)
 		if err != nil {
@@ -45,9 +51,9 @@ func findSessionRootPolicy(roots []string, id string, skipUnreadable bool, warn 
 					fmt.Fprintf(warn, "warning: skipping unreadable store %s: %v\n", r, err)
 				}
 				if skipped == nil {
-					skipped = map[string]bool{}
+					skipped = map[string]error{}
 				}
-				skipped[r] = true
+				skipped[r] = err
 				continue
 			}
 			return "", discovery.Session{}, false, nil, err

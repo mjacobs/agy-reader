@@ -111,9 +111,12 @@ func RunAuditSweepTo(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// The sweep covers every conversation in the root, so an entry that cannot
+	// be read may be one it was asked to cover: it fails the sweep. An old .pb
+	// that a readable .db shadows is never read and does not.
 	sessions, err := discovery.ListConversationSessions(absRoot)
-	if err != nil {
-		return err
+	if problem := discovery.ListProblem(err); problem != nil {
+		return problem
 	}
 	if len(sessions) == 0 {
 		return fmt.Errorf("audit-sweep: no syncable conversations under %s", absRoot)

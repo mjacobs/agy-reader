@@ -334,3 +334,119 @@ func wrapUnreadable(next func(string, bool) ([]discovery.Session, error), unread
 		return next(root, includeImplicit)
 	}
 }
+
+// agy-reader#wbhp: a T3 Code-only home whose conversations/ folder lists names
+// but cannot be searched is an unreadable store, not a healthy empty one. With
+// a healthy CLI store beside it, bare --list warns and still lists that store.
+func TestRunListDefaultRootsFailsWhenT3ConversationEntriesUnstatable(t *testing.T) {
+	for _, withCLI := range []bool{false, true} {
+		name := "t3 only"
+		if withCLI {
+			name = "with healthy cli store"
+		}
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
+			if withCLI {
+				seedPB(t, filepath.Join(home, ".gemini", "antigravity-cli"), "conversations", "cli-session", time.Now())
+			}
+			conv := filepath.Join(home, ".t3", "userdata", "providers", "antigravity", "abcd", "antigravity-acp", "conversations")
+			if err := os.MkdirAll(conv, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(conv, "example.pb"), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(conv, 0o400); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(conv, 0o755) })
+			if _, err := os.Stat(filepath.Join(conv, "example.pb")); err == nil {
+				t.Skip("the current account can search a mode-0400 directory")
+			}
+
+			var out, msg bytes.Buffer
+			err := Run([]string{"--list"}, &out, &msg)
+			if !withCLI {
+				if !errors.Is(err, os.ErrPermission) {
+					t.Fatalf("bare --list = %v, want permission denied\nstderr:\n%s", err, msg.String())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("bare --list = %v, want success\nstderr:\n%s", err, msg.String())
+			}
+			if !strings.Contains(out.String(), "cli-session") {
+				t.Fatalf("healthy CLI session missing:\n%s", out.String())
+			}
+			if !strings.Contains(msg.String(), "warning:") || !strings.Contains(msg.String(), "antigravity-acp") {
+				t.Fatalf("expected warning naming the T3 store, got:\n%s", msg.String())
+			}
+		})
+	}
+}
+
+// seedMixedConversations writes good.pb plus one unreadable entry of the given
+// kind: "loop" is a symlink to itself (ELOOP), "denied" a symlink into a
+// mode-000 folder (EACCES). It skips when the account ignores permissions.
+func seedMixedConversations(t *testing.T, root, kind string) {
+	t.Helper()
+	conv := filepath.Join(root, "conversations")
+	if err := os.MkdirAll(conv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(conv, "good.pb"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	switch kind {
+	case "loop":
+		if err := os.Symlink(filepath.Join(conv, "loop.pb"), filepath.Join(conv, "loop.pb")); err != nil {
+			t.Fatal(err)
+		}
+	case "denied":
+		locked := filepath.Join(root, "locked")
+		if err := os.MkdirAll(locked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(locked, "t.pb"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+		if _, err := os.Stat(filepath.Join(locked, "t.pb")); err == nil {
+			t.Skip("the current account can search a mode-000 directory")
+		}
+		if err := os.Symlink(filepath.Join(locked, "t.pb"), filepath.Join(conv, "link.pb")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// An unreadable entry is reported but the readable sessions are still listed;
+// default roots warn and succeed, an explicit root lists then fails.
+func TestRunListToPolicyListsReadableEntriesBesideUnreadableOne(t *testing.T) {
+	for _, kind := range []string{"loop", "denied"} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			seedMixedConversations(t, root, kind)
+			var out, msg bytes.Buffer
+			if err := RunListToPolicy(&out, &msg, []string{root}, false, true); err != nil {
+				t.Fatalf("default-root list = %v\n%s", err, msg.String())
+			}
+			if !strings.Contains(out.String(), "good") || !strings.Contains(msg.String(), "warning:") {
+				t.Fatalf("want good listed and a warning:\nout=%s\nmsg=%s", out.String(), msg.String())
+			}
+			out.Reset()
+			msg.Reset()
+			if err := RunListToPolicy(&out, &msg, []string{root}, false, false); err == nil {
+				t.Fatal("explicit root list = nil, want an error for the unreadable entry")
+			}
+			if !strings.Contains(out.String(), "good") {
+				t.Fatalf("explicit root did not list the readable session:\n%s", out.String())
+			}
+		})
+	}
+}

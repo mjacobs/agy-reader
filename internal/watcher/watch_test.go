@@ -841,3 +841,150 @@ func TestWatchTickIdleProbeLogsUnreachableOncePerStreak(t *testing.T) {
 		t.Fatalf("consecutiveFailures=%d after the second outage, want 3", failures)
 	}
 }
+
+// agy-reader#wbhp: a store whose conversation entries cannot be statted is
+// reported as a discovery error. That must not count toward the idle timeout,
+// even after earlier daemon failures: an empty listing used to clear the
+// streak, so the error must not make the watcher exit sooner.
+func TestWatchTickUnreadableStoreDoesNotCountTowardIdle(t *testing.T) {
+	const interval = 20 * time.Millisecond
+	root := t.TempDir()
+	conv := filepath.Join(root, "conversations")
+	if err := os.MkdirAll(conv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(conv, "example.pb"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(conv, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(conv, 0o755) })
+	if _, err := os.Stat(filepath.Join(conv, "example.pb")); err == nil {
+		t.Skip("the current account can search a mode-0400 directory")
+	}
+	srv := fakeDaemon(t, nil)
+	defer srv.Close()
+
+	var logs bytes.Buffer
+	w := &Watcher{
+		Ctx:                 t.Context(),
+		Root:                root,
+		BaseURL:             srv.URL,
+		Client:              daemon.NewClient(srv.URL),
+		Logger:              log.New(&logs, "", 0),
+		Interval:            interval,
+		IdleTimeout:         interval,
+		UrlPinned:           true,
+		ConsecutiveFailures: 2,
+	}
+	for i := 0; i < 3; i++ {
+		if w.Tick() {
+			t.Fatalf("tick %d expired the idle timeout for an unreadable store\n%s", i, logs.String())
+		}
+	}
+	if !strings.Contains(logs.String(), "discovery error") {
+		t.Fatalf("expected a discovery error in the log:\n%s", logs.String())
+	}
+}
+
+// seedMixedConversations writes good.pb plus one unreadable entry of the given
+// kind: "loop" is a symlink to itself (ELOOP), "denied" a symlink into a
+// mode-000 folder (EACCES). It skips when the account ignores permissions.
+func seedMixedConversations(t *testing.T, root, kind string) {
+	t.Helper()
+	conv := filepath.Join(root, "conversations")
+	if err := os.MkdirAll(conv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	seedPB(t, root, "conversations", "good", time.Now().Add(-time.Hour))
+	switch kind {
+	case "loop":
+		if err := os.Symlink(filepath.Join(conv, "loop.pb"), filepath.Join(conv, "loop.pb")); err != nil {
+			t.Fatal(err)
+		}
+	case "denied":
+		locked := filepath.Join(root, "locked")
+		if err := os.MkdirAll(locked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(locked, "t.pb"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+		if _, err := os.Stat(filepath.Join(locked, "t.pb")); err == nil {
+			t.Skip("the current account can search a mode-000 directory")
+		}
+		if err := os.Symlink(filepath.Join(locked, "t.pb"), filepath.Join(conv, "link.pb")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A conversation entry that cannot be read must not stop the readable ones
+// from syncing.
+func TestWatchTickSyncsReadableEntriesBesideUnreadableOne(t *testing.T) {
+	for _, kind := range []string{"loop", "denied"} {
+		t.Run(kind, func(t *testing.T) {
+			root := t.TempDir()
+			seedMixedConversations(t, root, kind)
+			fetched := map[string]bool{}
+			srv := fakeDaemon(t, func(id string) { fetched[id] = true })
+			defer srv.Close()
+			client := daemon.NewClient(srv.URL)
+			client.HTTP = srv.Client()
+			var logs bytes.Buffer
+			failures := 0
+			synced, _, _, failed, _ := WatchTick(t.Context(), client, root, log.New(&logs, "", 0), &failures)
+			if !fetched["good"] || synced != 1 || failed != 0 {
+				t.Fatalf("synced=%d failed=%d fetched=%v, want good fetched\n%s", synced, failed, fetched, logs.String())
+			}
+			if !strings.Contains(logs.String(), "discovery error") {
+				t.Fatalf("unreadable entry not logged:\n%s", logs.String())
+			}
+		})
+	}
+}
+
+// agy-reader#nqvr: a conversation whose database sits beside an unreadable old
+// .pb syncs as usual, and the .pb, which cannot be its source, is not logged
+// every poll. An unreadable entry that may be a source still is, as above.
+func TestWatchTickSyncsDatabaseBesideInaccessibleOldPB(t *testing.T) {
+	root := t.TempDir()
+	const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	seedDB(t, root, "conversations", id, time.Now().Add(-time.Hour), time.Time{})
+	archive := filepath.Join(root, "archive")
+	if err := os.MkdirAll(archive, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(archive, id+".pb"), []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(archive, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(archive, 0o755) })
+	if _, err := os.Stat(filepath.Join(archive, id+".pb")); err == nil {
+		t.Skip("the current account can search a mode-000 directory")
+	}
+	if err := os.Symlink(filepath.Join(archive, id+".pb"), filepath.Join(root, "conversations", id+".pb")); err != nil {
+		t.Fatal(err)
+	}
+	fetched := map[string]bool{}
+	srv := fakeDaemon(t, func(id string) { fetched[id] = true })
+	defer srv.Close()
+	client := daemon.NewClient(srv.URL)
+	client.HTTP = srv.Client()
+	var logs bytes.Buffer
+	failures := 0
+	synced, _, _, failed, _ := WatchTick(t.Context(), client, root, log.New(&logs, "", 0), &failures)
+	if !fetched[id] || synced != 1 || failed != 0 {
+		t.Fatalf("synced=%d failed=%d fetched=%v, want %s fetched\n%s", synced, failed, fetched, id, logs.String())
+	}
+	if strings.Contains(logs.String(), "discovery error") {
+		t.Fatalf("a shadowed old .pb was logged as a discovery error:\n%s", logs.String())
+	}
+}

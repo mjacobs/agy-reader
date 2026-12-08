@@ -545,8 +545,20 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		return
 	}
 	sessions, err := discovery.ListConversationFiles(root)
+	// An unreadable entry that cannot be the source of any conversation (an old
+	// .pb beside a readable .db of the same id) is not worth a line every poll.
+	// Every other one is logged each poll, and the readable sessions below are
+	// synced as usual.
+	err = discovery.ListProblem(err)
 	if err != nil {
 		logger.Printf("watch: discovery error: %v", err)
+	}
+	if err != nil && len(sessions) == 0 {
+		// The store cannot be read, so this poll learned nothing about the
+		// daemon. An earlier failure streak is cleared the way an empty listing
+		// clears it: an unreadable store keeps the watcher running (it may
+		// become readable) and never makes it exit sooner than before.
+		*consecutiveFailures = 0
 		return
 	}
 	defer func() {
