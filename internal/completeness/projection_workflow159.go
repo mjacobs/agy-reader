@@ -3,6 +3,7 @@ package completeness
 import (
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -64,8 +65,16 @@ func qualifyWorkflow159(step, generic, result protoreflect.Message) error {
 	}
 	switch statusName(step) {
 	case "CORTEX_STEP_STATUS_DONE":
+		stepFields := fieldSet("type", "status", "metadata", "generic")
 		body, ok := timestampedBody159(text)
-		if !onlyFields(step, fieldSet("type", "status", "metadata", "generic")) ||
+		if step.Has(step.Descriptor().Fields().ByName("task_details")) {
+			// agy 1.5.26 runs the workflow as a background task and opens its
+			// result with the run's duration instead of the two timestamps.
+			stepFields = fieldSet("type", "status", "metadata", "generic", "task_details")
+			body, ok = durationBody1526(text)
+			ok = ok && workflowTask1526(step, description)
+		}
+		if !onlyFields(step, stepFields) ||
 			!onlyFields(result, fieldSet("result", "full_output_uri", "step_render_info")) ||
 			tool143Get(result, "full_output_uri").String() == "" || !ok ||
 			!strings.HasPrefix(body, "Workflow \""+description+"\" completed.\n") {
@@ -88,6 +97,49 @@ func qualifyWorkflow159(step, generic, result protoreflect.Message) error {
 		return unsupported
 	}
 	return nil
+}
+
+// durationBody1526 strips the "Duration: 12s" line agy 1.5.26 puts before a
+// background workflow's result. The duration must parse and not be negative.
+func durationBody1526(text string) (string, bool) {
+	line, rest, ok := strings.Cut(text, "\n")
+	value, named := strings.CutPrefix(line, "Duration: ")
+	if !ok || !named || value == "" || strings.HasPrefix(value, "-") || strings.HasPrefix(value, "+") {
+		return "", false
+	}
+	if _, err := time.ParseDuration(value); err != nil {
+		return "", false
+	}
+	return rest, true
+}
+
+// workflowTaskConversation1526 matches the conversation UUID that prefixes a
+// background task ID.
+var workflowTaskConversation1526 = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// workflowTask1526 accepts the background task agy 1.5.26 records for a
+// completed workflow: a "<conversation UUID>/task-<n>" ID, that task's log, the
+// workflow's description as both description and title, and the background time.
+func workflowTask1526(step protoreflect.Message, description string) bool {
+	task := tool143Get(step, "task_details").Message()
+	id := tool143Get(task, "id").String()
+	conversation, index, ok := strings.Cut(id, "/task-")
+	n, err := strconv.ParseUint(index, 10, 63)
+	return onlyFields(task, fieldSet("id", "log_uri", "description", "title", "moved_to_background_at")) &&
+		ok && workflowTaskConversation1526.MatchString(conversation) && err == nil && strconv.FormatUint(n, 10) == index &&
+		workflowTaskLog1526(tool143Get(task, "log_uri").String(), conversation, index) &&
+		tool143Get(task, "description").String() == description &&
+		tool143Get(task, "title").String() == description &&
+		task.Has(task.Descriptor().Fields().ByName("moved_to_background_at"))
+}
+
+// workflowTaskLog1526 accepts the task log link agy 1.5.26 saved: a file URI
+// whose clean absolute path ends in the conversation's
+// brain/<conversation>/.system_generated/tasks/task-<n>.log.
+func workflowTaskLog1526(link, conversation, index string) bool {
+	path, ok := strings.CutPrefix(link, "file://")
+	return ok && verbatimURIPath(path) &&
+		strings.HasSuffix(path, "/brain/"+conversation+"/.system_generated/tasks/task-"+index+".log")
 }
 
 func timestampedBody159(text string) (string, bool) {

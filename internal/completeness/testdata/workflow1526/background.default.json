@@ -1,0 +1,132 @@
+{
+  "cascadeId": "00000000-0000-4000-8000-000000000001",
+  "metadata": {},
+  "steps": [
+    {
+      "type": "CORTEX_STEP_TYPE_GENERIC",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {
+        "createdAt": "2026-12-08T07:11:56.776508435Z",
+        "startedAt": "2026-12-08T07:12:00.130555863Z",
+        "completedAt": "2026-12-08T07:12:12.438599776Z",
+        "source": "CORTEX_STEP_SOURCE_MODEL",
+        "toolCall": {
+          "id": "call-fixture",
+          "name": "run_workflow",
+          "argumentsJson": "{\"Description\":\"Read api/index.ts and web/index.ts in parallel and print child conversation IDs\",\"Script\":\"api_agent = agent(\\n    \\\"Read api/index.ts in the workspace and return only the exact string literal returned by its exported function. Do not modify any files.\\\",\\n    schema={\\\"type\\\": \\\"string\\\"},\\n    role=\\\"Read api/index.ts\\\",\\n)\\nweb_agent = agent(\\n    \\\"Read web/index.ts in the workspace and return only the exact string literal returned by its exported function. Do not modify any files.\\\",\\n    schema={\\\"type\\\": \\\"string\\\"},\\n    role=\\\"Read web/index.ts\\\",\\n)\\n\\napi_reply, web_reply = await parallel([api_agent, web_agent], lambda a: a)\\n\\nprint(f\\\"api/index.ts: conversation_id={api_agent.conversation_id} reply={api_reply}\\\")\\nprint(f\\\"web/index.ts: conversation_id={web_agent.conversation_id} reply={web_reply}\\\")\"}"
+        },
+        "internalMetadata": {
+          "statusTransitions": [
+            {
+              "updatedStatus": "CORTEX_STEP_STATUS_PENDING",
+              "timestamp": "2026-12-08T07:12:00.126191242Z"
+            },
+            {
+              "updatedStatus": "CORTEX_STEP_STATUS_RUNNING",
+              "timestamp": "2026-12-08T07:12:00.130558809Z"
+            },
+            {
+              "updatedStatus": "CORTEX_STEP_STATUS_DONE",
+              "timestamp": "2026-12-08T07:12:12.438617840Z"
+            }
+          ]
+        },
+        "toolSource": "CORTEX_COMPONENT_SOURCE_BUILTIN"
+      },
+      "taskDetails": {
+        "id": "00000000-0000-4000-8000-000000000001/task-14",
+        "logUri": "file:///fixture/brain/00000000-0000-4000-8000-000000000001/.system_generated/tasks/task-14.log",
+        "description": "Read api/index.ts and web/index.ts in parallel and print child conversation IDs",
+        "title": "Read api/index.ts and web/index.ts in parallel and print child conversation IDs",
+        "movedToBackgroundAt": "2026-12-08T07:12:00.132076606Z"
+      },
+      "generic": {
+        "args": {
+          "Description": "Read api/index.ts and web/index.ts in parallel and print child conversation IDs",
+          "Script": "api_agent = agent(\n    \"Read api/index.ts in the workspace and return only the exact string literal returned by its exported function. Do not modify any files.\",\n    schema={\"type\": \"string\"},\n    role=\"Read api/index.ts\",\n)\nweb_agent = agent(\n    \"Read web/index.ts in the workspace and return only the exact string literal returned by its exported function. Do not modify any files.\",\n    schema={\"type\": \"string\"},\n    role=\"Read web/index.ts\",\n)\n\napi_reply, web_reply = await parallel([api_agent, web_agent], lambda a: a)\n\nprint(f\"api/index.ts: conversation_id={api_agent.conversation_id} reply={api_reply}\")\nprint(f\"web/index.ts: conversation_id={web_agent.conversation_id} reply={web_reply}\")"
+        },
+        "result": {
+          "result": "Duration: 12s\nWorkflow \"Read api/index.ts and web/index.ts in parallel and print child conversation IDs\" completed.\nLogs:\n- [agent:self] Read api/index.ts: done (00000000-0000-4000-8000-000000000002): \"api-v1\"\n- [agent:self] Read web/index.ts: done (00000000-0000-4000-8000-000000000003): \"web-v1\"\nOutput:\napi/index.ts: conversation_id=00000000-0000-4000-8000-000000000002 reply=api-v1\nweb/index.ts: conversation_id=00000000-0000-4000-8000-000000000003 reply=web-v1",
+          "fullOutputUri": "file:///fixture/brain/00000000-0000-4000-8000-000000000001/.system_generated/steps/14/output.txt",
+          "stepRenderInfo": {
+            "titlePrefix": "Ran",
+            "icon": "account_tree",
+            "aggregationKey": "actions",
+            "titleParts": [
+              {
+                "text": "Read api/index.ts and web/index.ts in parallel and print child conversation IDs workflow"
+              },
+              {
+                "text": "· 2/2 agents"
+              }
+            ],
+            "contentBlocks": [
+              {
+                "step": {
+                  "renderInfo": {
+                    "icon": "code",
+                    "titleParts": [
+                      {
+                        "text": "Workflow script"
+                      },
+                      {
+                        "badge": {
+                          "label": "15 lines"
+                        }
+                      }
+                    ],
+                    "contentBlocks": [
+                      {
+                        "markdown": "```python\napi_agent = agent(\n    \"Read api/index.ts in the workspace and return only the exact string literal returned by its exported function. Do not modify any files.\",\n    schema={\"type\": \"string\"},\n    role=\"Read api/index.ts\",\n)\nweb_agent = agent(\n    \"Read web/index.ts in the workspace and return only the exact string literal returned by its exported function. Do not modify any files.\",\n    schema={\"type\": \"string\"},\n    role=\"Read web/index.ts\",\n)\n\napi_reply, web_reply = await parallel([api_agent, web_agent], lambda a: a)\n\nprint(f\"api/index.ts: conversation_id={api_agent.conversation_id} reply={api_reply}\")\nprint(f\"web/index.ts: conversation_id={web_agent.conversation_id} reply={web_reply}\")\n```"
+                      }
+                    ]
+                  },
+                  "status": "CORTEX_STEP_STATUS_DONE"
+                }
+              },
+              {
+                "agent": {
+                  "conversationId": "00000000-0000-4000-8000-000000000002",
+                  "title": "Read api/index.ts",
+                  "subtitle": "self"
+                }
+              },
+              {
+                "agent": {
+                  "conversationId": "00000000-0000-4000-8000-000000000003",
+                  "title": "Read web/index.ts",
+                  "subtitle": "self"
+                }
+              },
+              {
+                "step": {
+                  "renderInfo": {
+                    "icon": "terminal",
+                    "titleParts": [
+                      {
+                        "text": "Output"
+                      },
+                      {
+                        "badge": {
+                          "label": "2 lines"
+                        }
+                      }
+                    ],
+                    "contentBlocks": [
+                      {
+                        "terminal": {
+                          "output": "api/index.ts: conversation_id=00000000-0000-4000-8000-000000000002 reply=api-v1\nweb/index.ts: conversation_id=00000000-0000-4000-8000-000000000003 reply=web-v1\n"
+                        }
+                      }
+                    ]
+                  },
+                  "status": "CORTEX_STEP_STATUS_DONE"
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}
