@@ -5,8 +5,9 @@ import (
 	"syscall"
 )
 
-// File identity supports in-process refusal backoffs. Without a boot identifier,
-// the persisted verification cache remains disabled on macOS.
+// File identity supports in-process refusal backoffs and in-process
+// verification reuse (agy-reader#wsqy). Without a boot identifier, the
+// persisted verification cache remains disabled on macOS.
 func BootID() string { return "" }
 
 func verificationStat(info os.FileInfo) (File, bool) {
