@@ -1,0 +1,203 @@
+syntax = "proto3";
+
+package exa.project_pb;
+
+import "google/protobuf/timestamp.proto";
+
+import "third_party/jetski/codeium_common_pb/codeium_common.proto";
+
+message Resource {
+  oneof type {
+    string folder_uri = 1;
+
+    Google3 google3 = 2;
+
+    GitFolder git_folder = 3;
+
+    RemoteResource remote_resource = 4;
+  }
+}
+
+message Google3 {
+  ForkType fork_type = 1;
+
+  enum ForkType {
+    FORK_TYPE_UNSPECIFIED = 0;
+
+    FORK_TYPE_PIPER = 1;
+
+    FORK_TYPE_JJ = 2;
+
+    FORK_TYPE_FIG = 3;
+  }
+}
+
+message GitFolder {
+  reserved 4 to 7;
+
+  reserved "icon_url", "display_name", "resource_type", "resource_id";
+
+  string folder_uri = 1;
+
+  string default_branch = 2;
+
+  bool allow_write = 3 [deprecated = true];
+}
+
+message RemoteResource {
+  string type = 1;
+
+  string resource_id = 2;
+
+  string display_name = 3;
+
+  string icon_url = 4;
+
+  string url = 5;
+
+  optional bool is_private = 6;
+
+  string default_branch = 7;
+}
+
+message ConversationIds {
+  repeated string ids = 1;
+}
+
+message ProjectConversation {
+  string conversation_id = 1;
+
+  string environment_id = 2;
+}
+
+message ProjectConversations {
+  repeated ProjectConversation conversations = 1;
+}
+
+message Resources {
+  repeated Resource resources = 1;
+}
+
+message Environment {
+  string id = 1;
+
+  string name = 2;
+
+  Resources resources = 3;
+}
+
+message Environments {
+  repeated Environment environments = 1;
+}
+
+message PermissionGrants {
+  reserved 1;
+
+  exa.codeium_common_pb.PermissionGrantsConfig permission_grants = 2;
+
+  bool v2_migrated = 3;
+
+  bool v2_ge_cleanup_done = 4;
+}
+
+message SecurityPluginSettings {
+  Cli cli = 1;
+
+  Vetted vetted = 2;
+
+  message Cli {
+    bool enabled = 1;
+  }
+
+  message Vetted {
+    bool enabled = 1;
+  }
+}
+
+message ProjectSettings {
+  exa.codeium_common_pb.AgentSettingPolicy file_access_policy = 1;
+
+  exa.codeium_common_pb.AgentSettingPolicy internet_policy = 2;
+
+  optional bool sandbox_mode = 3;
+
+  exa.codeium_common_pb.CascadeCommandsAutoExecution auto_execution_policy = 4;
+
+  exa.codeium_common_pb.ArtifactReviewMode artifact_review_mode = 5;
+
+  bool enable_permissioned_github = 6 [deprecated = true];
+
+  optional string shell_setup_script = 7;
+
+  exa.codeium_common_pb.AgentPermissionPreset permission_preset = 8;
+
+  map<string, SecurityPluginSettings> security_plugins = 9;
+}
+
+message Project {
+  reserved 3, 4, 5;
+
+  string id = 1;
+
+  string name = 2;
+
+  ProjectConversations project_conversations = 8 [deprecated = true];
+
+  Resources project_resources = 6;
+
+  Environments environments = 7;
+
+  PermissionGrants permission_grants = 9;
+
+  ProjectSettings settings = 10;
+
+  google.protobuf.Timestamp updated_at = 11 [deprecated = true];
+
+  optional bool is_workspace_only = 12;
+
+  optional bool archived = 13;
+
+  BackendType backend_type = 14;
+
+  CoordinatorConfig coordinator = 15;
+
+  SidecarProjectConfig sidecar = 16;
+}
+
+message SidecarProjectConfig {
+  string sidecar_id = 1;
+}
+
+message CoordinatorConfig {
+  string goal = 1;
+
+  string icon = 2;
+
+  string color = 3;
+
+  string instructions = 4;
+}
+
+enum FolderType {
+  FOLDER_TYPE_UNSPECIFIED = 0;
+
+  FOLDER_TYPE_NORMAL_FOLDER = 1;
+
+  FOLDER_TYPE_GIT_FOLDER = 2;
+
+  FOLDER_TYPE_GOOGLE3_FOLDER = 3;
+
+  FOLDER_TYPE_NON_EXISTENT = 4;
+}
+
+enum BackendType {
+  BACKEND_TYPE_UNSPECIFIED = 0;
+
+  BACKEND_TYPE_LOCAL = 1;
+
+  BACKEND_TYPE_REMOTE_AICODE = 2;
+
+  BACKEND_TYPE_REMOTE_ENTERPRISE = 3;
+
+  BACKEND_TYPE_REMOTE_CONTROL = 4;
+}
