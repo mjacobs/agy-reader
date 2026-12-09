@@ -1,4 +1,5 @@
-PKGS := ./...
+# Keep local Go experiments under tmp/ out of the reader's checks.
+PKGS := . ./cmd/... ./internal/...
 BIN := bin/agy-reader
 CMD := ./cmd/agy-reader
 PREFIX ?= /usr/local
@@ -29,7 +30,7 @@ vet:
 	go vet $(PKGS)
 
 lint:
-	golangci-lint run
+	golangci-lint run $(PKGS)
 
 test:
 	go test $(PKGS)

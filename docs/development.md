@@ -4,9 +4,11 @@
 
 The Linux audit-script tests also need Bash and Python 3. `make check` runs
 formatting, Go vet/tests, the Python maintenance tests, and a build.
+Use `make test` to test the reader's Go packages when the checkout contains
+scratch programs under `tmp/`.
 
 ```bash
-go test ./...
+make test
 make maintenance-test # Python maintenance tests, including exact schema gzip verification
 ```
 
