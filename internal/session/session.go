@@ -149,14 +149,18 @@ func FetchCandidates(ctx context.Context, client *daemon.Client, root string, s 
 // mismatch or a failed shared CLI server, through other candidate daemons.
 //
 // err is the outcome of the returned trajectory, and from is the client that
-// answered it. own is the outcome of the fetch through the endpoint and
-// credential client holds on return, with its reply evidence (daemon.Served).
-// They differ only when a standalone session served the conversation after
-// the shared CLI server failed it: from is then that session, err is nil, and
-// own keeps the shared server's own error, which says whether it served the
-// conversation with its credential (agy-reader#8d4y, agy-reader#2wzn). After
-// a content mismatch, client itself moves to the daemon that served, so from
-// is client and own is err.
+// answered it. own is the outcome of the first fetch, through the endpoint and
+// credential client held when called, with its reply evidence (daemon.Served).
+// It differs from err only when another daemon served the conversation: a
+// standalone session after the shared CLI server failed it, or after the first
+// daemon returned a copy that did not match the source (a content mismatch).
+// own then keeps the first daemon's own error, which says whether it served
+// the conversation with its credential (agy-reader#8d4y, agy-reader#2wzn,
+// agy-reader#zqm3). After a shared-server failure from is that session and
+// client is unchanged. After a content mismatch, client itself moves to the
+// daemon that served (*client is overwritten), so from is client, which no
+// longer holds the endpoint and credential own belongs to: a caller that needs
+// that identity takes it before the call.
 func FetchCandidatesContext(ctx context.Context, client *daemon.Client, root string, s discovery.Session, pinned bool, candidates func(context.Context, string) []discovery.Connection) (traj *daemon.Trajectory, from *daemon.Client, own, err error) {
 	traj, err = Fetch(ctx, client, s)
 	var contentErr *CompletenessError
@@ -187,7 +191,7 @@ func FetchCandidatesContext(ctx context.Context, client *daemon.Client, root str
 		if nextErr == nil {
 			if incomplete {
 				*client = *next
-				return recovered, client, nil, nil
+				return recovered, client, err, nil
 			}
 			return recovered, next, err, nil
 		}

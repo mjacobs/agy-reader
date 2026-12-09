@@ -435,6 +435,10 @@ func TestWatchHeldRefusalDoesNotHideDeadDaemon(t *testing.T) {
 		t.Fatalf("reachable daemon treated as idle on a held tick:\n%s", logs.String())
 	}
 	srv.Close()
+	// The idle timeout equals the interval, so a root expires on its second
+	// counted poll (agy-reader#kgvv). An earlier counted poll makes this one
+	// the expiring poll.
+	w.IdleTicks = 1
 	if !w.Tick() || w.ConsecutiveFailures != 1 {
 		t.Fatalf("held source hid a dead daemon (failures=%d):\n%s", w.ConsecutiveFailures, logs.String())
 	}
@@ -770,6 +774,10 @@ func TestWatchDirectReverseProxyReportingRefusedDaemonIsIdle(t *testing.T) {
 	var logs bytes.Buffer
 	w := heldWatcher(t, root, srv.URL, &logs)
 	w.IdleTimeout = time.Second
+	// The idle timeout equals the interval, so a root expires on its second
+	// counted poll (agy-reader#kgvv). An earlier counted poll makes this one
+	// the expiring poll.
+	w.IdleTicks = 1
 	if !w.Tick() || w.ConsecutiveFailures != 1 {
 		t.Fatalf("reverse proxy reporting a refused daemon not counted as idle (failures=%d):\n%s", w.ConsecutiveFailures, logs.String())
 	}
@@ -928,12 +936,18 @@ func TestAnswerQuotesRefusalClassification(t *testing.T) {
 // token, and refuses the ids in refuse with HTTP 401 whatever the token. With
 // openListing, it answers the GetAllCascadeTrajectories listing without
 // checking the token; otherwise the listing needs the token too.
+//
+// rejectFirstLoads refuses that many LoadTrajectory requests, counted across
+// all conversations, with HTTP 401 whatever the token, and then serves as
+// usual: a daemon whose token is accepted again after a quick start-up refusal.
 type tokenDaemon struct {
-	token       string
-	openListing bool
-	refuse      []string
-	listings    atomic.Int64
-	refusals    atomic.Int64
+	token            string
+	openListing      bool
+	refuse           []string
+	rejectFirstLoads int64
+	listings         atomic.Int64
+	refusals         atomic.Int64
+	loads            atomic.Int64
 }
 
 func (d *tokenDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -946,7 +960,8 @@ func (d *tokenDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	checkToken := !listing || !d.openListing
-	if checkToken && r.Header.Get(daemon.CSRFHeader) != d.token || slices.Contains(d.refuse, req.CascadeID) {
+	earlyRefusal := strings.HasSuffix(r.URL.Path, "/LoadTrajectory") && d.loads.Add(1) <= d.rejectFirstLoads
+	if checkToken && r.Header.Get(daemon.CSRFHeader) != d.token || slices.Contains(d.refuse, req.CascadeID) || earlyRefusal {
 		d.refusals.Add(1)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -1000,6 +1015,65 @@ func TestWatchProxiedOpenListingExitsWhenEveryFetchIsRejected(t *testing.T) {
 		t.Fatalf("watcher exited after %d rejected polls, want 3:\n%s", n, s)
 	}
 	t.Logf("exited %.1fs after start", elapsed.Seconds())
+}
+
+// agy-reader#kgvv, the review's scenario at a smaller scale (1s for the
+// review's 30s): one supported conversation, a pinned daemon and token reached
+// through HTTP_PROXY, a listing that answers at once, and one quick HTTP 401 on
+// the first LoadTrajectory before the same token is accepted. The interval
+// equals the idle timeout, so the first rejected poll used to be credited the
+// whole timeout and ended the watch before a second fetch. Matt's option 2: an
+// interval at least as long as the timeout still gets a second poll.
+func TestWatchProxiedFirstRejectionGetsSecondPollWhenIntervalReachesTimeout(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	seedPB(t, root, "conversations", "only", time.Now().Add(-time.Minute))
+	d := &tokenDaemon{token: "valid", openListing: true, rejectFirstLoads: 1}
+	proxy := httptest.NewServer(d)
+	t.Cleanup(proxy.Close)
+
+	logs, exited := startWatchCLI(t, proxiedWatchEnv(proxy.URL, "ANTIGRAVITY_CSRF_TOKEN=valid"),
+		"--root", root, "--watch-interval=1s", "--watch-idle-timeout=1s")
+	waitForLog(t, logs, exited, "the second poll to sync the conversation", func(s string) bool {
+		return strings.Contains(s, "synced only")
+	})
+	s := logs.String()
+	if n := strings.Count(s, "authentication failed; sync blocked"); n != 1 {
+		t.Fatalf("saw %d rejected polls before the sync, want exactly the first:\n%s", n, s)
+	}
+	if strings.Contains(s, "exiting") {
+		t.Fatalf("watcher gave up while the daemon accepted the token again:\n%s", s)
+	}
+	if got := d.refusals.Load(); got != 1 {
+		t.Fatalf("daemon refused %d requests, want only the first LoadTrajectory:\n%s", got, s)
+	}
+}
+
+// agy-reader#kgvv: the second poll is a guarantee, not a new way to run
+// forever. When every fetch keeps being rejected and the interval equals the
+// idle timeout, the watch exits after exactly two rejected polls.
+func TestWatchProxiedRejectedEveryPollExitsAfterTwoWhenIntervalReachesTimeout(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	seedPB(t, root, "conversations", "only", time.Now().Add(-time.Minute))
+	d := &tokenDaemon{token: "fresh-token", openListing: true}
+	proxy := httptest.NewServer(d)
+	t.Cleanup(proxy.Close)
+
+	logs, exited := startWatchCLI(t, proxiedWatchEnv(proxy.URL, "ANTIGRAVITY_CSRF_TOKEN=expired-token"),
+		"--root", root, "--watch-interval=1s", "--watch-idle-timeout=1s")
+	select {
+	case <-exited:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("watcher kept running 15s after start with a 1s idle timeout while every fetch was rejected:\n%s", logs.String())
+	}
+	s := logs.String()
+	if !strings.Contains(s, "daemon rejected authentication for ~1s") || !strings.Contains(s, "all roots idle for ~1s") {
+		t.Fatalf("exit not caused by the rejected credential at the idle timeout:\n%s", s)
+	}
+	if n := strings.Count(s, "authentication failed; sync blocked"); n != 2 {
+		t.Fatalf("watcher exited after %d rejected polls, want 2:\n%s", n, s)
+	}
 }
 
 // agy-reader#qv0r: a conversation the daemon refuses while serving another

@@ -35,6 +35,23 @@
 
 ### Fixed
 
+- `--watch` no longer exits after its idle timeout when a shared CLI server
+  refuses one conversation with HTTP 401 and returns a stale copy of another
+  that a standalone `agy` session then supplies. Before, the poll credited the
+  standalone session instead of the shared server, so the server's 401 was not
+  remembered as specific to its conversation and the next polls counted it
+  toward the idle timeout, although the server had just answered with the
+  same endpoint and token. The server's own reply now counts, as it already
+  did when the server failed with an error; a server whose replies carried no
+  conversation is judged as before (agy-reader#zqm3).
+- `--watch` with an interval at least as long as `--watch-idle-timeout` (for
+  example `--watch-interval=30s --watch-idle-timeout=30s`) no longer exits on
+  its first rejected or unreachable poll. Before, that poll was credited the
+  whole timeout at once, so one quick HTTP 401 at start-up ended the watch
+  before a second fetch, even if the daemon accepted the same token again
+  seconds later. A root now needs two idle polls in a row, so the edge case
+  gets one more poll. With an interval shorter than the timeout, such as the
+  installed service's 30 s and 5 m, nothing changes (agy-reader#kgvv).
 - `--watch` no longer re-reads every stale conversation each poll while the
   daemon rejects its credential. Before, each poll read every unsynced
   conversation database twice and then failed it with HTTP 401; on one

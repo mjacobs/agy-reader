@@ -17,7 +17,9 @@ connection-refused logs once per failure streak and the loop retries on the
 next tick; a root whose daemon is down (e.g. the IDE is closed) simply waits.
 SIGINT or SIGTERM drains in-flight work and exits cleanly. With
 `--watch-idle-timeout` set, the process exits only once **every** root's
-daemon has been idle that long.
+daemon has been idle that long. A root is never idle after a single poll: when
+the interval is at least the timeout, it still gets a second poll before the
+process exits (agy-reader#kgvv).
 
 Only one watch process syncs a session root at a time. It holds an operating
 system lock on `<root>/.agy-reader-watch.lock` until it exits. An overlapping
@@ -282,9 +284,13 @@ binary reply with an empty trajectory (whatever record totals it states), does
 not count, and neither does a source the reader refuses after only loading it,
 such as one with an empty persisted identity. A copy that an isolated agy
 verifies counts only by the daemon's own replies to that fetch. A conversation
-that a standalone session serves after the shared CLI server failed it counts
-only by the shared server's own replies: if the shared server returned the
-conversation before its failure, it served it; if it only failed, it did not.
+that a standalone session serves after the shared CLI server failed it, or
+returned a copy that did not match the source, counts only by the shared
+server's own replies: if the shared server returned the conversation before its
+failure or even a stale copy of it, it served it; if it only failed or returned
+nothing, it did not. After a mismatch the standalone session also becomes the
+endpoint for the rest of that poll, and its own success and refusals are judged
+with its own endpoint and token (agy-reader#zqm3).
 The compact binary reply's conversation identity counts even when its header
 carries a field this reader does not know.
 
@@ -316,6 +322,19 @@ shows the daemon is reachable; it does not clear a rejected credential.
   credential was revoked until a conversation changes and the fetch is refused.
   Until then the watch keeps running, as it did before rejections counted
   toward the idle timeout.
+- Two stores can share one daemon and credential, for example the same pinned
+  `ANTIGRAVITY_DAEMON_URL` and `ANTIGRAVITY_CSRF_TOKEN` through a forward
+  proxy, and each store tracks rejection on its own (agy-reader#17vx). A store
+  with nothing to fetch, such as an empty one, sends no fetch the daemon could
+  refuse. Through the proxy its idle check sends only the listing, which the
+  proxy or daemon may answer without checking the credential, so that check
+  leaves the store's failure count at zero and the store never goes idle. The other store's
+  refused fetches reach the idle timeout, but the process exits only once
+  every store is idle, so it keeps polling and keeps sending those refused
+  fetches until a conversation changes in the quiet store or you stop it.
+  It is kept because letting one store's rejection idle the other would end a
+  watch that keeps running today, which is how the watch behaved before
+  rejections counted toward the idle timeout.
 - If the credential is revoked while only forbidden-only conversations need
   fetching, the watch keeps running, because their refusals look the same as
   before. It notices once another conversation is refused, or discovery finds
@@ -331,6 +350,17 @@ shows the daemon is reachable; it does not clear a rejected credential.
   conversation is refused exits after its idle timeout.
 - With a rejected credential, each poll sends one refused request per
   conversation that needs fetching, until the idle timeout.
+- A store that lists no readable conversation because it cannot read its
+  conversation entries, for example a `conversations` folder without search
+  permission, never goes idle (agy-reader#p40a). Each poll logs the discovery
+  error and returns before it contacts the daemon, and it clears the failure
+  count, so a daemon that has stopped does not end the watch even with
+  `--watch-idle-timeout` set. It is kept because the store may become readable
+  and the watch then resumes syncing without a restart, and because counting
+  these polls toward the idle timeout would end a watch that keeps running
+  today. Fix the permission, or stop the watcher yourself. A store that still
+  lists at least one readable conversation is not affected: it reaches the
+  daemon check as usual.
 - While a default store's lock file is read-only, its idle check for a directly
   reachable daemon only opens a TCP connection, so a daemon that rejects the
   credential keeps that store from going idle.

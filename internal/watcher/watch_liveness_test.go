@@ -76,7 +76,8 @@ func oneTick(t *testing.T, w *Watcher, logs *bytes.Buffer) (expired bool, synced
 // a standalone session or the isolated verifier, does not count toward the
 // idle timeout, also when the same poll was refused or then found its daemon
 // unreachable. A poll that syncs nothing still counts. The idle timeout is one
-// poll, so a poll that counts expires the root.
+// poll and an earlier poll already counted (agy-reader#kgvv: no root expires on
+// its first counted poll), so a poll that counts expires the root.
 func TestPollThatSyncsKeepsWatchRunning(t *testing.T) {
 	type row struct {
 		name       string
@@ -234,6 +235,9 @@ func TestPollThatSyncsKeepsWatchRunning(t *testing.T) {
 			isolateTestHome(t)
 			var logs bytes.Buffer
 			w := tc.setup(t, &logs)
+			// An earlier poll counted, so this one is the second the idle rule
+			// needs. A poll that does not count resets the streak to zero.
+			w.IdleTicks = 1
 			expired, synced := oneTick(t, w, &logs)
 			if synced != tc.wantSynced {
 				t.Fatalf("synced %d conversation(s), want %d\n%s", synced, tc.wantSynced, logs.String())

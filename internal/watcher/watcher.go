@@ -210,6 +210,16 @@ func pollCountsTowardIdle(synced, consecutiveFailures int) bool {
 	return synced == 0 && consecutiveFailures > 0
 }
 
+// minIdlePolls is how many consecutive counted polls a root needs before it can
+// expire. Each counted poll is credited one interval, so an interval at least
+// as long as the idle timeout used to expire the root on its first counted
+// poll, before any second request could show the daemon recovered, for example
+// after one quick rejection at startup (agy-reader#kgvv, Matt's option 2: "Go
+// with option 2, as the December 8 comment recommends"). Requiring two polls
+// changes nothing when the interval is shorter than the timeout, which already
+// needs at least two, and only keeps watch running longer otherwise.
+const minIdlePolls = 2
+
 func (w *Watcher) UpdateIdle(idle bool) (idleExpired bool) {
 	if !idle {
 		w.IdleTicks = 0
@@ -220,7 +230,7 @@ func (w *Watcher) UpdateIdle(idle bool) (idleExpired bool) {
 	if w.IdleTimeout <= 0 {
 		return false
 	}
-	if time.Duration(w.IdleTicks)*w.Interval >= w.IdleTimeout {
+	if w.IdleTicks >= minIdlePolls && time.Duration(w.IdleTicks)*w.Interval >= w.IdleTimeout {
 		if !w.IdleExpired {
 			if w.AuthBlocked {
 				w.Logger.Printf("watch: daemon rejected authentication for ~%s; root is idle (still polling; the process exits once every root is idle)", w.IdleTimeout)
@@ -648,6 +658,12 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			}
 		}
 		endpoint := client.BaseURL
+		// key and proxied name the endpoint and credential that make this
+		// fetch's first request. A content mismatch can move client to a
+		// standalone session before the fetch returns (*client = *next), so they
+		// are taken here and not from client afterwards (agy-reader#zqm3).
+		key := refusalKey(client)
+		proxied := daemon.ClientProxied(client)
 		var (
 			traj     *daemon.Trajectory
 			from     *daemon.Client
@@ -670,28 +686,35 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			}
 			traj, from, own, err = session.FetchCandidatesContext(ctx, client, root, s, pinned, discoverRecoveryConnections)
 		}
-		key := refusalKey(client)
-		proxied := daemon.ClientProxied(client)
-		// answer is what this client's endpoint and credential got for this
+		// answer is what the endpoint and credential in key got for this
 		// fetch, carrying its reply evidence (daemon.Served). A standalone
 		// session that served the conversation after the shared server
-		// failed it (agy-reader#8d4y, #2wzn), an isolated agy that verifies a
+		// failed it or returned a copy that did not match the source
+		// (agy-reader#8d4y, #2wzn, #zqm3), an isolated agy that verifies a
 		// copy, and a capture that fails to save locally after the daemon
 		// served the trajectory (agy-reader#zf7k) do not change it.
 		answer := own
-		// credit records answer's evidence for this client before any branch
-		// below can postpone the conversation (agy-reader#18d3). Only this
-		// client's own answer releases a forbidden-only conversation
+		// credit records an answer's evidence for the endpoint and credential
+		// that gave it, before any branch below can postpone the conversation
+		// (agy-reader#18d3). Only the answer of the endpoint and credential
+		// that was asked releases a forbidden-only conversation
 		// (agy-reader#x9w6r).
-		credit := func() {
-			if daemon.Served(answer) {
+		credit := func(outcome error, identity authRefusal) {
+			if daemon.Served(outcome) {
 				tickContactedDaemon = true
 				tickAuthenticated = true
-				served[key] = true
+				served[identity] = true
 				forbidden.release(s.PBPath)
 			}
 		}
-		credit()
+		credit(answer, key)
+		// After a content mismatch a standalone session may have served the
+		// conversation and become client. Its own success credits its own
+		// endpoint and credential, as before, beside the first daemon's reply
+		// above (agy-reader#zqm3).
+		if moved := refusalKey(client); err == nil && moved != key {
+			credit(nil, moved)
+		}
 		if err == nil && from != client {
 			reason += " via standalone session " + from.BaseURL
 		}
@@ -722,7 +745,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			if !daemon.Served(answer) {
 				// The capture's own requests are evidence too.
 				answer = err
-				credit()
+				credit(answer, key)
 			}
 		}
 		authErr := errors.Is(err, daemon.ErrAuthentication)
