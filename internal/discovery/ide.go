@@ -198,31 +198,38 @@ func DiscoverCSRFToken(root string) string {
 // DiscoverCSRFTokenForURL binds discovered credentials to the selected endpoint,
 // including when the URL was pinned explicitly. Tokens are never logged.
 func DiscoverCSRFTokenForURL(root, baseURL string) string {
+	token, _ := DiscoverCredentialForURL(root, baseURL)
+	return token
+}
+
+// DiscoverCredentialForURL also reports when the credential came from a
+// verified shared CLI server, so long-lived clients can invalidate it.
+func DiscoverCredentialForURL(root, baseURL string) (token string, shared bool) {
 	if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN")); v != "" {
-		return v
+		return v, false
 	}
 	if DetectSurface(root) != SurfaceIDE {
 		if baseURL == "" {
-			return ""
+			return "", false
 		}
 		// The shared server's token goes only to the exact address it was
 		// verified on: "localhost" may reach another service over IPv6.
 		if shared, ok, _ := SharedServerConnection(root); ok && SameNumericEndpoint(baseURL, shared.BaseURL) {
-			return shared.Token
+			return shared.Token, true
 		}
 		_, token := discoverCLIEndpoint(root, baseURL)
-		return token
+		return token, false
 	}
 	logsDir, err := IDELogsDir()
 	if err != nil {
-		return ""
+		return "", false
 	}
 	port, pid, err := readIDEEndpoint(logsDir)
 	base := "http://127.0.0.1:" + port
 	if baseURL != "" && (err != nil || !sameLocalEndpoint(baseURL, base)) {
-		return ""
+		return "", false
 	}
-	return ideCSRFToken(root, logsDir, base, pid)
+	return ideCSRFToken(root, logsDir, base, pid), false
 }
 
 func ideCSRFToken(root, logsDir, base string, pid int) string {

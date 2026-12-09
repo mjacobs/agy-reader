@@ -46,14 +46,9 @@ func NewDaemonClient(root string, conn discovery.Connection) *daemon.Client {
 	c := daemon.NewClient(conn.BaseURL)
 	c.CSRFToken = conn.Token
 	c.Shared = conn.Shared
-	if c.CSRFToken == "" && strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN")) == "" {
-		if shared, ok, _ := discovery.SharedServerConnection(root); ok && discovery.SameNumericEndpoint(conn.BaseURL, shared.BaseURL) {
-			c.CSRFToken, c.Shared = shared.Token, true
-			return c
-		}
-	}
 	if c.CSRFToken == "" {
-		c.CSRFToken = discovery.DiscoverCSRFTokenForURL(root, conn.BaseURL)
+		token, shared := discovery.DiscoverCredentialForURL(root, conn.BaseURL)
+		c.CSRFToken, c.Shared = token, c.Shared || shared
 	}
 	return c
 }
@@ -186,7 +181,9 @@ func FetchCandidatesContext(ctx context.Context, client *daemon.Client, root str
 		}
 		attempts++
 		next := NewDaemonClient(root, conn)
-		recovered, nextErr := Fetch(ctx, next, s)
+		attemptCtx, cancel := context.WithTimeout(ctx, next.HTTP.Timeout)
+		recovered, nextErr := Fetch(attemptCtx, next, s)
+		cancel()
 		if nextErr == nil {
 			if incomplete {
 				*client = *next

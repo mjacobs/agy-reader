@@ -137,9 +137,9 @@ func (w *Watcher) Tick() (idleExpired bool) {
 	if holds, dropped := w.confirmSharedServer(); holds {
 		haveScannedToken = true
 	} else if dropped {
-		// The shared server just went away: a standalone session may be
-		// running, so look for it now rather than idling a poll.
-		if next, moved := RediscoverDaemonConnectionContext(ctx, w.Root, "", w.Logger); moved && !next.Shared {
+		// Look for a standalone session or a replacement shared server
+		// now rather than idling a poll.
+		if next, moved := RediscoverDaemonConnectionContext(ctx, w.Root, "", w.Logger); moved {
 			w.BaseURL = next.BaseURL
 			w.Client = session.NewDaemonClient(w.Root, next)
 			haveScannedToken = w.Client.CSRFToken != ""
@@ -153,8 +153,8 @@ func (w *Watcher) Tick() (idleExpired bool) {
 		return w.UpdateIdle(true)
 	}
 	if !haveScannedToken {
-		if token := discovery.DiscoverCSRFTokenForURL(w.Root, w.BaseURL); token != "" {
-			w.Client.CSRFToken = token
+		if token, shared := discovery.DiscoverCredentialForURL(w.Root, w.BaseURL); token != "" {
+			w.Client.CSRFToken, w.Client.Shared = token, shared
 		}
 	}
 	if w.AuthBlocked && (w.Client.BaseURL != priorURL || w.Client.CSRFToken != priorToken) {

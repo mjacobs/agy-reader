@@ -179,9 +179,9 @@ A session attached to the server still starts a local language server of its
 own, but that server holds none of the session's conversations and rejects the
 shared server's token. Discovery skips a session whose log says it attached.
 Sessions started apart from the server remain candidates when a conversation
-fetched from the server is incomplete. A conversation that is on no disk yet
-and that the server cannot serve is asked of those sessions too, for at most
-5 seconds each.
+fetched from the server is incomplete. For a saved conversation, each recovery
+attempt shares one 30-second deadline across its requests. For a conversation
+that is still only in memory, each standalone session gets up to 5 seconds.
 
 If you pin `ANTIGRAVITY_DAEMON_URL` to the server's address, written as an IP
 address such as `http://127.0.0.1:41767`, the reader sends the published token
@@ -195,11 +195,12 @@ The watcher confirms the shared server once per poll, just before syncing. When
 it cannot, it stops sending the server's token. An unpinned watcher also drops
 the address and looks for another daemon; one pinned with
 `ANTIGRAVITY_DAEMON_URL` keeps trying the pinned address, without the token
-unless `ANTIGRAVITY_CSRF_TOKEN` supplies one. If the server stops after that
-check and another program takes its port within the same poll, that program can
-still receive the token. A shared server that keeps returning an outdated copy
-of a conversation is asked again on each poll before a standalone session is,
-which slows those polls but does not change what is written.
+unless `ANTIGRAVITY_CSRF_TOKEN` supplies one. The explicit credential is also
+used when the reader tries another daemon through automatic fallback. If the
+server stops after confirmation and another program takes its port within the
+same poll, that program can still receive the token. The watcher still tries
+the shared server first on each poll if it keeps returning an outdated copy.
+That slows the poll, and the reader verifies the copy before writing it.
 
 Only version 1 of `cli-server.json` is accepted. If a later agy changes it,
 discovery falls back to the other methods and `doctor` reports why.
