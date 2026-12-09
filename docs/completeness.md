@@ -11,7 +11,7 @@ partial or same-step stale response.
 
 ## Supported representation
 
-Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510` supports SQLite
+Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt` supports SQLite
 `user_version=1`, the seven known tables and their exact columns, contiguous
 zero-based indices, and `step_format=0`. All persisted protobuf fields and enum
 values must be known, except the declared source-only fields below.
@@ -892,7 +892,9 @@ The default response must equal its supported display projection:
   records, or another error fails. This mapping preserves the entire wrapper;
   it does not synthesize a native failed command or file read. An `INVALID`
   `run_command` that carries `toolSummary` was not rejected for missing it and
-  follows the `cwd1412` rule instead.
+  follows the `cwd1412` rule instead. An `INVALID` `edit_file` rejected for a
+  missing `Path` is described under
+  [Saved shapes the reader refused](#saved-shapes-the-reader-refused-agy-reader5rmg-agy-reader1xmt).
 - A `run_command` call whose permission request was rejected (agy 1.3.1,
   agy-reader#xyfe) is also resultless. agy writes it when a user in review mode
   answers "No, cancel" (or "No, deny" for a subagent's command), and when it
@@ -2202,3 +2204,127 @@ One conversation is still refused: its steps carry an
 pinned schema does not declare. Qualifying it needs a schema overlay from a
 verified desktop protobuf snapshot. Until then the watcher logs the refusal
 once and keeps the older sidecar.
+
+### Retained tool-call argument types (agy-reader#jz9a)
+
+A generic wrapper keeps every argument as text, so `"true"` in the wrapper
+matches both the JSON boolean `true` and the string `"true"` in the retained
+tool call (`metadata.toolCall.argumentsJson`). For the built-in tools below,
+every step whose retained call carries one of these arguments must give it the
+JSON type agy saves, or the conversation is refused, both when verifying and
+in offline export. The tool is the retained call's name; the same argument
+name under any other tool, including a caller-defined field of a structured
+`finish` result, is not typed.
+
+| Tool | Boolean | Number | Object | String |
+| --- | --- | --- | --- | --- |
+| `define_subagent` | `EnableMCPTools`, `EnableSubagentTools`, `EnableWriteTools` | | | |
+| `read_file` | | `StartLine`, `EndLine` | | |
+| `run_command` | `BypassSandbox`, `IsDaemon` | `WaitMsBeforeAsync` | | |
+| `run_workflow` | | `WaitMsBeforeAsync` | | |
+| `schedule` | `IsDaemon` | `DurationSeconds` | | |
+| `search_web` | | | | `query`, `domain` |
+| `swarm` | `all` | | | |
+| `write_file` | `Append`, `Overwrite` | | `ArtifactMetadata` | |
+
+The same holds for the retained call of a native step embedded in the
+wrapper, which is what the daemon presents. A retained call that is absent or
+not a JSON object is left to each shape's own checks. Arguments not listed
+keep the text comparison.
+
+### Saved shapes the reader refused (agy-reader#5rmg, agy-reader#1xmt)
+
+Each conversation below was refused at one step, so the watcher held it and
+kept its older sidecar (or none). The `savedshapes5rmg1xmt` profile qualifies
+both shapes, so the sidecar profile changes once and held conversations are
+tried again after the new reader is installed.
+
+- **An `edit_file` call rejected for a missing `Path`** (Antigravity desktop,
+  agy-reader#5rmg). The model sent an ordered `Edits` list and no `Path`. The
+  daemon records an `INVALID` generic wrapper with no result, and presents it
+  unchanged, as for the rejected `run_command` above. The reader used to
+  refuse it as `unsupported generic wrapper`, because it accepted an
+  `INVALID` wrapper only for `run_command`, `view_file`, `write_to_file`,
+  `generate_image` and `send_message`. It now accepts exactly this step: tool
+  source `BUILTIN`, history `PENDING, INVALID`, no hook result, no field
+  beyond the type, status, metadata, error and wrapper, the error
+  `invalid arguments:\n- missing property 'Path'` as both short and full text,
+  and `Edits` as the only argument, repeated by the retained tool call. The
+  retained `Edits` must be a JSON list holding at least one object with a
+  JSON string `Target` and a JSON string `Replacement` and nothing else; their
+  text may be anything, and no file path is involved. A call that has `Path` or `toolSummary`, any
+  other argument, another error, status or history, or a result stays refused.
+
+- **An artifact created with `RequestFeedback` true** (agy 1.5.26, agy-reader#1xmt).
+  A short CLI conversation (seven steps, all `DONE`) had a `write_file` call that
+  wrote a plan into the conversation's brain directory. Its `ArtifactMetadata`
+  asked for feedback (`RequestFeedback` true, `UserFacing` true and a summary),
+  and the call passed `Overwrite` true although the file did not exist, so the
+  `FileEdit` payload has the kind `CREATE`. The daemon presents it as a created
+  file with `isArtifactFile`, and keeps `requestFeedback` and `userFacing` in
+  `artifactMetadata`. The reader had accepted feedback only on an overwrite, so
+  it refused the step, and with it the conversation, as `unsupported 1.4.3 tool
+  projection`. It now also accepts feedback on a creation that matches the saved
+  one in every respect but its location: the call holds exactly
+  `ArtifactMetadata`, `Content`, `Overwrite` true and `Path`, the path repeats
+  the payload's, and the metadata has feedback on, user facing on and a
+  nonempty summary, each repeated in the retained call and the payload. The
+  path may be any path: the reader does not check that it lies in a brain
+  directory or names a plan. The retained call must keep `Overwrite` as the
+  JSON boolean `true` and `ArtifactMetadata` as a JSON object, as agy saved
+  them; the string `"true"` or the object's text as a string is refused
+  (agy-reader#jz9a). An edit that asks for feedback, a creation with `Append`,
+  another argument, `Overwrite` absent or false, an empty summary or a
+  creation that is not user facing stays refused.
+
+### CLI web searches in agy 1.5.26 and 1.5.27 (agy-reader#vmek)
+
+Every CLI conversation with a `search_web` step was refused as `unsupported
+search_web projection`, so the watcher wrote no verified sidecar for it and
+offline export refused it. The `acptools1518` rule expects the result text
+of a T3 Code or desktop search, which opens with the `Created At` and
+`Completed At` lines. A CLI search saves no timestamp lines, so the rule
+refused even a plain search with documents. The `clisearch1526` profile
+qualifies the CLI shapes observed in the local store: 52 steps in four
+conversations written by agy 1.5.26 and 1.5.27, and a failed search with a
+domain filter that agy 1.5.28 saved later. A control replay through agy
+1.5.27 and a sweep through 1.5.28 presented them identically. The ACP and
+desktop rule is unchanged and still applies to any result with timestamp lines.
+
+- **A completed search.** The step holds only its type, status, metadata and
+  wrapper, with tool source `BUILTIN` and history `PENDING, RUNNING, DONE`.
+  The call has `query` and optionally a nonempty `domain`, and nothing else.
+  The retained tool call repeats both as JSON strings. The `SearchWeb` payload repeats the
+  query and the domain, has a nonempty summary and the Gemini provider
+  (`THIRD_PARTY_WEB_SEARCH_PROVIDER_GEMINI`, no other provider field), and may
+  hold no web documents. Each document has exactly an ID, a URL and a title,
+  all nonempty, and its ID equals its URL. The output link is a file URI whose
+  clean path ends in
+  `brain/<conversation>/.system_generated/steps/<step index>/output.txt`,
+  with both values from the step's own source trajectory record. The result
+  text is exactly `The search for "<query>" returned the following summary:`,
+  a newline, the summary, a blank line and the redirect note. A search that
+  ran 10 seconds or longer opens instead with one line such as
+  `Duration: 12s`. The four observed lines gave whole seconds, within half a
+  second of the time between the step's saved start and completion; the
+  reader requires a whole number of at least 10 seconds within one second of
+  that time. Without the line, that time must be under 11 seconds (the
+  longest observed was under 10). The title is `Searched`, icon
+  `search`, aggregation key `web`, with the parts `<query>`, or
+  `<domain>`, `for`, `<query>` for a filtered search. The daemon presents a
+  `SEARCH_WEB` step with the payload's query, domain, documents, summary and
+  provider and the search type `SEARCH_WEB_TYPE_WEB`.
+- **A failed search.** Two steps from agy 1.5.26 and one from agy 1.5.28
+  ended with status `ERROR`, history `PENDING, RUNNING, ERROR`, the error
+  `no summary returned from GenerateContent` as both short and full text,
+  the argument `query` and, in the 1.5.28 step, a nonempty `domain`, each
+  repeated as a JSON string by the retained call, and a wrapper result holding
+  only its title: `Searching`, icon `search`, aggregation key `web` and the
+  same parts as a completed search. The daemon presents a `SEARCH_WEB` step
+  with the query, any domain, the web search type and the saved error. Another
+  error, a payload, an output link or result text was not observed and stays
+  refused.
+
+Any other provider, document field, payload field, argument, history or
+result text stays refused. Offline export reconstructs the same steps from
+SQLite. Existing sidecars need verification under the new profile.

@@ -352,15 +352,20 @@ shows the daemon is reachable; it does not clear a rejected credential.
   conversation that needs fetching, until the idle timeout.
 - A store that lists no readable conversation because it cannot read its
   conversation entries, for example a `conversations` folder without search
-  permission, never goes idle (agy-reader#p40a). Each poll logs the discovery
-  error and returns before it contacts the daemon, and it clears the failure
-  count, so a daemon that has stopped does not end the watch even with
-  `--watch-idle-timeout` set. It is kept because the store may become readable
-  and the watch then resumes syncing without a restart, and because counting
-  these polls toward the idle timeout would end a watch that keeps running
-  today. Fix the permission, or stop the watcher yourself. A store that still
-  lists at least one readable conversation is not affected: it reaches the
-  daemon check as usual.
+  permission, does not go idle while the watcher has a daemon address for it
+  (agy-reader#p40a). Each such poll logs the discovery error and returns
+  before it contacts the daemon, and it clears the failure count, so a daemon
+  that has stopped does not end the watch even with `--watch-idle-timeout`
+  set. It is kept because the store may become readable and the watch then
+  resumes syncing without a restart, and because counting these polls toward
+  the idle timeout would end a watch that keeps running today. Fix the
+  permission, or stop the watcher yourself. A store that still lists at least
+  one readable conversation is not affected: it reaches the daemon check as
+  usual. When the watcher has no daemon address for the store at all (no
+  running agy was found and `ANTIGRAVITY_DAEMON_URL` is unset), each poll
+  counts as idle before it reads the store, so `--watch-idle-timeout` still
+  ends the watch, as it did before. Restart the watcher after fixing the
+  permission and starting agy.
 - While a default store's lock file is read-only, its idle check for a directly
   reachable daemon only opens a TCP connection, so a daemon that rejects the
   credential keeps that store from going idle.

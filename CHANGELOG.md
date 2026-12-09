@@ -95,6 +95,31 @@
   is still refused. See
   [the completeness notes](docs/completeness.md#antigravity-desktop-step-shapes-that-held-sidecars-back-agy-readeryakm).
 
+- Two more saved shapes no longer stop a conversation from syncing or
+  exporting (agy-reader#5rmg, agy-reader#1xmt). Antigravity desktop saved an
+  `edit_file` call it had rejected for lacking `Path`, with an `Edits` list as
+  its only argument; the reader refused it as `unsupported generic wrapper`
+  and kept an older sidecar whose attestation was in a previous format.
+  agy 1.5.26 saved a short CLI conversation whose `write_file` created
+  a plan with `RequestFeedback` true in its artifact metadata; the reader had
+  allowed that only on an overwrite and refused it as `unsupported 1.4.3 tool
+  projection`. Each is accepted only as saved: another error, argument, status
+  or tool, or an empty summary, still fails closed. The completeness profile
+  changes once for both, so conversations the watcher held for either shape are
+  tried again after this version is installed, and existing attestations are
+  rechecked under the updated profile. See
+  [the completeness notes](docs/completeness.md#saved-shapes-the-reader-refused-agy-reader5rmg-agy-reader1xmt).
+- CLI conversations with a web search now sync and export (agy-reader#vmek).
+  agy 1.5.26 and 1.5.27 save a CLI `search_web` result without the timestamp
+  lines that T3 Code and desktop searches have, so the reader refused every
+  such conversation as `unsupported search_web projection`. It now accepts
+  the CLI searches as saved: with or without web documents or a domain
+  filter, a result that opens with `Duration: 12s` for a search of 10
+  seconds or more, and a search, with or without a domain filter, that failed
+  with `no summary returned from GenerateContent`. Another provider, error,
+  argument or result text still fails closed. The completeness profile changes, so the watcher tries held
+  conversations again after this version is installed. See
+  [the completeness notes](docs/completeness.md#cli-web-searches-in-agy-1526-and-1527-agy-readervmek).
 - A T3 Code conversations folder that lists file names but cannot be searched
   (for example mode `0400`) is now reported as unreadable. `--list` fails with
   a permission error, or warns and keeps listing when another store is
@@ -128,6 +153,25 @@
   ID, such as a renamed older backup, cannot replace it, and a conflict deeper
   than the eight child levels Markdown expands is only reported. Terminal
   output is still not compared.
+- A saved call of a built-in tool that stores an argument agy saves as a JSON
+  boolean, number or object as a string instead (for example `"true"` for
+  `Overwrite` true, or `"5000"` for `WaitMsBeforeAsync` 5000) no longer
+  verifies or exports. The saved wrapper keeps every argument as text, so the
+  string used to match as well, including on ordinary file creations. Typed
+  arguments, by tool: `define_subagent` `EnableMCPTools`,
+  `EnableSubagentTools`, `EnableWriteTools` (boolean); `read_file` `StartLine`,
+  `EndLine` (number); `run_command` `BypassSandbox`, `IsDaemon` (boolean),
+  `WaitMsBeforeAsync` (number); `run_workflow` `WaitMsBeforeAsync` (number);
+  `schedule` `IsDaemon` (boolean), `DurationSeconds` (number); `swarm` `all`
+  (boolean); `write_file` `Append`, `Overwrite` (boolean), `ArtifactMetadata`
+  (object). Other tools and arguments, such as the fields of a structured
+  `finish` result, are compared as before. A running watcher's saved checks
+  from an older reader are not reused, so it rechecks each session once.
+  The completeness guide now says the 1.5.26 feedback
+  creation is accepted at any path, not only in the brain directory, and shows
+  the current profile string. The watch guide no longer claims a store with
+  unreadable conversation entries never goes idle: with no daemon address
+  found, `--watch-idle-timeout` still ends the watch.
 - A canceled timed foreground command saved without a working directory or
   shell name verifies and exports again, as it did before the 1.5.23
   qualification. Other canceled command forms still require both.

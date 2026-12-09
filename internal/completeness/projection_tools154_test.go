@@ -61,7 +61,6 @@ func TestTools154Bounds(t *testing.T) {
 	raw, shown = feedback154Pair(t)
 	for _, change := range [][2]string{
 		{`"artifactMetadata":{"requestFeedback":true,`, `"artifactMetadata":{`},
-		{`"kind":"OVERWRITE"`, `"kind":"CREATE"`},
 		{`"isArtifactFile":true`, `"isArtifactFile":false`},
 		{`"Overwrite":"true"`, `"Overwrite":"false"`},
 		{`\"RequestFeedback\":true`, `\"RequestFeedback\":false`},
@@ -69,6 +68,11 @@ func TestTools154Bounds(t *testing.T) {
 		bad := replace1216(t, raw, change[0], change[1])
 		require1216(t, snapshot1216(t, bad), bad, shown, Unknown)
 	}
+	// A creation with this metadata is qualified (agy-reader#1xmt, see
+	// create_feedback1526_test.go), so as a source it is no longer refused. The
+	// overwrite presentation still does not match it.
+	created := replace1216(t, raw, `"kind":"OVERWRITE"`, `"kind":"CREATE"`)
+	require1216(t, snapshot1216(t, created), created, shown, Incomplete)
 }
 
 func TestTools154CanceledBypass(t *testing.T) {

@@ -515,6 +515,8 @@ func multiEditList(step protoreflect.Message) bool {
 // The 1.5.4 capture adds overwrite metadata with RequestFeedback=true. Retained
 // 1.5.6 captures add metadata on edits and artifact overwrites without metadata.
 // Populated metadata must repeat the argument, including in the retained call.
+// RequestFeedback=true is otherwise accepted only on an overwrite; the one
+// creation agy 1.5.26 saved with it is qualified by createFeedback1526.
 func artifactMetadata225(generic, step, payload protoreflect.Message, create, overwrite bool) bool {
 	arg, hasArg := genericArg(generic, "ArtifactMetadata")
 	hasMetadata := payload.Has(payload.Descriptor().Fields().ByName("artifact_metadata"))
@@ -540,11 +542,30 @@ func artifactMetadata225(generic, step, payload protoreflect.Message, create, ov
 	}
 	meta, ok := decodeArtifactMetadata(arg)
 	p := tool143Get(payload, "artifact_metadata").Message()
-	return ok && (!meta.RequestFeedback || overwrite) &&
+	return ok && (!meta.RequestFeedback || overwrite || (create && createFeedback1526(generic, step, payload, meta))) &&
 		onlyFields(p, fieldSet("summary", "updated_at", "user_facing", "request_feedback")) &&
 		tool143Get(p, "request_feedback").Bool() == meta.RequestFeedback &&
 		tool143Get(p, "summary").String() == meta.Summary &&
 		tool143Get(p, "user_facing").Bool() == meta.UserFacing
+}
+
+// createFeedback1526 qualifies the artifact creation that agy 1.5.26 saved with
+// RequestFeedback=true (agy-reader#1xmt). The observed call wrote a plan into
+// the conversation's brain directory, presented as a created file; the path is
+// not checked, so any path that repeats the payload's qualifies. The call carries
+// exactly ArtifactMetadata, Content, Overwrite=true and Path, and the path
+// repeats the payload's. The metadata asks for feedback, is user facing and
+// has a summary. The caller has already required the call and the payload to
+// agree on each metadata field. Other arguments (an Append, say), an empty
+// summary, a creation that is not user facing, and Overwrite absent or false
+// were not observed and stay unsupported.
+func createFeedback1526(generic, step, payload protoreflect.Message, meta artifactMetadataArg) bool {
+	path, _ := genericArg(generic, "Path")
+	overwrite, _ := genericArg(generic, "Overwrite")
+	return meta.RequestFeedback && meta.UserFacing && meta.Summary != "" &&
+		overwrite == "true" && path != "" && path == tool143Get(payload, "path").String() &&
+		genericToolName(step) == "write_file" &&
+		exactGenericArgs(step, generic, "ArtifactMetadata", "Content", "Overwrite", "Path")
 }
 
 func tool143Get(m protoreflect.Message, name protoreflect.Name) protoreflect.Value {

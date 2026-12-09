@@ -339,9 +339,8 @@ func TestEmptyBootReusesInProcess(t *testing.T) {
 	}
 }
 
-// writeOlderSidecar replaces s's sidecar with one verified against an older
-// transcript, so s really is stale.
-func writeOlderSidecar(t *testing.T, s discovery.Session) {
+// olderSidecar returns a sidecar verified against an earlier transcript.
+func olderSidecar(t *testing.T) []byte {
 	t.Helper()
 	oldPath := filepath.Join(t.TempDir(), privateTestID+".db")
 	oldRaw := privateTestPayload("old")
@@ -363,9 +362,7 @@ func writeOlderSidecar(t *testing.T, s discovery.Session) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(s.SidecarPath, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	return b
 }
 
 // replaceKeepingMtime writes content to a new file, gives it path's mtime and
@@ -399,19 +396,7 @@ func TestEmptyBootReuseInvalidation(t *testing.T) {
 		if st, r := c.Check(s, session.IsStaleWith); st != CheckFresh {
 			t.Fatalf("first check = %v (%s), want CheckFresh", st, r)
 		}
-		current, err := os.ReadFile(s.SidecarPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		writeOlderSidecar(t, s)
-		stale, err := os.ReadFile(s.SidecarPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(s.SidecarPath, current, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		replaceKeepingMtime(t, s.SidecarPath, stale)
+		replaceKeepingMtime(t, s.SidecarPath, olderSidecar(t))
 		c.SetNow(func() time.Time { return time.Now().Add(SettleWindow + time.Second) })
 		if st, r := c.Check(s, session.IsStaleWith); st != CheckStale {
 			t.Fatalf("check after swapped sidecar = %v (%s), want CheckStale", st, r)
@@ -858,5 +843,50 @@ func TestPollLiveSourceDigestAvoidsSamePollDeferral(t *testing.T) {
 	reused, checked, priv, def := c.DetailedStats()
 	if reused != 0 || checked != 1 || priv != 0 || def != 0 {
 		t.Fatalf("stats = (%d,%d,%d,%d), want (0,1,0,0)", reused, checked, priv, def)
+	}
+}
+
+// A cache saved under the same profile but an older verifier rule revision is
+// not reused: the newer rule may refuse a session the older one passed
+// (review rv-g5tg.5).
+func TestCacheFromOlderVerifierRevisionNotReused(t *testing.T) {
+	dir, s, _ := dummyFixture(t)
+	cacheDir := t.TempDir()
+	c := openSettled(dir, cacheDir)
+	files, ok := Fingerprint(s)
+	if !ok {
+		t.Fatal("Fingerprint failed")
+	}
+	checkedAt := time.Now().UTC().Truncate(time.Second)
+	absRoot, err := filepath.Abs(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older := DiskCache{
+		Version: Version,
+		Profile: completeness.Profile + "\n" + completeness.LegacyProfile,
+		Boot:    "test-boot",
+		Root:    absRoot,
+		Entries: map[string]Entry{s.PBPath: {Files: files, CheckedAt: checkedAt}},
+	}
+	if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(older)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded := Open(dir, cacheDir, "test-boot")
+	loaded.SetNow(func() time.Time { return checkedAt.Add(time.Minute) })
+	called := false
+	loaded.Check(s, func(discovery.Session, func(context.Context, string) (*completeness.Snapshot, error)) (bool, bool, string) {
+		called = true
+		return false, false, ""
+	})
+	if !called {
+		t.Fatal("a check saved under an older verifier revision was reused")
 	}
 }

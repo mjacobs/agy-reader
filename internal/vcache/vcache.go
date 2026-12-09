@@ -22,8 +22,10 @@ import (
 
 const Version = 3
 
-// Bind persisted reuse to both native verification policies.
-const cacheProfile = completeness.Profile + "\n" + completeness.LegacyProfile
+// Bind persisted reuse to both native verification policies and to the
+// verifier's rule revision, so a check an older, looser rule passed is not
+// reused (review rv-g5tg.5).
+const cacheProfile = completeness.Profile + "\n" + completeness.LegacyProfile + "\n" + completeness.VerifierRevision
 
 // Cache is a disposable watch optimization, not a completeness attestation.
 // Doctor and one-shot reads always use the content verifier. Only successful

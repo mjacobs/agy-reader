@@ -202,9 +202,17 @@ func projectTrajectoryChecked(source proto.Message, offline, checkTerminal bool)
 	steps := m.Mutable(m.Descriptor().Fields().ByName("steps")).List()
 	for i := 0; i < steps.Len(); i++ {
 		step := steps.Get(i).Message()
+		if err := retainedCallTyped(step); err != nil {
+			return nil, err
+		}
 		projected, err := projectStep(step)
 		if err != nil && offline {
 			projected, err = projectOfflineTool(step, err)
+		}
+		if err == nil && projected != nil {
+			// A native step embedded in the wrapper brings its own retained
+			// call, which is what the daemon presents (review rv-zeph.2).
+			err = retainedCallTyped(projected.ProtoReflect())
 		}
 		if err == nil && checkTerminal && projected != nil {
 			err = offlineTerminalAgrees(step, projected)
@@ -340,6 +348,14 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 			}
 			return native, nil
 		}
+		// An edit_file call rejected for its missing Path also keeps its
+		// entire wrapper (qualifyInvalidEditPath).
+		if statusName(step) == "CORTEX_STEP_STATUS_INVALID" && genericToolName(step) == "edit_file" {
+			if err := qualifyInvalidEditPath(step, generic); err != nil {
+				return nil, err
+			}
+			return nil, nil
+		}
 		// These rejected calls retain their entire generic wrapper. They
 		// must not enter the failed-command or failed-file synthesis below.
 		if statusName(step) == "CORTEX_STEP_STATUS_INVALID" && (genericToolName(step) == "run_command" || genericToolName(step) == "view_file") {
@@ -407,6 +423,13 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 				return native, nil
 			}
 			native, err := projectFailedEdit(step, generic, result)
+			if err != nil {
+				return nil, err
+			}
+			return native, nil
+		}
+		if tool == "search_web" {
+			native, err := projectFailedSearchWeb1526(step, generic, result)
 			if err != nil {
 				return nil, err
 			}
@@ -537,7 +560,13 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 	case "type.googleapis.com/exa.cortex.core.tools.DefineSubagent":
 		native, err = projectDefineSubagent158(step, generic, result, payload)
 	case "type.googleapis.com/exa.cortex.core.tools.SearchWeb":
-		native, err = projectSearchWeb1518(step, generic, result, payload)
+		// ACP and desktop searches open their result with timestamps; CLI
+		// searches saved by agy 1.5.26 and 1.5.27 do not.
+		if _, timed := timestampedBody159(result.Get(rf.ByName("result")).String()); timed {
+			native, err = projectSearchWeb1518(step, generic, result, payload)
+		} else {
+			native, err = projectSearchWeb1526(step, generic, result, payload)
+		}
 	case "type.googleapis.com/exa.cortex.core.tools.McpTool":
 		native, err = projectMCP158(step, generic, result, payload)
 	case "type.googleapis.com/exa.cortex.core.tools.Finish":
@@ -932,7 +961,9 @@ func nativeToolName(native protoreflect.Message) string {
 // drops, to be the same call the presented native Step records: the same set of
 // names, and for each the same value (a string as is, anything else as JSON,
 // ignoring formatting). Without it a changed wrapper argument would vanish from
-// the comparison.
+// the comparison. The wrapper keeps every value as text, so "true" there
+// matches both a JSON boolean and the string "true"; retainedCallTyped checks
+// the retained call's JSON types separately for every step.
 func argumentsPresented(generic, native protoreflect.Message) bool {
 	args := generic.Get(generic.Descriptor().Fields().ByName("args")).Map()
 	called, ok := calledArguments(native)
@@ -945,6 +976,64 @@ func argumentsPresented(generic, native protoreflect.Message) bool {
 		return ok
 	})
 	return ok
+}
+
+// typedToolArguments is the allowlist, per built-in tool, of retained
+// tool-call arguments whose JSON type every observed capture fixes: 'b' a JSON
+// boolean, 'n' a JSON number, 'o' a JSON object, 's' a JSON string
+// (agy-reader#jz9a, review finding rv-81b2.2). It is keyed
+// by the retained call's tool name, so a field of the same name in another
+// tool's arguments, such as a caller-defined finish result field, is not
+// affected. Arguments not listed keep the untyped comparison.
+var typedToolArguments = map[string]map[string]byte{
+	"define_subagent": {"EnableMCPTools": 'b', "EnableSubagentTools": 'b', "EnableWriteTools": 'b'},
+	"read_file":       {"EndLine": 'n', "StartLine": 'n'},
+	"run_command":     {"BypassSandbox": 'b', "IsDaemon": 'b', "WaitMsBeforeAsync": 'n'},
+	"run_workflow":    {"WaitMsBeforeAsync": 'n'},
+	"schedule":        {"DurationSeconds": 'n', "IsDaemon": 'b'},
+	"search_web":      {"domain": 's', "query": 's'},
+	"swarm":           {"all": 'b'},
+	"write_file":      {"Append": 'b', "ArtifactMetadata": 'o', "Overwrite": 'b'},
+}
+
+var errRetainedArgumentType = errors.New("retained tool call argument has an unsupported JSON type")
+
+// retainedCallTyped refuses a step whose retained tool call gives an argument
+// listed in typedToolArguments for its tool a value of another JSON type. The
+// wrapper keeps every argument as text, so without this a string "true" saved
+// where agy saves the boolean true would verify and export. A retained call
+// that is absent or not a JSON object is left to the projection's own checks.
+func retainedCallTyped(step protoreflect.Message) error {
+	types := typedToolArguments[genericToolName(step)]
+	if types == nil {
+		return nil
+	}
+	called, ok := calledArguments(step)
+	if !ok {
+		return nil
+	}
+	for name, kind := range types {
+		raw, found := called[name]
+		if !found {
+			continue
+		}
+		v := bytes.TrimSpace(raw)
+		var typed bool
+		switch kind {
+		case 'b':
+			typed = string(v) == "true" || string(v) == "false"
+		case 'n':
+			typed = len(v) > 0 && (v[0] == '-' || (v[0] >= '0' && v[0] <= '9')) && json.Valid(v)
+		case 's':
+			typed = len(v) > 0 && v[0] == '"'
+		default:
+			typed = len(v) > 0 && v[0] == '{'
+		}
+		if !typed {
+			return errRetainedArgumentType
+		}
+	}
+	return nil
 }
 
 // jsonArgumentEqual compares one presented tool-call argument with the wrapper's
