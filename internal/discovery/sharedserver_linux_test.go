@@ -203,8 +203,8 @@ func TestSharedServerUsedByDiscovery(t *testing.T) {
 		t.Fatalf("Connections = %+v", candidates)
 	}
 	// A pinned address gets the token only when it is the server's.
-	if got := DiscoverCSRFTokenForURL(root, "http://127.0.0.1:46391/"); got != "shared-secret" {
-		t.Fatal("pinned shared server address did not get its token")
+	if token, shared := DiscoverCredentialForURL(root, "http://127.0.0.1:46391/"); token != want.Token || !shared {
+		t.Fatal("pinned shared server address did not get its token and provenance")
 	}
 	if got := DiscoverCSRFTokenForURL(root, "http://127.0.0.1:046391"); got != "shared-secret" {
 		t.Fatal("zero-padded port of the verified address did not get its token")

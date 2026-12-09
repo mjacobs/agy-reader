@@ -691,7 +691,8 @@ func discoverCLIConnection(ctx context.Context, root string) (Connection, error)
 			return Connection{}, err
 		}
 	}
-	return Connection{BaseURL: base, Token: DiscoverCSRFTokenForURL(root, base)}, nil
+	token, shared := DiscoverCredentialForURL(root, base)
+	return Connection{BaseURL: base, Token: token, Shared: shared}, nil
 }
 
 // newestACPServerLog selects the latest server start by log modification
