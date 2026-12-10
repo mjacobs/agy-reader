@@ -247,6 +247,33 @@ const (
 	SourceUnreadable
 )
 
+// CheckTimeout is the deadline one source check gets, from the start of its
+// read. A private read may finish after it and still decode under a fresh
+// deadline of the same length (agy-reader#3xjr); the reader then reports that
+// the check was slow.
+const CheckTimeout = 5 * time.Second
+
+// checkContext starts a source check's deadline. Tests replace it through
+// SetCheckContext to expire the deadline at a chosen point without waiting.
+var checkContext = func() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), CheckTimeout)
+}
+
+// CheckContext starts the deadline of one source read: a check, or a held
+// refusal's digest read, which main bounds the same way.
+func CheckContext() (context.Context, context.CancelFunc) {
+	return checkContext()
+}
+
+// SetCheckContext replaces how a source check's deadline starts and returns a
+// function that restores the previous one. It is a test seam: production code
+// never calls it.
+func SetCheckContext(f func() (context.Context, context.CancelFunc)) (restore func()) {
+	prev := checkContext
+	checkContext = f
+	return func() { checkContext = prev }
+}
+
 // ErrDeferred reports that reading the source snapshot was deferred because
 // the source changed recently or a writer raced the snapshot copy.
 var ErrDeferred = errors.New("source check deferred")
@@ -268,7 +295,7 @@ func completenessClassifiedWith(s discovery.Session, read func(context.Context, 
 	if read == nil {
 		read = completeness.ReadSyncSnapshot
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := checkContext()
 	defer cancel()
 	snapshot, err := read(ctx, s.PBPath)
 	if err != nil {

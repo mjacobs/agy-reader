@@ -369,3 +369,15 @@ shows the daemon is reachable; it does not clear a rejected credential.
 - While a default store's lock file is read-only, its idle check for a directly
   reachable daemon only opens a TCP connection, so a daemon that rejects the
   credential keeps that store from going idle.
+- A conversation whose transcript is current, but whose check outlasts the
+  five-second check deadline, is not fetched at its turn in the poll. It is
+  fetched only once the poll would otherwise count toward the idle timeout
+  (agy-reader#grsx). If the daemon stops partway through a poll, after that
+  conversation's turn and before a later conversation is fetched, the poll
+  counts, so watch can time out one poll earlier than before that change
+  (`efa7bf8`), which fetched the slow conversation at its turn while the daemon
+  still answered. This holds whatever makes the later conversation need a
+  fetch, including a transcript that only a read of its database shows is out
+  of date (agy-reader#n9g8). It is kept because every attempt to fetch the slow
+  conversation earlier made watch time out early in other cases
+  (agy-reader#wkdd).

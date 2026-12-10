@@ -216,7 +216,7 @@ func TestStandaloneSuccessDoesNotExcuseSharedServerRefusal(t *testing.T) {
 	held := RefusalMemo{}
 	authBlocked := false
 	poll := func() (synced int, blocked bool) {
-		synced, _, _, _, authBlocked = watchTickCachedPolicy(t.Context(), client, root, logger, &failures, false, held, nil, nil, authBlocked, nil, forbidden)
+		synced, _, _, _, authBlocked = watchTickCachedPolicy(t.Context(), client, root, logger, &failures, false, held, nil, nil, authBlocked, nil, forbidden, nil, nil)
 		return synced, authBlocked
 	}
 

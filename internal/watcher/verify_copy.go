@@ -42,6 +42,10 @@ type verifierConfig struct {
 type copyVerifier struct {
 	config      verifierConfig
 	lastAttempt map[string]time.Time
+	// confirms lets a slow-current conversation's confirmation fetch use the
+	// verifier. Tick sets it when an idle timeout is enabled, the only case
+	// in which a confirmation can change whether watch exits.
+	confirms bool
 }
 
 func (v *copyVerifier) order(sessions []discovery.Session) {

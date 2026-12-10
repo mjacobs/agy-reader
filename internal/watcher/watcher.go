@@ -53,6 +53,9 @@ type Watcher struct {
 	waitingForOwner        bool
 	lockUnwritable         bool
 	verifier               *copyVerifier
+	// slowCurrent lists current conversations whose check outlasted the
+	// check deadline (agy-reader#3xjr, #grsx option 2).
+	slowCurrent slowCurrent
 
 	Interval    time.Duration
 	IdleTimeout time.Duration
@@ -168,11 +171,18 @@ func (w *Watcher) Tick() (idleExpired bool) {
 	if w.forbiddenOnly == nil {
 		w.forbiddenOnly = forbiddenOnly{}
 	}
+	if w.slowCurrent == nil {
+		w.slowCurrent = slowCurrent{}
+	}
 	if w.Verification != nil {
 		w.Verification.ResetStats()
 	}
 	refused := false
-	synced, skipped, upToDate, failed, authBlocked := watchTickCachedPolicy(ctx, w.Client, w.Root, w.Logger, &w.ConsecutiveFailures, w.UrlPinned, w.Held, w.Verification, w.verifier, w.AuthBlocked, &refused, w.forbiddenOnly)
+	confirmed := 0
+	if w.verifier != nil {
+		w.verifier.confirms = w.IdleTimeout > 0
+	}
+	synced, skipped, upToDate, failed, authBlocked := watchTickCachedPolicy(ctx, w.Client, w.Root, w.Logger, &w.ConsecutiveFailures, w.UrlPinned, w.Held, w.Verification, w.verifier, w.AuthBlocked, &refused, w.forbiddenOnly, w.slowCurrent, &confirmed)
 	w.authRefused = refused
 	if w.Verification != nil {
 		if err := w.Verification.Save(); err != nil {
@@ -195,7 +205,10 @@ func (w *Watcher) Tick() (idleExpired bool) {
 		cacheNote = fmt.Sprintf(" (verification: %d reused, %d checked (%d private, %d deferred))", reused, checked, private, deferred)
 	}
 	w.Logger.Printf("tick: %d synced, %d skipped, %d up-to-date, %d failed%s", synced, skipped, upToDate, failed, cacheNote)
-	return w.UpdateIdle(pollCountsTowardIdle(synced, w.ConsecutiveFailures))
+	// A slow-current conversation served in full by a liveness fetch was
+	// synced on main, whichever daemon served it, so it keeps this poll out of
+	// the idle streak as main's sync did (agy-reader#4616).
+	return w.UpdateIdle(pollCountsTowardIdle(synced+confirmed, w.ConsecutiveFailures))
 }
 
 // pollCountsTowardIdle is the one decision whether a finished poll counts
@@ -519,7 +532,7 @@ func WatchTickPolicy(ctx context.Context, client *daemon.Client, root string, lo
 }
 
 func WatchTickCachedPolicy(ctx context.Context, client *daemon.Client, root string, logger *log.Logger, consecutiveFailures *int, pinned bool, held RefusalMemo, verified *vcache.Cache) (synced, skipped, upToDate, failed int, authBlocked bool) {
-	return watchTickCachedPolicy(ctx, client, root, logger, consecutiveFailures, pinned, held, verified, nil, false, nil, nil)
+	return watchTickCachedPolicy(ctx, client, root, logger, consecutiveFailures, pinned, held, verified, nil, false, nil, nil, nil, nil)
 }
 
 // watchTickCachedPolicy runs one poll of root. priorAuthBlocked says the
@@ -558,8 +571,35 @@ func WatchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 // unsynced database twice, which cost about 1.7 cores on a store of 490
 // (agy-reader#mcfe). Any other answer goes on to the full check and fetch, so
 // every conversation is still tried every poll.
-func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root string, logger *log.Logger, consecutiveFailures *int, pinned bool, held RefusalMemo, verified *vcache.Cache, verifier *copyVerifier, priorAuthBlocked bool, authRefused *bool, forbidden forbiddenOnly) (synced, skipped, upToDate, failed int, authBlocked bool) {
+//
+// A check that finishes after its deadline is decided on its real result: a
+// current conversation is not fetched (agy-reader#3xjr). It is remembered in
+// slow as slow-current. Main fetched it every poll, which also showed that the
+// daemon answered and whether it accepted the credential, and synced it. So in
+// a poll that nothing synced and that would otherwise count toward the idle
+// timeout, for any reason, main's fetch of each slow-current conversation is
+// sent, one at a time, until the poll no longer would. The sidecar is not
+// rewritten. Its reply is credited as main credited that fetch, and a fetch
+// that succeeded, from whichever daemon, is counted in confirmed, which keeps
+// the poll out of the idle streak as main's sync did (agy-reader#grsx, option
+// 2). This does not restore the timing before grsx (efa7bf8) in every case:
+// when the daemon stops partway through a poll after a slow-current
+// conversation's turn, watch can exit one poll earlier (agy-reader#n9g8, a
+// known limit in docs/watch-mode.md), and so can some polls in which a fetch
+// gets an answer quoting a refused connection.
+func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root string, logger *log.Logger, consecutiveFailures *int, pinned bool, held RefusalMemo, verified *vcache.Cache, verifier *copyVerifier, priorAuthBlocked bool, authRefused *bool, forbidden forbiddenOnly, slow slowCurrent, confirmed *int) (synced, skipped, upToDate, failed int, authBlocked bool) {
 	authBlocked = priorAuthBlocked
+	confirmedSlow := 0
+	// verifiedSlow counts confirmations by the isolated verifier. Like
+	// confirmedSlow they keep the poll out of the idle streak, but they are no
+	// evidence about the live daemon, so they do not end the confirmation pass
+	// (agy-reader#80c6).
+	verifiedSlow := 0
+	defer func() {
+		if confirmed != nil {
+			*confirmed = confirmedSlow + verifiedSlow
+		}
+	}()
 	if ctx.Err() != nil {
 		return
 	}
@@ -604,6 +644,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		verifier.order(sessions)
 	}
 	forbidden.prune(sessions, client)
+	slow.prune(sessions)
 	// pending holds this poll's refusals until the poll shows whether the
 	// daemon served another conversation with the same endpoint and credential.
 	var pending []pendingRefusal
@@ -640,8 +681,97 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		heldReader = poll.ReadSourceDigest
 		liveReader = poll.LiveSourceDigest
 	}
+	// confirmSlow sends main's fetch of each slow-current conversation in
+	// candidates while needed reports that the poll would still count toward
+	// the idle timeout, and credits each reply as main's loop credited it.
+	confirmSlow := func(candidates []discovery.Session, needed func() bool) {
+		for _, s := range candidates {
+			if ctx.Err() != nil || !needed() {
+				return
+			}
+			if !slow.has(s) || held.holdsWith(s, client.BaseURL, heldReader, liveReader) {
+				continue
+			}
+			key := refusalKey(client)
+			proxied := daemon.ClientProxied(client)
+			// The same call main made for this conversation, whose check it
+			// treated as stale. Nothing is written: the transcript is current.
+			_, _, own, err := session.FetchCandidatesContext(ctx, client, root, s, pinned, discoverRecoveryConnections)
+			// Credited as main credits that fetch: its own answer for key, and
+			// a standalone session that served it after a content mismatch
+			// for that session's endpoint and credential (agy-reader#zqm3).
+			if moved := refusalKey(client); err == nil && moved != key {
+				tickContactedDaemon = true
+				tickAuthenticated = true
+				served[moved] = true
+			}
+			if daemon.Served(own) {
+				tickContactedDaemon = true
+				tickAuthenticated = true
+				served[key] = true
+				forbidden.release(s.PBPath)
+			}
+			authErr := errors.Is(err, daemon.ErrAuthentication)
+			// A refused connection is no contact, as on the ordinary path,
+			// so a stopped daemon keeps its failure streak (agy-reader#8fdn).
+			// An answer that only quotes a refusal still came from the
+			// daemon and keeps counting as contact, as on b7a1069.
+			refused := IsConnRefused(err, proxied) && !AnswerQuotesRefusal(err, proxied)
+			if !authErr && !refused && FetchContactedDaemon(own, proxied) {
+				tickContactedDaemon = true
+			}
+			switch {
+			case err == nil:
+				// Main synced it here, whichever daemon served it
+				// (agy-reader#4616).
+				confirmedSlow++
+				logger.Printf("watch: %s is current; the daemon served it (not rewritten)", s.CascadeID)
+			case authErr:
+				if authRefused != nil {
+					*authRefused = true
+				}
+				switch {
+				case daemon.Served(own) && own != nil:
+					// It returned the trajectory with this credential,
+					// credited above.
+				case forbidden.has(s.PBPath, key):
+					if FetchContactedDaemon(err, proxied) {
+						tickContactedDaemon = true
+					}
+				default:
+					pending = append(pending, pendingRefusal{path: s.PBPath, id: s.CascadeID, key: key, err: err})
+				}
+			case verifier != nil && verifier.confirms && !triedVerifier && canVerifyCopy(s, err) && ctx.Err() == nil:
+				// A content mismatch goes to the isolated verifier as on
+				// the ordinary path, at most once per poll (agy-reader#dxp3),
+				// and only when an idle timeout can end the watch
+				// (agy-reader#f31e). Nothing is written and the launch order
+				// is left alone.
+				triedVerifier = true
+				if _, recoveryErr := verifyCopy(ctx, verifier.config, s); recoveryErr != nil {
+					logger.Printf("watch: isolated verification for current %s failed: %v", s.CascadeID, recoveryErr)
+					break
+				}
+				verifiedSlow++
+				logger.Printf("watch: %s is current; the isolated agy verified it (not rewritten)", s.CascadeID)
+			default:
+				logger.Printf("watch: credential check with current %s failed: %v", s.CascadeID, err)
+			}
+		}
+	}
+	// reaches is the daemon check of a poll without daemon contact, sent at
+	// most once per poll.
+	reachChecked := false
+	var reachErr error
+	reaches := func() error {
+		if !reachChecked {
+			reachChecked = true
+			reachErr = daemon.ReachesDaemon(ctx, client)
+		}
+		return reachErr
+	}
 
-	for _, s := range sessions {
+	for i, s := range sessions {
 		if ctx.Err() != nil {
 			return
 		}
@@ -676,6 +806,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		} else {
 			var status vcache.CheckStatus
 			status, reason = poll.Check(s, session.IsStaleWith)
+			slow.observe(s, status, reason, poll.Slow(s.PBPath))
 			switch status {
 			case vcache.CheckDeferred:
 				skipped++
@@ -792,6 +923,11 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 				}
 			}
 			if down {
+				// Main fetched, and so synced, each slow-current
+				// conversation before this one.
+				if synced == 0 && len(slow) > 0 {
+					confirmSlow(sessions[:i], func() bool { return confirmedSlow == 0 })
+				}
 				if rejected := settle(); rejected != nil {
 					authBlocked = true
 					logRejected(rejected)
@@ -846,6 +982,28 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 	if refusedUnread > 0 {
 		logger.Printf("watch: credential still rejected; %d unchanged stale conversation(s) refused without re-reading their databases", refusedUnread)
 	}
+	if synced == 0 && len(slow) > 0 && ctx.Err() == nil {
+		// The poll would count toward the idle timeout: a refusal that
+		// nothing served (settle below), a carried rejection not cleared, or
+		// no daemon contact and no answer to the check below. Any refusal
+		// counts, whichever endpoint and credential it was for.
+		confirmSlow(sessions, func() bool {
+			if confirmedSlow > 0 {
+				return false
+			}
+			if !tickAuthenticated {
+				if authBlocked {
+					return true
+				}
+				for _, p := range pending {
+					if !served[p.key] {
+						return true
+					}
+				}
+			}
+			return !tickContactedDaemon && reaches() != nil
+		})
+	}
 	if rejected := settle(); rejected != nil {
 		logRejected(rejected)
 		authBlocked = true
@@ -864,7 +1022,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		return
 	}
 	if !tickContactedDaemon {
-		if err := daemon.ReachesDaemon(ctx, client); err != nil {
+		if err := reaches(); err != nil {
 			if *consecutiveFailures == 0 {
 				logger.Printf("watch: daemon unreachable during a tick without daemon contact (%v); retrying next tick", err)
 			}
@@ -980,6 +1138,57 @@ func (m forbiddenOnly) mark(path string, key authRefusal) {
 
 func (m forbiddenOnly) release(path string) {
 	delete(m, path)
+}
+
+// slowCurrent maps the source path of a slow-current conversation to the
+// fingerprint its files had when its check found it current after the check
+// deadline. It stays slow-current until its files change, it is no longer
+// listed, or a later check finishes within the deadline.
+type slowCurrent map[string]vcache.Files
+
+func (m slowCurrent) prune(sessions []discovery.Session) {
+	if len(m) == 0 {
+		return
+	}
+	present := make(map[string]bool, len(sessions))
+	for _, s := range sessions {
+		present[s.PBPath] = true
+	}
+	for path := range m {
+		if !present[path] {
+			delete(m, path)
+		}
+	}
+}
+
+// observe records the result of a check of s in this poll.
+func (m slowCurrent) observe(s discovery.Session, status vcache.CheckStatus, reason string, slow bool) {
+	if m == nil {
+		return
+	}
+	switch {
+	case status == vcache.CheckFresh && slow:
+		if files, ok := vcache.Fingerprint(s); ok {
+			m[s.PBPath] = files
+		}
+	case status == vcache.CheckFresh && reason == "verified-cached":
+		// Reused: no new timing, so an unchanged entry keeps its state.
+	case status != vcache.CheckDeferred:
+		delete(m, s.PBPath)
+	}
+}
+
+// has reports whether s is slow-current and its files are unchanged.
+func (m slowCurrent) has(s discovery.Session) bool {
+	want, ok := m[s.PBPath]
+	if !ok {
+		return false
+	}
+	if got, ok := vcache.Fingerprint(s); ok && got == want {
+		return true
+	}
+	delete(m, s.PBPath)
+	return false
 }
 
 func FetchContactedDaemon(err error, proxied bool) bool {

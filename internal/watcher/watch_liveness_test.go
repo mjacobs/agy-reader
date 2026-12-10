@@ -326,7 +326,7 @@ func sharedAndStandalone(t *testing.T, root string, shared http.HandlerFunc) (po
 	forbidden = forbiddenOnly{}
 	held := RefusalMemo{}
 	poll = func() int {
-		synced, _, _, _, authBlocked := watchTickCachedPolicy(t.Context(), client, root, logger, failures, false, held, nil, nil, *blocked, nil, forbidden)
+		synced, _, _, _, authBlocked := watchTickCachedPolicy(t.Context(), client, root, logger, failures, false, held, nil, nil, *blocked, nil, forbidden, nil, nil)
 		*blocked = authBlocked
 		return synced
 	}

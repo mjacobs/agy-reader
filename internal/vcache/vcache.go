@@ -699,19 +699,42 @@ func ReadSnapshot(ctx context.Context, path string, now time.Time, maxSize int64
 	return readSnapshotGuarded(ctx, path, now, maxSize, beforePrivateRead, afterPrivateRead)
 }
 
+// readSnapshotGuarded decodes a private copy under ctx, as main does, so a copy
+// that outlasts ctx's deadline fails. Held-refusal digest reads use it: a slow
+// held conversation then loses its hold and is fetched, as on main.
 func readSnapshotGuarded(ctx context.Context, path string, now time.Time, maxSize int64, beforeRead, afterRead func(string)) (*completeness.Snapshot, string, error) {
+	snap, mode, _, err := readSnapshotTimed(ctx, path, now, maxSize, beforeRead, afterRead, false)
+	return snap, mode, err
+}
+
+// privateDecodeTimeout bounds decoding a private copy. It starts when the copy
+// is complete, so a slow copy no longer leaves the decode an expired deadline
+// that the check would report as stale (agy-reader#3xjr).
+const privateDecodeTimeout = 5 * time.Second
+
+// readSnapshotTimed reads like readSnapshotGuarded. With decodeAfterCopy, only
+// a verification check's read, the private copy is decoded under its own
+// deadline, and slow reports that the copy and its decode ran past ctx's
+// deadline, which main's check treated as stale. The copy itself has no
+// deadline, as before; only the SQLite work does.
+func readSnapshotTimed(ctx context.Context, path string, now time.Time, maxSize int64, beforeRead, afterRead func(string), decodeAfterCopy bool) (snap *completeness.Snapshot, mode string, slow bool, err error) {
 	image, outcome := quietImage(path, now, maxSize, beforeRead, afterRead)
 	switch outcome {
 	case Private:
-		snap, err := completeness.ReadPrivateSyncSnapshot(ctx, image)
+		decodeCtx, cancel := ctx, context.CancelFunc(func() {})
+		if decodeAfterCopy {
+			decodeCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), privateDecodeTimeout)
+		}
+		snap, err := completeness.ReadPrivateSyncSnapshot(decodeCtx, image)
+		cancel()
 		if !errors.Is(err, completeness.ErrPrivateOpen) {
-			return snap, "private", err
+			return snap, "private", decodeAfterCopy && ctx.Err() != nil, err
 		}
 	case Unsettled:
-		return nil, "", ErrDeferred
+		return nil, "", false, ErrDeferred
 	}
-	snap, err := completeness.ReadSyncSnapshot(ctx, path)
-	return snap, "live", err
+	snap, err = completeness.ReadSyncSnapshot(ctx, path)
+	return snap, "live", false, err
 }
 
 // Poll scopes per-poll deferral limits across held-refusal re-reads and
@@ -721,6 +744,16 @@ type Poll struct {
 	deferred        map[string]bool
 	privateReadable map[string]bool
 	liveProbed      map[string]bool
+	// slow lists sources whose private check this poll finished only after
+	// the check's deadline (agy-reader#3xjr).
+	slow map[string]bool
+}
+
+// Slow reports whether path's check in this poll read a private copy and
+// finished after the check's deadline, so main would have reported it stale
+// and fetched it.
+func (p *Poll) Slow(path string) bool {
+	return p != nil && p.slow[path]
 }
 
 // BeginPoll starts a poll scope on c. A nil *Cache returns nil.
@@ -742,8 +775,14 @@ func (p *Poll) PrivateDecoded(path string) bool {
 	return p != nil && p.privateReadable != nil && p.privateReadable[path]
 }
 
-func (p *Poll) readSyncSnapshot(ctx context.Context, path string) (*completeness.Snapshot, string, error) {
+// readSyncSnapshot reads path within the poll. check is true only for a
+// verification check (Poll.Check), whose private copy gets its own decode
+// deadline (agy-reader#3xjr); every other read keeps main's single deadline.
+func (p *Poll) readSyncSnapshot(ctx context.Context, path string, check bool) (*completeness.Snapshot, string, error) {
 	c := p.cache
+	if check && p.slow != nil {
+		delete(p.slow, path)
+	}
 	if c == nil || filepath.Ext(path) != ".db" || c.effectiveMaxPrivate() < sqliteHeaderSize {
 		if c != nil {
 			delete(c.deferrals, path)
@@ -764,13 +803,14 @@ func (p *Poll) readSyncSnapshot(ctx context.Context, path string) (*completeness
 		snap, err := completeness.ReadSyncSnapshot(ctx, path)
 		return snap, "live", err
 	}
-	snap, mode, err := readSnapshotGuarded(
+	snap, mode, slow, err := readSnapshotTimed(
 		ctx,
 		path,
 		c.now(),
 		c.effectiveMaxPrivate(),
 		combineHooks(beforePrivateRead, c.beforeRead),
 		combineHooks(afterPrivateRead, c.afterRead),
+		check,
 	)
 	if errors.Is(err, ErrDeferred) {
 		if c.deferrals == nil {
@@ -784,6 +824,12 @@ func (p *Poll) readSyncSnapshot(ctx context.Context, path string) (*completeness
 		return nil, "", ErrDeferred
 	}
 	delete(c.deferrals, path)
+	if slow && err == nil {
+		if p.slow == nil {
+			p.slow = make(map[string]bool)
+		}
+		p.slow[path] = true
+	}
 	if mode == "private" {
 		c.private++
 		if err == nil && snap != nil {
@@ -799,7 +845,7 @@ func (p *Poll) readSyncSnapshot(ctx context.Context, path string) (*completeness
 // ReadSourceDigest reads the snapshot digest of path using the poll's private
 // snapshot and deferral state.
 func (p *Poll) ReadSourceDigest(path string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := session.CheckContext()
 	defer cancel()
 	var (
 		snap *completeness.Snapshot
@@ -808,7 +854,7 @@ func (p *Poll) ReadSourceDigest(path string) (string, error) {
 	if p == nil || p.cache == nil {
 		snap, _, err = ReadSnapshot(ctx, path, time.Now(), PrivateSnapshotMax)
 	} else {
-		snap, _, err = p.readSyncSnapshot(ctx, path)
+		snap, _, err = p.readSyncSnapshot(ctx, path, false)
 	}
 	if err != nil {
 		return "", err
@@ -913,7 +959,7 @@ func (p *Poll) Check(s discovery.Session, check func(discovery.Session, func(con
 	}
 	var readMode string
 	read := func(ctx context.Context, path string) (*completeness.Snapshot, error) {
-		snap, mode, err := p.readSyncSnapshot(ctx, path)
+		snap, mode, err := p.readSyncSnapshot(ctx, path, true)
 		readMode = mode
 		return snap, err
 	}
@@ -924,9 +970,13 @@ func (p *Poll) Check(s discovery.Session, check func(discovery.Session, func(con
 		return CheckDeferred, reason
 	}
 	c.checked++
-	if !stale {
+	// A slow current verdict is not kept for reuse: main found such a check
+	// stale and never cached it, so every poll, including the first after a
+	// restart, checks it again and the watcher knows it is slow-current
+	// (agy-reader#2w4d).
+	if !stale && !p.Slow(s.PBPath) {
 		c.storeEntry(s, before, ok, now, readMode)
-	} else {
+	} else if stale {
 		c.storeStale(s, staleBefore, staleOK)
 	}
 	if stale {
