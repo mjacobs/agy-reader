@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -236,5 +237,48 @@ func TestCompletenessDoctorEmptyIdentityIsUnsupported(t *testing.T) {
 	PopulateSidecarCoverage(&r, root)
 	if r.Unknown != 1 || r.Unsupported != 1 || r.Stale != 0 || r.Unreadable != 0 {
 		t.Fatalf("empty identity coverage: %+v", r)
+	}
+}
+
+func TestDoctorKeepsCoverageBesideDatabaseOpenError(t *testing.T) {
+	const (
+		bad     = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+		missing = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+	)
+	root, verified, _ := completeFixture(t)
+	watchRepairs(t, root, verified)
+	dir := filepath.Join(root, "conversations")
+	for _, id := range []string{bad, missing} {
+		db := testfixture.Source(t, filepath.Join(dir, id+".db"), []byte(fmt.Sprintf(`{"cascadeId":%q,"steps":[]}`, id)))
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An older .pb is not the source while the preferred database exists.
+	testfixture.LegacySource(t, filepath.Join(dir, bad+".pb"), []byte(fmt.Sprintf(`{"cascadeId":%q,"steps":[]}`, bad)))
+	path := filepath.Join(dir, bad+".db")
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := os.Open(path); err == nil {
+		_ = f.Close()
+		t.Skip("the current account can open a mode-000 file")
+	}
+	r := Report{Root: root, DaemonURL: "http://127.0.0.1:1"}
+	PopulateSidecarCoverage(&r, root)
+	if !errors.Is(r.CoverageErr, os.ErrPermission) || r.Total != 3 || r.SQLite != 3 ||
+		r.Verified != 1 || r.Fresh != 1 || r.Unknown != 2 || r.Unreadable != 1 ||
+		r.Stale != 1 || len(r.StaleIDs) != 1 || r.StaleIDs[0] != missing {
+		t.Fatalf("coverage = %+v", r)
+	}
+	var out bytes.Buffer
+	if WriteReport(&out, r) == 0 {
+		t.Fatal("the unreadable source passed doctor")
+	}
+	for _, want := range []string{path, "1 verified, 0 incomplete, 2 unknown", "1 unreadable ->",
+		"check file access", "1 missing/stale -> run: agy-reader --watch", missing} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q in doctor output:\n%s", want, &out)
+		}
 	}
 }

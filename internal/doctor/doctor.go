@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -283,13 +284,16 @@ func WriteReportBody(w io.Writer, r Report) int {
 		problems++
 		fmt.Fprintf(w, "  transcripts: %d saved unverified (verification needs a supported source and daemon)\n", r.SavedUnverified)
 	}
-	switch {
-	case r.CoverageErr != nil:
-		// Could not enumerate sessions (e.g. an unreadable conversations dir).
-		// Report it as actionable rather than implying a healthy 0/0.
+	haveCounts := r.CoverageErr == nil || (discovery.IsPartialList(r.CoverageErr) && r.Total > 0)
+	if r.CoverageErr != nil {
 		problems++
-		fmt.Fprintf(w, "  sidecars:    unknown (could not read sessions: %v)\n", r.CoverageErr)
-	default:
+		if haveCounts {
+			fmt.Fprintf(w, "  listing:     partial (could not read sessions: %v)\n", r.CoverageErr)
+		} else {
+			fmt.Fprintf(w, "  sidecars:    unknown (could not read sessions: %v)\n", r.CoverageErr)
+		}
+	}
+	if haveCounts {
 		for _, entry := range r.IgnoredEntries {
 			fmt.Fprintf(w, "  ignored:     %s (the readable database of the same conversation is used)\n", entry)
 		}
@@ -772,6 +776,30 @@ func PopulateSidecarCoverage(r *Report, root string) {
 	if p := discovery.AsPartialList(err); p != nil {
 		for _, e := range p.Shadowed() {
 			r.IgnoredEntries = append(r.IgnoredEntries, e.Error())
+		}
+		// An unreadable .db still takes precedence over its older .pb.
+		// Only a database that discovery could stat is a known source;
+		// failures to resolve a link remain listing errors.
+		hasBlockedDB := false
+		for _, e := range p.Blocking() {
+			if strings.HasSuffix(e.Path, ".db") {
+				hasBlockedDB = true
+			}
+			if e.DatabaseOpenFailed {
+				r.Total++
+				r.SQLite++
+				r.Unknown++
+				if r.Unreadable == 0 {
+					r.UnreadableReason = e.Err.Error()
+				}
+				r.Unreadable++
+			}
+		}
+		if hasBlockedDB {
+			// The listing error retains its original sessions for ID lookups.
+			sessions = slices.DeleteFunc(slices.Clone(sessions), func(s discovery.Session) bool {
+				return strings.HasSuffix(s.PBPath, ".pb") && len(p.MayBeSourceOf(s.CascadeID)) > 0
+			})
 		}
 	}
 	if err != nil && !discovery.IsPartialList(err) {

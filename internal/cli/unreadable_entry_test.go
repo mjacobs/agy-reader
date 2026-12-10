@@ -632,3 +632,84 @@ func TestRunFetchStillSucceedsWithReadableDatabaseBesideUnreadableEntries(t *tes
 		})
 	}
 }
+
+func TestCaseVariantLinkBesideExactDatabase(t *testing.T) {
+	const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	root := t.TempDir()
+	qualifySource(t, root, id, false, time.Now())
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", qualifyDaemon(t, id).URL)
+	syncLiveSidecar(t, root, id)
+	dest, _ := runQualifySweep(t, root)
+	loopLink(t, root, strings.ToUpper(id)+".pb")
+
+	t.Run("fetch", func(t *testing.T) {
+		var out, msg bytes.Buffer
+		err := Run([]string{"--root", root, "--format=json", id}, &out, &msg)
+		if err != nil || !strings.Contains(out.String(), "fixture "+id[:8]) {
+			t.Fatalf("fetch returned %v, stdout %q, stderr %q", err, &out, &msg)
+		}
+	})
+	t.Run("live", func(t *testing.T) {
+		out, err := qualifyLive(root, id)
+		if err != nil || !strings.Contains(out, id+" VERIFIED (") {
+			t.Fatalf("live qualification returned %v, output %q", err, out)
+		}
+	})
+	t.Run("manifest", func(t *testing.T) {
+		out, err := qualifyFromManifest(root, filepath.Join(dest, "manifest.json"), id)
+		if err != nil || !strings.Contains(out, id+" VERIFIED (") {
+			t.Fatalf("manifest qualification returned %v, output %q", err, out)
+		}
+	})
+}
+
+func TestExplicitListKeepsReadableBucket(t *testing.T) {
+	for _, unavailable := range []string{"implicit", "conversations"} {
+		t.Run(unavailable, func(t *testing.T) {
+			first, second := t.TempDir(), t.TempDir()
+			for _, bucket := range []string{"conversations", "implicit"} {
+				writeFileT(t, filepath.Join(first, bucket, "inside-"+bucket+".pb"), []byte("x"))
+			}
+			plainConversation(t, second, "other.pb")
+			dir := filepath.Join(first, unavailable)
+			if err := os.Chmod(dir, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+			if _, err := os.ReadDir(dir); err == nil {
+				t.Skip("the current account can list a mode-000 directory")
+			}
+			var out, msg bytes.Buffer
+			err := Run([]string{"--list", "--include-implicit", "--root", first, "--root", second}, &out, &msg)
+			if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), dir) {
+				t.Fatalf("list returned %v, want a permission error naming %s", err, dir)
+			}
+			if !strings.Contains(out.String(), "other") || !strings.Contains(out.String(), "inside-") ||
+				strings.Contains(out.String(), "inside-"+unavailable) {
+				t.Fatalf("want both readable rows, got %q", &out)
+			}
+		})
+	}
+}
+
+func TestExplicitListReportsDatabaseOpenError(t *testing.T) {
+	root := t.TempDir()
+	const id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	qualifySource(t, root, id, false, time.Now())
+	plainConversation(t, root, "other.pb")
+	path := filepath.Join(root, "conversations", id+".db")
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := os.Open(path); err == nil {
+		_ = f.Close()
+		t.Skip("the current account can open a mode-000 file")
+	}
+	out, _, err := listRoots(t, root)
+	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), path) {
+		t.Fatalf("list returned %v, want a permission error naming %s; stdout %q", err, path, out)
+	}
+	if !strings.Contains(out, "other") || strings.Contains(out, id) {
+		t.Fatalf("want only the readable row, got %q", out)
+	}
+}

@@ -221,7 +221,7 @@ func storeReadable(root string) bool {
 // without error. An entry that exists but cannot be read (a symlink loop, or a
 // link into a folder that cannot be searched) is left out of the list and
 // returned in a PartialListError beside the sessions that could be read. A
-// folder that cannot be listed at all returns no sessions and its own error.
+// folder that cannot be listed is reported alongside the other folder's sessions.
 func ListSessions(root string) ([]Session, error) {
 	return listSessions(root, subdirs, true)
 }
@@ -241,11 +241,11 @@ func ListConversationFiles(root string) ([]Session, error) {
 	return listSessions(root, []string{"conversations"}, false)
 }
 
-// UnreadableEntry is one conversation entry that exists but could not be read,
-// such as a symlink loop or a link into a folder that cannot be searched.
+// UnreadableEntry names a conversation entry that could not be read or a
+// session folder that could not be listed in a multi-folder listing.
 type UnreadableEntry struct {
 	// ID is the entry's filename minus its .pb or .db suffix: the conversation
-	// the entry may be a source of.
+	// the entry may be a source of. A folder has no ID.
 	ID string
 	// Path is the entry's path under the store.
 	Path string
@@ -255,18 +255,21 @@ type UnreadableEntry struct {
 	// in the same folder. The .db wins (see ListSessions), so the .pb is never
 	// read and cannot be the source of anything.
 	IsShadowed bool
+	// DatabaseOpenFailed means the entry was statted as a file, but opening
+	// the .db to read its stored ID failed. Its source type is known.
+	DatabaseOpenFailed bool
 }
 
 func (u UnreadableEntry) Error() string { return fmt.Sprintf("read %s: %v", u.Path, u.Err) }
 
 func (u UnreadableEntry) Unwrap() error { return u.Err }
 
-// PartialListError reports conversation entries that exist but could not be
-// read. The sessions returned beside it are every entry that could be read;
-// callers use them and report this error. An entry is named here whether or not
-// it matters: see Shadowed, MayBeSourceOf and ListProblem for telling which.
+// PartialListError reports entries or folders that could not be read. Callers
+// use the readable sessions returned beside it and report this error. See
+// Shadowed, MayBeSourceOf and ListProblem for the paths that affect each caller.
 type PartialListError struct {
-	Entries []UnreadableEntry
+	Entries  []UnreadableEntry
+	readable []Session
 }
 
 func (e *PartialListError) Error() string {
@@ -302,8 +305,8 @@ func (e *PartialListError) Shadowed() []UnreadableEntry {
 	return out
 }
 
-// Blocking returns the entries that are, or may be, the source of a
-// conversation: every entry except the shadowed ones.
+// Blocking returns the paths that can affect a listing: unreadable folders
+// and conversation entries that a readable database does not shadow.
 func (e *PartialListError) Blocking() []UnreadableEntry {
 	var out []UnreadableEntry
 	for _, entry := range e.Entries {
@@ -314,18 +317,39 @@ func (e *PartialListError) Blocking() []UnreadableEntry {
 	return out
 }
 
-// MayBeSourceOf returns the blocking entries whose filename id is id, compared
-// without regard to case. Only the filename is compared: an unreadable file's
-// stored id is unknown. Each is an entry the listing could not read that may
-// hold the conversation, so its result for id is not known.
+// MayBeSourceOf returns unreadable entries that could supply id. Without a
+// readable exact filename, keep the case-insensitive guard before daemon lookup.
+// A readable exact filename takes precedence over differently spelled entries.
 func (e *PartialListError) MayBeSourceOf(id string) []UnreadableEntry {
 	var out []UnreadableEntry
 	for _, entry := range e.Blocking() {
-		if strings.EqualFold(entry.ID, id) {
-			out = append(out, entry)
+		if entry.ID == "" || !strings.EqualFold(entry.ID, id) {
+			continue
 		}
+		if entry.ID != id && hasDistinctSource(id, e.readable, entry) {
+			continue
+		}
+		out = append(out, entry)
 	}
 	return out
+}
+
+func hasDistinctSource(id string, sessions []Session, entry UnreadableEntry) bool {
+	for _, s := range sessions {
+		if s.CascadeID != id || filepath.Dir(s.PBPath) != filepath.Dir(entry.Path) {
+			continue
+		}
+		// A readable .db wins over a .pb. Two listed entries with the same
+		// extension and different spellings are distinct directory entries.
+		if strings.HasSuffix(s.PBPath, ".db") || strings.HasSuffix(entry.Path, ".pb") {
+			return true
+		}
+		// Could the differently spelled database still win over this .pb?
+		// Lstat checks the directory entry even when its link target is broken.
+		_, err := os.Lstat(strings.TrimSuffix(s.PBPath, ".pb") + ".db")
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	return false
 }
 
 // IsPartialList reports whether err is only a PartialListError, that is,
@@ -363,7 +387,7 @@ func ListProblem(err error) error {
 	if len(blocking) == len(p.Entries) {
 		return err
 	}
-	return &PartialListError{Entries: blocking}
+	return &PartialListError{Entries: blocking, readable: p.readable}
 }
 
 func listSessions(root string, buckets []string, readInternalID bool) ([]Session, error) {
@@ -383,7 +407,10 @@ func listSessions(root string, buckets []string, readInternalID bool) ([]Session
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
-			return nil, fmt.Errorf("read %s: %w", dir, err)
+			if len(buckets) == 1 {
+				return nil, fmt.Errorf("read %s: %w", dir, err)
+			}
+			unreadable = append(unreadable, UnreadableEntry{Path: dir, Err: err})
 		}
 		// One source per id within a bucket: a .db shadows a .pb of the same
 		// id whatever order the directory lists them in.
@@ -445,7 +472,14 @@ func listSessions(root string, buckets []string, readInternalID bool) ([]Session
 					}
 				}
 				if readInternalID {
-					if idFromDB, err := ReadSQLiteCascadeID(fullPath); err == nil && idFromDB != id {
+					idFromDB, err := ReadSQLiteCascadeID(fullPath)
+					if err != nil {
+						if !errors.Is(err, fs.ErrNotExist) {
+							unreadable = append(unreadable, UnreadableEntry{ID: id, Path: fullPath, Err: err, DatabaseOpenFailed: true})
+						}
+						continue
+					}
+					if idFromDB != id {
 						internalID = idFromDB
 					}
 				}
@@ -483,7 +517,7 @@ func listSessions(root string, buckets []string, readInternalID bool) ([]Session
 		return b.ModTime.Compare(a.ModTime)
 	})
 	if len(unreadable) > 0 {
-		return out, &PartialListError{Entries: unreadable}
+		return out, &PartialListError{Entries: unreadable, readable: out}
 	}
 	return out, nil
 }

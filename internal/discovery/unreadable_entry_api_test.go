@@ -49,8 +49,7 @@ func TestListProblemIgnoresOnlyEntriesAReadableDatabaseShadows(t *testing.T) {
 	}
 }
 
-// MayBeSourceOf compares the filename stem, ignoring case, and never counts an
-// entry a readable database shadows.
+// Without an exact readable filename, a case variant can still be the source.
 func TestMayBeSourceOf(t *testing.T) {
 	root := t.TempDir()
 	writeConversation(t, root, "good.db")
@@ -68,5 +67,25 @@ func TestMayBeSourceOf(t *testing.T) {
 		if got := p.MayBeSourceOf(id); len(got) != 0 {
 			t.Fatalf("MayBeSourceOf(%q) = %+v; want none", id, got)
 		}
+	}
+}
+
+func TestCaseVariantDatabaseBesideExactPB(t *testing.T) {
+	root := t.TempDir()
+	writeConversation(t, root, "good.pb")
+	linkToDeniedArchive(t, root, "GOOD.db")
+	_, err := ListConversationSessions(root)
+	p := AsPartialList(err)
+	if p == nil {
+		t.Fatalf("want the unreadable database reported, got %v", err)
+	}
+	// On a case-insensitive filesystem the same database is reachable at
+	// good.db and takes precedence over good.pb. Otherwise it is distinct.
+	_, statErr := os.Lstat(filepath.Join(root, "conversations", "good.db"))
+	if got := p.MayBeSourceOf("good"); (len(got) == 0) != errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("MayBeSourceOf(good) = %+v with good.db lookup %v", got, statErr)
+	}
+	if got := p.MayBeSourceOf("GOOD"); len(got) != 1 || got[0].ID != "GOOD" {
+		t.Fatalf("MayBeSourceOf(GOOD) = %+v, want the unreadable database", got)
 	}
 }

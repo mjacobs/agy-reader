@@ -702,7 +702,7 @@ func TestFetchByIDRejectsOldSidecarWhenRestoredDBLockedOrUnreadable(t *testing.T
 		restoredID = "22222222-2222-4222-8222-222222222222"
 	)
 
-	setup := func(t *testing.T) (string, string) {
+	setup := func(t *testing.T) (string, string, *atomic.Int64) {
 		t.Helper()
 		root := t.TempDir()
 		dbPath := filepath.Join(root, "conversations", oldID+".db")
@@ -727,27 +727,29 @@ func TestFetchByIDRejectsOldSidecarWhenRestoredDBLockedOrUnreadable(t *testing.T
 		sidecar := filepath.Join(root, "conversations", oldID+".trajectory.json")
 		writeFileT(t, sidecar, []byte(`{"cascadeId":"`+oldID+`","steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"old transcript"}}]}`))
 
+		var requests atomic.Int64
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
 			http.NotFound(w, r)
 		}))
 		t.Cleanup(srv.Close)
 		writeACPLog(t, root, "acp-server-20260101_000000-111.log", srv.URL, time.Now())
-		return root, dbPath
+		return root, dbPath, &requests
 	}
 
-	assertRejected := func(t *testing.T, root string) {
+	assertRejected := func(t *testing.T, root string, wantErr error) {
 		t.Helper()
 		traj, sidecarPath, err := FetchByID(t.Context(), []string{root}, oldID)
-		if !errors.Is(err, discovery.ErrUnverifiedACPDaemon) {
-			t.Fatalf("FetchByID err = %v, want ErrUnverifiedACPDaemon", err)
+		if !errors.Is(err, wantErr) {
+			t.Fatalf("FetchByID err = %v, want %v", err, wantErr)
 		}
 		if traj != nil || sidecarPath != "" {
 			t.Fatalf("old sidecar must not be returned, got traj=%+v sidecar=%q", traj, sidecarPath)
 		}
 
 		var out, errBuf bytes.Buffer
-		if err := Run([]string{"--root", root, "--format", "json", oldID}, &out, &errBuf); !errors.Is(err, discovery.ErrUnverifiedACPDaemon) {
-			t.Fatalf("Run(--format json) err = %v, want ErrUnverifiedACPDaemon (stdout=%q)", err, out.String())
+		if err := Run([]string{"--root", root, "--format", "json", oldID}, &out, &errBuf); !errors.Is(err, wantErr) {
+			t.Fatalf("Run(--format json) err = %v, want %v (stdout=%q)", err, wantErr, out.String())
 		}
 		if out.Len() != 0 {
 			t.Fatalf("expected empty stdout on failure, got %q", out.String())
@@ -755,7 +757,7 @@ func TestFetchByIDRejectsOldSidecarWhenRestoredDBLockedOrUnreadable(t *testing.T
 	}
 
 	t.Run("BEGIN EXCLUSIVE in DELETE journal mode", func(t *testing.T) {
-		root, dbPath := setup(t)
+		root, dbPath, _ := setup(t)
 		lockDB, err := sql.Open("sqlite", dbPath)
 		if err != nil {
 			t.Fatal(err)
@@ -771,11 +773,11 @@ func TestFetchByIDRejectsOldSidecarWhenRestoredDBLockedOrUnreadable(t *testing.T
 		}
 		defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
 
-		assertRejected(t, root)
+		assertRejected(t, root, discovery.ErrUnverifiedACPDaemon)
 	})
 
 	t.Run("restricted file permissions", func(t *testing.T) {
-		root, dbPath := setup(t)
+		root, dbPath, requests := setup(t)
 		if err := os.Chmod(dbPath, 0o000); err != nil {
 			t.Fatal(err)
 		}
@@ -785,7 +787,10 @@ func TestFetchByIDRejectsOldSidecarWhenRestoredDBLockedOrUnreadable(t *testing.T
 			t.Skip("current account can read mode-000 file")
 		}
 
-		assertRejected(t, root)
+		assertRejected(t, root, os.ErrPermission)
+		if n := requests.Load(); n != 0 {
+			t.Fatalf("unreadable source reached daemon %d times", n)
+		}
 	})
 }
 
