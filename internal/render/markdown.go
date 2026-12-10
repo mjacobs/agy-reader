@@ -39,6 +39,10 @@ type childPlacementFilter interface {
 // against pathological trees on top of the per-path cycle guard.
 const maxSubagentDepth = 8
 
+// MaxSubagentDepth is the deepest child transcript Markdown output expands;
+// the root's children are depth 1.
+const MaxSubagentDepth = maxSubagentDepth
+
 // Markdown renders t to w as Markdown. Returns the number of bytes written
 // and any I/O error. now is used for the "Generated on" header so tests can
 // pin it; pass time.Time{} to use time.Now().

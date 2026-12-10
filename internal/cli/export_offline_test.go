@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/mjacobs/agy-reader/internal/render"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -900,5 +902,160 @@ func TestExportOfflineWithChildrenSortsTimestampsChronologically(t *testing.T) {
 	idxB := strings.Index(md, "CHILD_B")
 	if idxA < 0 || idxB < 0 || idxA > idxB {
 		t.Fatalf("children attached in wrong chronological order (A=%d, B=%d):\n%s", idxA, idxB, md)
+	}
+}
+
+// With --with-children, a linked child whose saved terminal record contradicts
+// its reconstructed command fails the whole export and writes no file, as the
+// offline export guide says; an unrelated sibling with the same conflict is
+// still only reported (agy-reader#tf3m, review rv-1d0d).
+func TestExportOfflineWithChildrenRefusesChildTerminalConflict(t *testing.T) {
+	const root = "11111111-1111-4111-8111-111111111111"
+	const child = "22222222-2222-4222-8222-222222222222"
+	const stranger = "33333333-3333-4333-8333-333333333333"
+	source, err := os.ReadFile(filepath.Join("..", "completeness", "testdata", "acp1516", "command.full.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := func(t *testing.T, id, before, after string) []byte {
+		t.Helper()
+		if bytes.Count(source, []byte(before)) != 1 {
+			t.Fatalf("fixture text %q must occur once", before)
+		}
+		raw := bytes.Replace(source, []byte(`"cascadeId": "fixture-parent"`), []byte(`"cascadeId": "`+id+`"`), 1)
+		return bytes.Replace(raw, []byte(before), []byte(after), 1)
+	}
+	rootJSON := []byte(`{"cascadeId":"` + root + `","steps":[{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","status":"CORTEX_STEP_STATUS_DONE","invokeSubagent":{"results":[{"conversationId":"` + child + `"}]}}]}`)
+	for _, tc := range []struct{ name, before, after, want string }{
+		{"exit code", `"exitCode": 0,`, `"exitCode": 7,`, "saved terminal exit code differs"},
+		{"command line", `"command": "fixture text 2",`, `"command": "rm -rf /fixture",`, "saved terminal command line differs"},
+		{"working directory", `"cwd": "/fixture/path8",`, `"cwd": "/fixture/elsewhere",`, "saved terminal working directory differs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			rootPath := filepath.Join(dir, root+".db")
+			if err := testfixture.Source(t, rootPath, rootJSON).Close(); err != nil {
+				t.Fatal(err)
+			}
+			write := func(id string, data []byte) {
+				t.Helper()
+				path := filepath.Join(dir, id+".db")
+				if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				if err := testfixture.Source(t, path, data).Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// An agreeing child is nested and exported.
+			write(child, session(t, child, tc.before, tc.before))
+			var out, warnings bytes.Buffer
+			if err := Run([]string{"export-offline", "--with-children", rootPath}, &out, &warnings); err != nil {
+				t.Fatalf("agreeing child: %v (%s)", err, warnings.String())
+			}
+			if !strings.Contains(out.String(), "fixture text 2") {
+				t.Fatalf("agreeing child not nested:\n%s", out.String())
+			}
+			// An unrelated sibling with the conflict is reported only.
+			write(stranger, session(t, stranger, tc.before, tc.after))
+			out.Reset()
+			warnings.Reset()
+			if err := Run([]string{"export-offline", "--with-children", rootPath}, &out, &warnings); err != nil {
+				t.Fatalf("unrelated sibling stopped the export: %v", err)
+			}
+			if !strings.Contains(warnings.String(), stranger) || !strings.Contains(warnings.String(), tc.want) {
+				t.Fatalf("unrelated sibling not reported: %s", warnings.String())
+			}
+			// The linked child with the conflict fails the export.
+			write(child, session(t, child, tc.before, tc.after))
+			outPath := filepath.Join(dir, "transcript.md")
+			err := Run([]string{"export-offline", "--with-children", "--out=" + outPath, rootPath}, io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), child) {
+				t.Fatalf("export-offline = %v; want the child's terminal refusal", err)
+			}
+			if _, statErr := os.Stat(outPath); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("output written despite refusal: %v", statErr)
+			}
+		})
+	}
+}
+
+// A child refused for a terminal conflict keeps its conversation ID, so a
+// later file with the same ID, such as a renamed older backup, cannot stand in
+// for it: the export still fails (agy-reader#ads5).
+func TestExportOfflineWithChildrenConflictNotMaskedByBackup(t *testing.T) {
+	const root = "11111111-1111-4111-8111-111111111111"
+	const child = "22222222-2222-4222-8222-222222222222"
+	source, err := os.ReadFile(filepath.Join("..", "completeness", "testdata", "acp1516", "command.full.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	withID := bytes.Replace(source, []byte(`"cascadeId": "fixture-parent"`), []byte(`"cascadeId": "`+child+`"`), 1)
+	current := bytes.Replace(withID, []byte(`"command": "fixture text 2",`), []byte(`"command": "echo other",`), 1)
+	if bytes.Equal(current, withID) {
+		t.Fatal("fixture mutation did not apply")
+	}
+	dir := t.TempDir()
+	rootPath := filepath.Join(dir, root+".db")
+	for path, data := range map[string][]byte{
+		rootPath:                                 []byte(`{"cascadeId":"` + root + `","steps":[{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","status":"CORTEX_STEP_STATUS_DONE","invokeSubagent":{"results":[{"conversationId":"` + child + `"}]}}]}`),
+		filepath.Join(dir, child+".db"):          current,
+		filepath.Join(dir, "zz-child-backup.db"): withID,
+	} {
+		if err := testfixture.Source(t, path, data).Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outPath := filepath.Join(dir, "transcript.md")
+	err = Run([]string{"export-offline", "--with-children", "--out=" + outPath, rootPath}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "saved terminal command line differs") || !strings.Contains(err.Error(), child) {
+		t.Fatalf("export-offline = %v; want the child's terminal refusal", err)
+	}
+	if _, statErr := os.Stat(outPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("output written despite refusal: %v", statErr)
+	}
+}
+
+// A terminal conflict in a child deeper than Markdown expands never reaches
+// the output, so it is reported but does not fail the export; one at the
+// deepest expanded level still does (review rv-g5tg.4).
+func TestExportOfflineWithChildrenConflictBeyondRenderDepth(t *testing.T) {
+	source, err := os.ReadFile(filepath.Join("..", "completeness", "testdata", "acp1516", "command.full.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := func(n int) string { return fmt.Sprintf("%08x-0000-4000-8000-000000000000", n+1) }
+	for _, tc := range []struct {
+		depth   int
+		refused bool
+	}{{render.MaxSubagentDepth, true}, {render.MaxSubagentDepth + 1, false}} {
+		t.Run(fmt.Sprint("depth ", tc.depth), func(t *testing.T) {
+			dir := t.TempDir()
+			for n := 0; n < tc.depth; n++ {
+				data := []byte(`{"cascadeId":"` + id(n) + `","steps":[{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","status":"CORTEX_STEP_STATUS_DONE","invokeSubagent":{"results":[{"conversationId":"` + id(n+1) + `"}]}}]}`)
+				if err := testfixture.Source(t, filepath.Join(dir, id(n)+".db"), data).Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			leaf := bytes.Replace(source, []byte(`"cascadeId": "fixture-parent"`), []byte(`"cascadeId": "`+id(tc.depth)+`"`), 1)
+			leaf = bytes.Replace(leaf, []byte(`"exitCode": 0,`), []byte(`"exitCode": 7,`), 1)
+			if err := testfixture.Source(t, filepath.Join(dir, id(tc.depth)+".db"), leaf).Close(); err != nil {
+				t.Fatal(err)
+			}
+			var out, warnings bytes.Buffer
+			err := Run([]string{"export-offline", "--with-children", filepath.Join(dir, id(0)+".db")}, &out, &warnings)
+			if tc.refused {
+				if err == nil || !strings.Contains(err.Error(), "saved terminal exit code differs") {
+					t.Fatalf("export-offline = %v; want the child's terminal refusal", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("conflict beyond the render depth failed the export: %v", err)
+			}
+			if !strings.Contains(warnings.String(), "saved terminal exit code differs") || !strings.Contains(out.String(), id(tc.depth-1)) {
+				t.Fatalf("want a warning and the expanded tree, got %s\n%s", warnings.String(), out.String())
+			}
+		})
 	}
 }

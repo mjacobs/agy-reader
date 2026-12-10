@@ -187,6 +187,16 @@ func project(source proto.Message) (proto.Message, error) {
 }
 
 func projectTrajectory(source proto.Message, offline bool) (proto.Message, error) {
+	return projectTrajectoryChecked(source, offline, offline)
+}
+
+// projectOfflineTrajectory is the offline projection; checkTerminal false
+// skips only the saved terminal record check (see Snapshot.OfflineLinkJSON).
+func projectOfflineTrajectory(source proto.Message, checkTerminal bool) (proto.Message, error) {
+	return projectTrajectoryChecked(source, true, checkTerminal)
+}
+
+func projectTrajectoryChecked(source proto.Message, offline, checkTerminal bool) (proto.Message, error) {
 	out := proto.Clone(source)
 	m := out.ProtoReflect()
 	steps := m.Mutable(m.Descriptor().Fields().ByName("steps")).List()
@@ -196,8 +206,8 @@ func projectTrajectory(source proto.Message, offline bool) (proto.Message, error
 		if err != nil && offline {
 			projected, err = projectOfflineTool(step, err)
 		}
-		if err == nil && offline && projected != nil && !offlineTerminalExitAgrees(step, projected) {
-			err = errOfflineTerminalExit
+		if err == nil && checkTerminal && projected != nil {
+			err = offlineTerminalAgrees(step, projected)
 		}
 		if err != nil {
 			return nil, err

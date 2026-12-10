@@ -118,6 +118,16 @@
   such as background task status checks, export them unchanged.
   The export now fails with "saved terminal exit code differs from the
   reconstructed command", like other records it cannot reproduce.
+- Offline export also fails when a saved command's terminal record names a
+  different command line or working directory from the exported command
+  ("saved terminal command line differs" or "saved terminal working directory
+  differs"). With `--with-children`, any of these conflicts in a linked child
+  session now fails the export without writing a file, as the guide says;
+  before, the child was skipped with a warning and the parent transcript was
+  written without it. A later file with the conflicting child's conversation
+  ID, such as a renamed older backup, cannot replace it, and a conflict deeper
+  than the eight child levels Markdown expands is only reported. Terminal
+  output is still not compared.
 - A canceled timed foreground command saved without a working directory or
   shell name verifies and exports again, as it did before the 1.5.23
   qualification. Other canceled command forms still require both.

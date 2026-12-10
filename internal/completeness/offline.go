@@ -11,10 +11,23 @@ import (
 // records. It does not contact a daemon or produce a completeness attestation.
 // Declared source-only bytes remain available separately from the presentation.
 func (s *Snapshot) OfflineJSON() ([]byte, error) {
+	return s.offlineJSON(true)
+}
+
+// OfflineLinkJSON is OfflineJSON without the refusal of saved terminal records
+// that contradict a reconstructed command (ErrOfflineTerminalConflict). It
+// exists only so a caller that was refused can still read the conversation's
+// links to other conversations and decide whether the refusal concerns its
+// own export. Its output must never be shown or written as a transcript.
+func (s *Snapshot) OfflineLinkJSON() ([]byte, error) {
+	return s.offlineJSON(false)
+}
+
+func (s *Snapshot) offlineJSON(checkTerminal bool) ([]byte, error) {
 	if current, ok := s.withoutLegacyModelChoices(); ok {
 		s = current
 	}
-	projected, err := projectTrajectory(s.trajectory, true)
+	projected, err := projectOfflineTrajectory(s.trajectory, checkTerminal)
 	if err != nil {
 		return nil, fmt.Errorf("offline presentation: %w", err)
 	}

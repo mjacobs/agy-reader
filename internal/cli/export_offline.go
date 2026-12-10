@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -113,14 +114,6 @@ func offlineSourceName(path string) bool {
 	return strings.EqualFold(filepath.Ext(path), ".db") || filepath.Ext(path) == ".pb"
 }
 
-func readOfflineJSON(ctx context.Context, path string) ([]byte, error) {
-	snapshot, err := completeness.ReadOfflineSnapshot(ctx, path)
-	if err != nil {
-		return nil, fmt.Errorf("read offline source: %w", err)
-	}
-	return snapshot.OfflineJSON()
-}
-
 type offlineSubagentResolver struct {
 	children map[string][]*daemon.Trajectory
 }
@@ -144,6 +137,7 @@ func buildOfflineSubagentResolver(ctx context.Context, primaryPath string, prima
 	}
 	entries := map[string]*daemon.Trajectory{}
 	entryPaths := map[string]string{}
+	var refused []refusedOfflineSibling
 	if primaryID := daemon.CanonicalCascadeID(primary.CascadeID); primaryID != "" {
 		entries[primaryID] = primary
 		entryPaths[primaryID] = primaryPath
@@ -181,12 +175,26 @@ func buildOfflineSubagentResolver(ctx context.Context, primaryPath string, prima
 		}
 		// A refused migrated database still supersedes the older archive.
 		selectedFormat[stem] = format
-		data, err := readOfflineJSON(ctx, siblingPath)
+		data, linkData, err := readOfflineSiblingJSON(ctx, siblingPath)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, ctxErr
 			}
 			warnOffline(stderr, "skipping sibling %s: %v", siblingPath, err)
+			// A sibling refused for a contradicting terminal record fails
+			// the export if it turns out to be a child (agy-reader#tf3m).
+			var traj daemon.Trajectory
+			if linkData != nil && json.Unmarshal(linkData, &traj) == nil {
+				// Its conversation ID stays taken, so a later copy with the
+				// same ID (a renamed backup, say) is skipped as a duplicate
+				// and cannot stand in for it (agy-reader#ads5).
+				if id := daemon.CanonicalCascadeID(traj.CascadeID); id != "" {
+					if _, exists := entryPaths[id]; !exists {
+						refused = append(refused, refusedOfflineSibling{id: id, path: siblingPath, traj: &traj, err: err})
+						entryPaths[id] = siblingPath
+					}
+				}
+			}
 			continue
 		}
 		var traj daemon.Trajectory
@@ -206,7 +214,79 @@ func buildOfflineSubagentResolver(ctx context.Context, primaryPath string, prima
 		entries[id] = &traj
 		entryPaths[id] = siblingPath
 	}
+	if err := refuseOfflineChildConflicts(daemon.CanonicalCascadeID(primary.CascadeID), entries, refused); err != nil {
+		return nil, err
+	}
 	return resolveOfflineChildren(entries, stderr), nil
+}
+
+// refusedOfflineSibling is a sibling session refused because a saved terminal
+// record contradicts a reconstructed command. traj is read without that check
+// and serves only to find the sibling's links; it is never rendered.
+type refusedOfflineSibling struct {
+	id, path string
+	traj     *daemon.Trajectory
+	err      error
+}
+
+// readOfflineSiblingJSON reads a sibling's offline JSON. When the sibling is
+// refused only for a contradicting terminal record, linkData holds its
+// presentation without that check, for link resolution only.
+func readOfflineSiblingJSON(ctx context.Context, path string) (data, linkData []byte, err error) {
+	snapshot, err := completeness.ReadOfflineSnapshot(ctx, path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read offline source: %w", err)
+	}
+	data, err = snapshot.OfflineJSON()
+	if err != nil && errors.Is(err, completeness.ErrOfflineTerminalConflict) {
+		linkData, _ = snapshot.OfflineLinkJSON()
+	}
+	return data, linkData, err
+}
+
+// refuseOfflineChildConflicts fails the export when a refused sibling would
+// have been placed in the selected conversation's child tree. The offline
+// export guide promises that a contradicting terminal record fails the export
+// rather than silently dropping the record, and a child left out of the tree
+// would drop it too (agy-reader#tf3m, review rv-1d0d). Placement is resolved
+// as if the refused siblings had loaded; a refused sibling outside the tree
+// keeps the earlier behavior, a warning only.
+func refuseOfflineChildConflicts(primaryID string, entries map[string]*daemon.Trajectory, refused []refusedOfflineSibling) error {
+	if primaryID == "" || len(refused) == 0 {
+		return nil
+	}
+	all := maps.Clone(entries)
+	for _, r := range refused {
+		if _, exists := all[r.id]; !exists {
+			all[r.id] = r.traj
+		}
+	}
+	tree := resolveOfflineChildren(all, io.Discard)
+	// Only children the Markdown renderer expands count: a child deeper than
+	// its nesting limit never reaches the output (review rv-g5tg.4).
+	depth := map[string]int{primaryID: 0}
+	queue := []string{primaryID}
+	for len(queue) > 0 {
+		parent := queue[0]
+		queue = queue[1:]
+		if depth[parent] >= render.MaxSubagentDepth {
+			continue
+		}
+		for _, child := range tree.children[parent] {
+			id := daemon.CanonicalCascadeID(child.CascadeID)
+			if _, seen := depth[id]; !seen {
+				depth[id] = depth[parent] + 1
+				queue = append(queue, id)
+			}
+		}
+	}
+	reached := func(id string) bool { _, ok := depth[id]; return ok }
+	for _, r := range refused {
+		if reached(r.id) && all[r.id] == r.traj {
+			return fmt.Errorf("child conversation %s (%s): %w", r.id, r.path, r.err)
+		}
+	}
+	return nil
 }
 
 func resolveOfflineChildren(entries map[string]*daemon.Trajectory, stderr io.Writer) *offlineSubagentResolver {

@@ -45,6 +45,20 @@ qualified generic wrappers are converted to their display form.
 
 Unknown schemas, protobuf fields, or unsupported tool projections fail without
 publishing an output file. So does a saved command whose terminal record
-reports a different exit code from the one the export would show, since the
-conversion drops that record. For a background record in `implicit/*.pb`, Markdown identifies the record as
+reports a different exit code, command line or working directory from the one
+the export would show, since the conversion drops that record. With
+`--with-children`, the same conflict in a linked child session fails the whole
+export, and another file carrying the same conversation ID (a renamed backup,
+say) is skipped as a duplicate rather than used in its place. A sibling session
+that is not part of the exported tree, or a child deeper than the eight levels
+Markdown expands, is reported as a warning and skipped. For a background record in `implicit/*.pb`, Markdown identifies the record as
 implicit and JSON includes its workspace scope under `agyReader.offline.implicitScope`.
+
+## Known limits
+
+- The command check compares a dropped terminal record's exit code, command
+  line and working directory with the exported command. It does not compare
+  the record's output with the exported command output. A command line or
+  working directory that only the terminal record names is not treated as a
+  conflict: the daemon's own presentation of some canceled background
+  commands omits the working directory too.

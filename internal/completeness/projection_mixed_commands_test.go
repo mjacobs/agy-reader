@@ -319,3 +319,87 @@ func TestOfflineTaskStatusTerminalKept(t *testing.T) {
 		})
 	}
 }
+
+// A saved terminal record whose command line or working directory differs from
+// the command the offline export shows is refused too, not dropped with the
+// render info (agy-reader#tf3m). Each saved approval shape that keeps a
+// terminal record is checked, for each field, with the record at its saved
+// place.
+func TestOfflineTerminalCommandAndCwd(t *testing.T) {
+	read := func(t *testing.T, dir, name string) string {
+		t.Helper()
+		switch dir {
+		case "acp1516":
+			raw, _ := acp1516Pair(t, name)
+			return raw
+		case "runtime157":
+			raw, _ := runtime157Pair(t, name)
+			return raw
+		default:
+			raw, _ := prompts1525Pair(t, name)
+			return raw
+		}
+	}
+	// mutate sets field of the one terminal record in raw to value.
+	mutate := func(t *testing.T, raw, field, value string) string {
+		t.Helper()
+		var doc any
+		if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatal(err)
+		}
+		found := 0
+		var walk func(v any)
+		walk = func(v any) {
+			switch v := v.(type) {
+			case map[string]any:
+				if term, ok := v["terminal"].(map[string]any); ok {
+					if term[field] == nil || term[field] == "" {
+						t.Fatalf("terminal record has no %s", field)
+					}
+					term[field] = value
+					found++
+				}
+				for _, e := range v {
+					walk(e)
+				}
+			case []any:
+				for _, e := range v {
+					walk(e)
+				}
+			}
+		}
+		walk(doc)
+		if found != 1 {
+			t.Fatalf("found %d terminal records, want 1", found)
+		}
+		b, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for _, fixture := range [][2]string{
+		{"prompts1525", "approved-command"},
+		{"runtime157", "strict-command"},
+		{"acp1516", "command"},
+		{"acp1516", "background-command"},
+	} {
+		for _, tc := range []struct{ field, value, want string }{
+			{"command", "rm -rf /fixture/other", "saved terminal command line differs"},
+			{"cwd", "/fixture/elsewhere", "saved terminal working directory differs"},
+		} {
+			t.Run(fixture[0]+"/"+fixture[1]+"/"+tc.field, func(t *testing.T) {
+				raw := read(t, fixture[0], fixture[1])
+				if _, err := snapshot1216(t, raw).OfflineJSON(); err != nil {
+					t.Fatalf("unchanged fixture: %v", err)
+				}
+				out, err := snapshot1216(t, mutate(t, raw, tc.field, tc.value)).OfflineJSON()
+				// Matched by text so the test also builds, and fails, on the
+				// code before the fix.
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("OfflineJSON = %s, %v; want %q", out, err, tc.want)
+				}
+			})
+		}
+	}
+}
