@@ -60,12 +60,33 @@ func DetectSurface(root string) Surface {
 	return SurfaceCLI
 }
 
-// isDefaultIDELocation reports whether root names the default IDE location
-// directly or reaches it through symlinks. A root whose real directory sits at
-// the default IDE location is the IDE's store. If the IDE location is itself a
-// symlink, the root's chain of links must pass through that link: comparing
-// resolved directories alone would make a default IDE path that links to
-// another store (such as the CLI store) claim that store for the IDE.
+// isDefaultIDELocation reports whether root is the default IDE store. Its
+// literal spelling is enough. Otherwise root is walked one path element at a
+// time, from its absolute spelling, the way the operating system resolves a
+// path: each symbolic link is followed where it is met, and a ".." in a link
+// target leaves the directory the walk has physically reached, not the one its
+// spelling names.
+//
+// The walk tracks whether it is inside the store by way of the default IDE
+// entry (the "antigravity" entry of ~/.gemini):
+//
+//   - naming that entry in its directory enters the store, after following
+//     the entry's own links;
+//   - naming any other entry of that directory, or following any other
+//     symbolic link, leaves it, unless that link's target enters it again;
+//   - real subdirectories, "." and ".." keep the walk where it was.
+//
+// Root is the IDE store when the walk ends, inside, at the directory the entry
+// opens. When the entry is itself a real directory, ending there is enough,
+// since nothing else names it. The rules let a link reach a relocated store
+// through the default entry (antigravity, antigravity/., or
+// antigravity/conversations/..), and keep a default IDE entry that links to
+// another store, such as the CLI store, from claiming that store when it is
+// reached by its own name. Names match case-insensitively only when they open
+// the same file, so a case-insensitive volume resolves the entry the way the
+// operating system does. Anything the walk cannot examine (a missing or
+// unreadable element, a file where a directory belongs, too many links)
+// refuses.
 func isDefaultIDELocation(root, ideRoot string) bool {
 	if filepath.Clean(root) == ideRoot {
 		return true
@@ -74,62 +95,125 @@ func isDefaultIDELocation(root, ideRoot string) bool {
 	if err != nil {
 		return false
 	}
-	resolved, err := filepath.EvalSymlinks(abs)
-	if err != nil {
+	w := &ideWalk{name: filepath.Base(ideRoot)}
+	parent, _, ok := w.walk("", filepath.Dir(ideRoot))
+	if !ok {
 		return false
 	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(ideRoot))
-	if err != nil {
+	if w.parentInfo, err = ideStat(parent); err != nil {
 		return false
 	}
-	ideLocation := filepath.Join(parent, filepath.Base(ideRoot))
-	if resolved == ideLocation {
-		return true
+	if w.entryInfo, err = ideLstat(filepath.Join(parent, w.name)); err != nil {
+		return false
 	}
+	w.parent = parent
+	store, _, ok := w.walk(parent, w.name)
+	if !ok {
+		return false
+	}
+	end, inside, ok := w.walk("", abs)
+	if !ok || !w.sameDir(end, store) {
+		return false
+	}
+	return inside || w.entryInfo.IsDir()
+}
 
-	seen := make(map[string]bool)
-	for {
-		// A link target may end in a separator or a "." element
-		// ("antigravity/", "antigravity/."); drop them so the last element
-		// names the link itself rather than the directory it resolves to.
-		for {
-			trimmed := strings.TrimRight(abs, string(filepath.Separator))
-			if trimmed == "" {
-				trimmed = string(filepath.Separator)
-			}
-			// Remove a trailing "." as text: filepath.Dir would also clean
-			// any ".." lexically, which the walk leaves to EvalSymlinks.
-			if strings.HasSuffix(trimmed, string(filepath.Separator)+".") {
-				trimmed = trimmed[:len(trimmed)-1]
-			}
-			if trimmed == abs {
-				break
-			}
-			abs = trimmed
-		}
-		dir, name := filepath.Split(abs)
-		dir, err := filepath.EvalSymlinks(dir)
-		if err != nil {
-			return false
-		}
-		path := filepath.Join(dir, name)
-		if path == ideLocation {
-			return true
-		}
-		if seen[path] {
-			return false
-		}
-		seen[path] = true
-		target, err := os.Readlink(path)
-		if err != nil {
-			return false
-		}
-		abs = target
-		if !filepath.IsAbs(target) {
-			// Leave any ".." in the target for EvalSymlinks to interpret.
-			abs = filepath.Dir(path) + string(filepath.Separator) + target
-		}
+// maxIDEWalkLinks bounds the links one isDefaultIDELocation walk follows,
+// which also ends a cycle of links. Linux allows 40 in one path lookup.
+const maxIDEWalkLinks = 40
+
+// The walk reads the filesystem through these, so a test can present a
+// case-insensitive view of a directory tree on a case-sensitive volume.
+var (
+	ideLstat    = os.Lstat
+	ideStat     = os.Stat
+	ideReadlink = os.Readlink
+)
+
+// ideWalk is one isDefaultIDELocation walk. parent is the physical directory
+// that holds the default IDE entry, and name is the entry's name; parent is
+// empty while the walk resolves that directory itself.
+type ideWalk struct {
+	parent     string
+	parentInfo os.FileInfo
+	name       string
+	entryInfo  os.FileInfo
+	links      int
+}
+
+// walk resolves path from the physical directory dir (an absolute path
+// restarts at its root) and returns the physical directory it reaches and
+// whether the walk ended inside the IDE store by way of the default entry.
+// ok is false when any element cannot be examined.
+func (w *ideWalk) walk(dir, path string) (end string, inside bool, ok bool) {
+	sep := string(filepath.Separator)
+	if filepath.IsAbs(path) {
+		vol := filepath.VolumeName(path)
+		dir, path = vol+sep, path[len(vol):]
 	}
+	isSep := func(r rune) bool { return r < 0x80 && os.IsPathSeparator(uint8(r)) }
+	for _, name := range strings.FieldsFunc(path, isSep) {
+		switch name {
+		case ".":
+			continue
+		case "..":
+			dir = filepath.Dir(dir)
+			continue
+		}
+		next := filepath.Join(dir, name)
+		info, err := ideLstat(next)
+		if err != nil {
+			return "", false, false
+		}
+		entering := false
+		if w.atParent(dir) {
+			entering = strings.EqualFold(name, w.name) && os.SameFile(info, w.entryInfo)
+			inside = entering
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			if w.links++; w.links > maxIDEWalkLinks {
+				return "", false, false
+			}
+			target, err := ideReadlink(next)
+			if err != nil {
+				return "", false, false
+			}
+			var targetInside bool
+			if dir, targetInside, ok = w.walk(dir, target); !ok {
+				return "", false, false
+			}
+			inside = entering || targetInside
+			continue
+		}
+		if !info.IsDir() {
+			return "", false, false
+		}
+		dir = next
+	}
+	return dir, inside, true
+}
+
+// atParent reports whether the physical directory dir holds the default IDE
+// entry.
+func (w *ideWalk) atParent(dir string) bool {
+	if w.parent == "" || !strings.EqualFold(dir, w.parent) {
+		return false
+	}
+	info, err := ideStat(dir)
+	return err == nil && os.SameFile(info, w.parentInfo)
+}
+
+// sameDir reports whether physical directories a and b are one directory.
+func (w *ideWalk) sameDir(a, b string) bool {
+	if !strings.EqualFold(a, b) {
+		return false
+	}
+	ai, err := ideStat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := ideStat(b)
+	return err == nil && os.SameFile(ai, bi)
 }
 
 // IDELogsDir returns the Antigravity IDE's log directory for this OS,
