@@ -1,0 +1,76 @@
+{
+  "trajectoryId": "11111111-1111-1111-1111-111111111111",
+  "cascadeId": "22222222-2222-2222-2222-222222222222",
+  "trajectoryType": "CORTEX_TRAJECTORY_TYPE_CASCADE",
+  "source": "CORTEX_TRAJECTORY_SOURCE_CLI",
+  "steps": [
+    {
+      "type": "CORTEX_STEP_TYPE_SEARCH_WEB",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {
+        "createdAt": "2026-01-01T00:00:01.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL",
+        "toolCall": {"name": "search_web", "argumentsJson": "{\"query\":\"\\\"fixture\\\" query\"}"}
+      },
+      "searchWeb": {
+        "query": "\"fixture\" query",
+        "summary": "fixture summary\nsecond line",
+        "thirdPartyConfig": {"provider": "THIRD_PARTY_WEB_SEARCH_PROVIDER_GEMINI"},
+        "searchType": "SEARCH_WEB_TYPE_WEB",
+        "webDocuments": [
+          {"documentId": "https://example.org/redirect/1", "url": "https://example.org/redirect/1", "title": "example.org"},
+          {"documentId": "https://example.org/redirect/2", "url": "https://example.org/redirect/2", "title": "example.net"}
+        ]
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_SEARCH_WEB",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {
+        "createdAt": "2026-01-01T00:00:02.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL",
+        "toolCall": {"name": "search_web", "argumentsJson": "{\"domain\":\"example.org\",\"query\":\"fixture\"}"}
+      },
+      "searchWeb": {
+        "query": "fixture",
+        "domain": "example.org",
+        "summary": "The domain has no page about it.",
+        "thirdPartyConfig": {"provider": "THIRD_PARTY_WEB_SEARCH_PROVIDER_GEMINI"},
+        "searchType": "SEARCH_WEB_TYPE_WEB"
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_SEARCH_WEB",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {
+        "createdAt": "2026-01-01T00:00:03.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL",
+        "toolCall": {"name": "search_web", "argumentsJson": "{\"query\":\"fixture query\"}"}
+      },
+      "searchWeb": {
+        "query": "fixture query",
+        "summary": "fixture summary",
+        "thirdPartyConfig": {"provider": "THIRD_PARTY_WEB_SEARCH_PROVIDER_GEMINI"},
+        "searchType": "SEARCH_WEB_TYPE_WEB",
+        "webDocuments": [
+          {"documentId": "1", "title": "First", "url": "https://example.org/1"},
+          {"documentId": "2", "title": "Second", "url": "https://example.org/2"}
+        ]
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_SEARCH_WEB",
+      "status": "CORTEX_STEP_STATUS_ERROR",
+      "metadata": {
+        "createdAt": "2026-01-01T00:00:04.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL",
+        "toolCall": {"name": "search_web", "argumentsJson": "{\"domain\":\"example.org\",\"query\":\"fixture\"}"}
+      },
+      "error": {
+        "shortError": "no summary returned from GenerateContent",
+        "fullError": "no summary returned from GenerateContent"
+      },
+      "searchWeb": {
+        "query": "fixture",
+        "domain": "example.org",
+        "searchType": "SEARCH_WEB_TYPE_WEB"
+      }
+    }
+  ]
+}

@@ -157,3 +157,43 @@ func (s *Step) AskQuestionDetails() (*AskQuestion, error) {
 	}
 	return &a, nil
 }
+
+// SearchWeb is the payload for CORTEX_STEP_TYPE_SEARCH_WEB
+// (exa.cortex_pb.CortexStepSearchWeb): the query, any domain filter, the
+// summary the search provider returned and the web documents it cited. A failed
+// search keeps its query and has no summary or documents.
+type SearchWeb struct {
+	Query            string                     `json:"query,omitempty"`
+	Domain           string                     `json:"domain,omitempty"`
+	WebDocuments     []SearchWebDocument        `json:"webDocuments,omitempty"`
+	WebSearchURL     string                     `json:"webSearchUrl,omitempty"`
+	Summary          string                     `json:"summary,omitempty"`
+	ThirdPartyConfig *ThirdPartyWebSearchConfig `json:"thirdPartyConfig,omitempty"`
+	SearchType       EnumName                   `json:"searchType,omitempty"`
+}
+
+// SearchWebDocument is one source of a web search
+// (exa.codeium_common_pb.KnowledgeBaseItem). Only the identity fields are typed
+// here; the renderer reports any other stored field raw.
+type SearchWebDocument struct {
+	DocumentID string `json:"documentId,omitempty"`
+	URL        string `json:"url,omitempty"`
+	Title      string `json:"title,omitempty"`
+}
+
+// ThirdPartyWebSearchConfig names the search provider that answered.
+type ThirdPartyWebSearchConfig struct {
+	Provider EnumName `json:"provider,omitempty"`
+}
+
+// SearchWebDetails decodes the step's searchWeb payload.
+func (s *Step) SearchWebDetails() (*SearchWeb, error) {
+	if s == nil || len(s.SearchWeb) == 0 {
+		return nil, errNoPayload
+	}
+	var w SearchWeb
+	if err := json.Unmarshal(s.SearchWeb, &w); err != nil {
+		return nil, err
+	}
+	return &w, nil
+}

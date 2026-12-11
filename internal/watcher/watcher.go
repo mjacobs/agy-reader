@@ -585,8 +585,10 @@ func WatchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 // 2). This does not restore the timing before grsx (efa7bf8) in every case:
 // when the daemon stops partway through a poll after a slow-current
 // conversation's turn, watch can exit one poll earlier (agy-reader#n9g8, a
-// known limit in docs/watch-mode.md), and so can some polls in which a fetch
-// gets an answer quoting a refused connection.
+// known limit in docs/watch-mode.md). A confirmation fetch whose answer quotes
+// a refused connection gets the main loop's listing check after the pass, so a
+// listing that answers shows the credential works, as before grsx
+// (agy-reader#y1s1).
 func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root string, logger *log.Logger, consecutiveFailures *int, pinned bool, held RefusalMemo, verified *vcache.Cache, verifier *copyVerifier, priorAuthBlocked bool, authRefused *bool, forbidden forbiddenOnly, slow slowCurrent, confirmed *int) (synced, skipped, upToDate, failed int, authBlocked bool) {
 	authBlocked = priorAuthBlocked
 	confirmedSlow := 0
@@ -689,6 +691,27 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 	// candidates while needed reports that the poll would still count toward
 	// the idle timeout, and credits each reply as main's loop credited it.
 	confirmSlow := func(candidates []discovery.Session, needed func() bool) {
+		// quotedRefusal: an answer in this pass quoted a refused
+		// connection. The main loop's listing check for it is sent after
+		// the pass, if the poll still needs it, so its success does not end
+		// the pass before a later conversation is served (agy-reader#y1s1,
+		// rv-31q1.1).
+		quotedRefusal := false
+		defer func() {
+			if !quotedRefusal || ctx.Err() != nil || !needed() {
+				return
+			}
+			if answerProbe == nil {
+				probeErr := daemon.RPCResponds(ctx, client)
+				answerProbe = &probeErr
+			}
+			if *answerProbe == nil {
+				// The listing answered with the credential: the daemon
+				// accepts it. A failed listing changes nothing; the answer
+				// still counted as contact, as on b7a1069.
+				tickAuthenticated = true
+			}
+		}()
 		for _, s := range candidates {
 			if ctx.Err() != nil || !needed() {
 				return
@@ -720,9 +743,13 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			// so a stopped daemon keeps its failure streak (agy-reader#8fdn).
 			// An answer that only quotes a refusal still came from the
 			// daemon and keeps counting as contact, as on b7a1069.
-			refused := IsConnRefused(err, proxied) && !AnswerQuotesRefusal(err, proxied)
+			quoted := IsConnRefused(err, proxied) && AnswerQuotesRefusal(err, proxied)
+			refused := IsConnRefused(err, proxied) && !quoted
 			if !authErr && !refused && FetchContactedDaemon(own, proxied) {
 				tickContactedDaemon = true
+			}
+			if quoted {
+				quotedRefusal = true
 			}
 			switch {
 			case err == nil:

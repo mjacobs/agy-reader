@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -135,18 +136,23 @@ func buildOfflineSubagentResolver(ctx context.Context, primaryPath string, prima
 	if err != nil {
 		return nil, fmt.Errorf("read sibling sessions in %s: %w", dir, err)
 	}
+	primaryID := daemon.CanonicalCascadeID(primary.CascadeID)
 	entries := map[string]*daemon.Trajectory{}
-	entryPaths := map[string]string{}
-	var refused []refusedOfflineSibling
-	if primaryID := daemon.CanonicalCascadeID(primary.CascadeID); primaryID != "" {
+	if primaryID != "" {
 		entries[primaryID] = primary
-		entryPaths[primaryID] = primaryPath
 	}
+	// Every readable copy of a conversation, valid or refused, in file-name
+	// order. Which one an ID uses is decided after the scan, so that the order
+	// of the names cannot decide it (agy-reader#shv7).
+	candidates := map[string][]offlineCopy{}
 	// ReadDir sorts names, so a migrated SQLite sibling sorts before its
 	// same-stem .pb archive. Keep the source the caller selected for the root.
 	primaryName := filepath.Base(primaryPath)
 	primaryExt := filepath.Ext(primaryName)
 	selectedFormat := map[string]string{strings.TrimSuffix(primaryName, primaryExt): strings.ToLower(primaryExt)}
+	// Only a refused database needs placement evidence from its superseded archive.
+	refusedDatabases := map[string]string{} // filename stem to embedded or exact ID
+	archiveLinks := map[string][]*daemon.Trajectory{}
 	for _, entry := range dirEntries {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -157,8 +163,12 @@ func buildOfflineSubagentResolver(ctx context.Context, primaryPath string, prima
 		ext := filepath.Ext(entry.Name())
 		stem := strings.TrimSuffix(entry.Name(), ext)
 		format := strings.ToLower(ext)
+		archiveFor := ""
 		if selected, ok := selectedFormat[stem]; ok && selected != format {
-			continue
+			archiveFor = refusedDatabases[stem]
+			if archiveFor == "" || format != ".pb" {
+				continue
+			}
 		}
 		siblingPath := filepath.Join(dir, entry.Name())
 		siblingInfo, err := os.Stat(siblingPath)
@@ -174,26 +184,56 @@ func buildOfflineSubagentResolver(ctx context.Context, primaryPath string, prima
 			continue
 		}
 		// A refused migrated database still supersedes the older archive.
-		selectedFormat[stem] = format
+		if archiveFor == "" {
+			selectedFormat[stem] = format
+		}
 		data, linkData, err := readOfflineSiblingJSON(ctx, siblingPath)
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return nil, ctxErr
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if archiveFor != "" {
+			// The archive can place the refused database only when its content
+			// identifies the same conversation. It is never a selectable copy.
+			if err != nil {
+				data = linkData
 			}
+			var traj daemon.Trajectory
+			if json.Unmarshal(data, &traj) == nil && daemon.CanonicalCascadeID(traj.CascadeID) == archiveFor {
+				archiveLinks[archiveFor] = append(archiveLinks[archiveFor], &traj)
+				warnOffline(stderr, "skipping sibling %s: using only its links for refused database %s", siblingPath, archiveFor)
+			}
+			continue
+		}
+		if err != nil {
 			warnOffline(stderr, "skipping sibling %s: %v", siblingPath, err)
 			// A sibling refused for a contradicting terminal record fails
-			// the export if it turns out to be a child (agy-reader#tf3m).
+			// the export if it turns out to be the child it is chosen as
+			// (agy-reader#tf3m). It stays a candidate for its conversation
+			// ID, so a renamed backup cannot stand in for it
+			// (agy-reader#ads5).
 			var traj daemon.Trajectory
 			if linkData != nil && json.Unmarshal(linkData, &traj) == nil {
-				// Its conversation ID stays taken, so a later copy with the
-				// same ID (a renamed backup, say) is skipped as a duplicate
-				// and cannot stand in for it (agy-reader#ads5).
-				if id := daemon.CanonicalCascadeID(traj.CascadeID); id != "" {
-					if _, exists := entryPaths[id]; !exists {
-						refused = append(refused, refusedOfflineSibling{id: id, path: siblingPath, traj: &traj, err: err})
-						entryPaths[id] = siblingPath
+				if id := daemon.CanonicalCascadeID(traj.CascadeID); id != "" && id != primaryID {
+					candidates[id] = append(candidates[id], offlineCopy{path: siblingPath, traj: &traj, refusal: err, named: offlineNamedFor(stem, id)})
+					if format == ".db" {
+						refusedDatabases[stem] = id
 					}
 				}
+			} else if id := daemon.CanonicalCascadeID(stem); id != "" && id == stem && ext == ".db" && id != primaryID {
+				// The file named exactly <child-id>.db, the name the daemon gives
+				// a conversation's own database, that cannot be read at all (an
+				// unsupported database version, say) is still that
+				// conversation's named copy and the only one used. No link data
+				// comes from it, so the export fails if the links of the
+				// conversation's other copies, or the selected conversation's
+				// own records, place it in the selected conversation's child
+				// tree; a renamed backup never stands in for it
+				// (agy-reader#z3dm). Any other unreadable file, a legacy archive
+				// or a name in another letter case included, is not that exact
+				// copy and stays a warning, so it cannot stop a readable one
+				// (agy-reader#wbhp).
+				refusedDatabases[stem] = id
+				candidates[id] = append(candidates[id], offlineCopy{path: siblingPath, traj: &daemon.Trajectory{CascadeID: id}, refusal: err, named: true})
 			}
 			continue
 		}
@@ -207,26 +247,169 @@ func buildOfflineSubagentResolver(ctx context.Context, primaryPath string, prima
 			warnOffline(stderr, "skipping sibling %s: invalid cascadeId %q", siblingPath, traj.CascadeID)
 			continue
 		}
-		if priorPath, exists := entryPaths[id]; exists {
-			warnOffline(stderr, "skipping sibling %s: duplicate cascadeId %s (already loaded from %s)", siblingPath, id, priorPath)
+		if id == primaryID {
+			warnOffline(stderr, "skipping sibling %s: duplicate cascadeId %s (already loaded from %s)", siblingPath, id, primaryPath)
 			continue
 		}
-		entries[id] = &traj
-		entryPaths[id] = siblingPath
+		candidates[id] = append(candidates[id], offlineCopy{path: siblingPath, traj: &traj, named: offlineNamedFor(stem, id)})
 	}
-	if err := refuseOfflineChildConflicts(daemon.CanonicalCascadeID(primary.CascadeID), entries, refused); err != nil {
+
+	ids := make([]string, 0, len(candidates))
+	for id := range candidates {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var blocked []blockedOfflineChild
+	for _, id := range ids {
+		copies := candidates[id]
+		chosen, ambiguous := chooseOfflineCopy(id, copies)
+		if ambiguous {
+			for _, c := range copies {
+				warnOffline(stderr, "skipping sibling %s: ambiguous cascadeId %s (several copies, no single file named %s.db)", c.path, id, id)
+			}
+			b := blockedOfflineChild{id: id, err: ambiguousOfflineChildError(id, copies)}
+			for _, c := range copies {
+				b.probes = append(b.probes, c.traj)
+			}
+			b.probes = append(b.probes, archiveLinks[id]...)
+			// An ambiguous conversation the export never reaches keeps the
+			// treatment it had before this rule: its first copy loads when
+			// that copy is valid.
+			if copies[0].refusal == nil {
+				b.fallback = copies[0].traj
+			}
+			blocked = append(blocked, b)
+			continue
+		}
+		for i := range copies {
+			if &copies[i] != chosen {
+				warnOffline(stderr, "skipping sibling %s: duplicate cascadeId %s (using %s, the copy named for it)", copies[i].path, id, chosen.path)
+			}
+		}
+		if chosen.refusal != nil {
+			// The refused copy may say nothing of its links (an unreadable one
+			// has none), so the other copies' links also decide whether the
+			// conversation is in the tree. They only place it; none of them is
+			// ever exported in its place.
+			probes := []*daemon.Trajectory{chosen.traj}
+			for i := range copies {
+				if &copies[i] != chosen {
+					probes = append(probes, copies[i].traj)
+				}
+			}
+			blocked = append(blocked, blockedOfflineChild{
+				id:     id,
+				probes: append(probes, archiveLinks[id]...),
+				err:    fmt.Errorf("child conversation %s (%s): %w", id, chosen.path, chosen.refusal),
+			})
+			continue
+		}
+		entries[id] = chosen.traj
+	}
+	if err := refuseOfflineBlockedChildren(primaryID, entries, blocked); err != nil {
 		return nil, err
 	}
-	return resolveOfflineChildren(entries, stderr), nil
+	for _, b := range blocked {
+		if b.fallback != nil {
+			entries[b.id] = b.fallback
+		}
+	}
+	tree := resolveOfflineChildren(entries, stderr)
+	if len(blocked) > 0 {
+		// Removing a refused sibling can remove competing parent evidence.
+		// An ambiguous copy reached in the tree actually sent to Markdown
+		// must still fail the export.
+		reached := tree.expandedIDs(primaryID)
+		for _, b := range blocked {
+			if reached[b.id] {
+				return nil, b.err
+			}
+		}
+	}
+	return tree, nil
 }
 
-// refusedOfflineSibling is a sibling session refused because a saved terminal
-// record contradicts a reconstructed command. traj is read without that check
-// and serves only to find the sibling's links; it is never rendered.
-type refusedOfflineSibling struct {
-	id, path string
-	traj     *daemon.Trajectory
+// offlineCopy is one session file for a conversation ID. A refused copy is one
+// the export cannot use: a saved terminal record contradicts it, and traj is
+// then read without that check and serves only to find the copy's links, never
+// to render; or it cannot be read at all, and traj holds nothing but the ID its
+// file name claims. named reports that the file name is the conversation ID.
+type offlineCopy struct {
+	path    string
+	traj    *daemon.Trajectory
+	refusal error
+	named   bool
+}
+
+// offlineNamedFor reports whether a file stem is the conversation ID, the name
+// the daemon and the CLI give a conversation's own session file. Only
+// canonical IDs are compared, so letter case does not matter.
+func offlineNamedFor(stem, id string) bool {
+	return daemon.CanonicalCascadeID(stem) == id
+}
+
+// chooseOfflineCopy picks the copy of one conversation the export uses; it
+// never looks at file times, because copying or restoring a backup can make an
+// old file look newer than the current one (agy-reader#shv7).
+//
+//   - A copy named for the conversation is the only one used, valid or
+//     refused, whatever the reason: a terminal record that contradicts it, a
+//     database version the reader does not support, a file it cannot read. A
+//     refused one is never replaced by a backup.
+//   - With no such copy, a lone copy is used.
+//   - With no such copy and several, the conversation is ambiguous.
+func chooseOfflineCopy(id string, copies []offlineCopy) (chosen *offlineCopy, ambiguous bool) {
+	// A migrated database and its archive may spell the UUID in different
+	// cases. Once both contents identify this conversation, prefer the
+	// named database regardless of filename order or whether it was refused.
+	hasNamedDB := slices.ContainsFunc(copies, func(c offlineCopy) bool {
+		return c.named && strings.EqualFold(filepath.Ext(c.path), ".db")
+	})
+	exact := id + ".pb"
+	if hasNamedDB {
+		exact = id + ".db"
+	}
+	var named *offlineCopy
+	namedCount := 0
+	for i := range copies {
+		if !copies[i].named || (hasNamedDB && filepath.Ext(copies[i].path) == ".pb") {
+			continue
+		}
+		// A case-sensitive directory can hold both the original and a
+		// copy spelled in another case. Only one can have the exact name.
+		if filepath.Base(copies[i].path) == exact {
+			return &copies[i], false
+		}
+		named = &copies[i]
+		namedCount++
+	}
+	switch {
+	case namedCount == 1:
+		return named, false
+	case namedCount == 0 && len(copies) == 1:
+		return &copies[0], false
+	}
+	return nil, true
+}
+
+func ambiguousOfflineChildError(id string, copies []offlineCopy) error {
+	paths := make([]string, len(copies))
+	for i, c := range copies {
+		paths[i] = c.path
+	}
+	return fmt.Errorf("child conversation %s is ambiguous: %s share that ID and no single one is named %s.db", id, strings.Join(paths, ", "), id)
+}
+
+// blockedOfflineChild is a conversation the export cannot use: its chosen copy
+// is refused, or several copies share its ID and none is named for it. err ends
+// the export when the conversation is in the selected conversation's child
+// tree. probes are the trajectories that decide whether it is: the refused copy
+// first, then the conversation's other copies, or one per copy when ambiguous.
+type blockedOfflineChild struct {
+	id       string
+	probes   []*daemon.Trajectory
 	err      error
+	fallback *daemon.Trajectory
 }
 
 // readOfflineSiblingJSON reads a sibling's offline JSON. When the sibling is
@@ -244,26 +427,46 @@ func readOfflineSiblingJSON(ctx context.Context, path string) (data, linkData []
 	return data, linkData, err
 }
 
-// refuseOfflineChildConflicts fails the export when a refused sibling would
-// have been placed in the selected conversation's child tree. The offline
-// export guide promises that a contradicting terminal record fails the export
-// rather than silently dropping the record, and a child left out of the tree
-// would drop it too (agy-reader#tf3m, review rv-1d0d). Placement is resolved
-// as if the refused siblings had loaded; a refused sibling outside the tree
-// keeps the earlier behavior, a warning only.
-func refuseOfflineChildConflicts(primaryID string, entries map[string]*daemon.Trajectory, refused []refusedOfflineSibling) error {
-	if primaryID == "" || len(refused) == 0 {
+// refuseOfflineBlockedChildren fails the export when a conversation it cannot
+// use would have been placed in the selected conversation's child tree. The
+// offline export guide promises that a contradicting terminal record fails the
+// export rather than silently dropping the record, and a child left out of the
+// tree would drop it too (agy-reader#tf3m, review rv-1d0d). An ambiguous
+// conversation fails it for the same reason: the export cannot say which copy
+// belongs in the tree. Placement is resolved as if the blocked conversations
+// had loaded; one outside the tree keeps the earlier behavior, a warning only.
+func refuseOfflineBlockedChildren(primaryID string, entries map[string]*daemon.Trajectory, blocked []blockedOfflineChild) error {
+	if primaryID == "" || len(blocked) == 0 {
 		return nil
 	}
 	all := maps.Clone(entries)
-	for _, r := range refused {
-		if _, exists := all[r.id]; !exists {
-			all[r.id] = r.traj
+	for _, b := range blocked {
+		all[b.id] = b.probes[0]
+	}
+	reached := resolveOfflineChildren(all, io.Discard).expandedIDs(primaryID)
+	for _, b := range blocked {
+		if reached[b.id] {
+			return b.err
 		}
 	}
-	tree := resolveOfflineChildren(all, io.Discard)
-	// Only children the Markdown renderer expands count: a child deeper than
-	// its nesting limit never reaches the output (review rv-g5tg.4).
+	// Copies of one conversation can disagree about their links, so the tree
+	// that reaches it may depend on which copy is read. Try each in turn.
+	for _, b := range blocked {
+		for _, probe := range b.probes[1:] {
+			all[b.id] = probe
+			if resolveOfflineChildren(all, io.Discard).expandedIDs(primaryID)[b.id] {
+				return b.err
+			}
+		}
+		all[b.id] = b.probes[0]
+	}
+	return nil
+}
+
+// expandedIDs returns the IDs the Markdown renderer expands under the
+// selected conversation, the selected one included. A child deeper than its
+// nesting limit never reaches the output (review rv-g5tg.4).
+func (tree *offlineSubagentResolver) expandedIDs(primaryID string) map[string]bool {
 	depth := map[string]int{primaryID: 0}
 	queue := []string{primaryID}
 	for len(queue) > 0 {
@@ -280,13 +483,11 @@ func refuseOfflineChildConflicts(primaryID string, entries map[string]*daemon.Tr
 			}
 		}
 	}
-	reached := func(id string) bool { _, ok := depth[id]; return ok }
-	for _, r := range refused {
-		if reached(r.id) && all[r.id] == r.traj {
-			return fmt.Errorf("child conversation %s (%s): %w", r.id, r.path, r.err)
-		}
+	reached := make(map[string]bool, len(depth))
+	for id := range depth {
+		reached[id] = true
 	}
-	return nil
+	return reached
 }
 
 func resolveOfflineChildren(entries map[string]*daemon.Trajectory, stderr io.Writer) *offlineSubagentResolver {

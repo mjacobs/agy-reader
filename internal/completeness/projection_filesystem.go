@@ -49,6 +49,30 @@ func resultlessViewStep(step, generic protoreflect.Message) (proto.Message, erro
 	return viewStepFromArgs(step, path, skillFileRead146(path), generic, unsupported)
 }
 
+const readPathError = "declaring permissions: failed to parse path: "
+
+// agy 1.5.30 rejected read_file with a bare filename before opening it.
+// The ordinary response uses file:///name, even when the workspace is
+// elsewhere. Do not resolve the name against the reader's working directory.
+func projectRelativeRead(step, generic protoreflect.Message) (proto.Message, error) {
+	unsupported := errors.New("unsupported relative read_file")
+	name, ok := genericArg(generic, "Path")
+	if !ok || name == "" || strings.Contains(name, "/") || !plainAbsolutePath("/"+name) || skillFileRead146(name) {
+		return nil, unsupported
+	}
+	want := readPathError + name + " must be an absolute path: path is not absolute"
+	called, ok := calledArguments(step)
+	var path string
+	if !ok || len(called) != 1 || json.Unmarshal(called["Path"], &path) != nil || path != name ||
+		!onlyFields(generic, fieldSet("args")) || !exactHistoricalArgs(generic, "Path") ||
+		!exactHistoricalError(step, want) || !historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN") ||
+		!historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_ERROR") ||
+		tool143Get(tool143Get(step, "metadata").Message(), "pre_tool_hook_results").List().Len() != 0 {
+		return nil, unsupported
+	}
+	return viewWithLines(step, "/"+name, false, 0, 0), nil
+}
+
 // viewStepFromArgs builds the VIEW_FILE step the daemon presents for a failed
 // resultless file read: the wrapper's status, metadata and error, no generic
 // arguments, the path as a file URI and the call's one-based StartLine and

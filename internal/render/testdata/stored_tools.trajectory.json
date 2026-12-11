@@ -1,0 +1,96 @@
+{
+  "trajectoryId": "11111111-1111-1111-1111-111111111111",
+  "cascadeId": "22222222-2222-2222-2222-222222222222",
+  "trajectoryType": "CORTEX_TRAJECTORY_TYPE_CASCADE",
+  "source": "CORTEX_TRAJECTORY_SOURCE_CLI",
+  "steps": [
+    {
+      "type": "CORTEX_STEP_TYPE_FIND",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:01.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "find": {
+        "searchDirectory": "/fixture/project",
+        "pattern": "*.go",
+        "excludes": ["build/**", ".git/**"],
+        "type": "FIND_RESULT_TYPE_FILE",
+        "maxDepth": 3,
+        "extensions": ["go", "md"],
+        "truncatedOutput": "main.go\nutil.go",
+        "truncatedTotalResults": 2,
+        "totalResults": 2,
+        "rawOutput": "main.go\nutil.go",
+        "commandRun": "fd --type f . /fixture/project"
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_FIND",
+      "status": "CORTEX_STEP_STATUS_ERROR",
+      "metadata": {"createdAt": "2026-01-01T00:00:02.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "error": {"shortError": "search directory /fixture/missing does not exist"},
+      "find": {"searchDirectory": "/fixture/missing", "pattern": "*"}
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_READ_URL_CONTENT",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:03.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "readUrlContent": {
+        "url": "https://example.test/page",
+        "webDocument": {
+          "documentId": "https://example.test/page",
+          "url": "https://example.test/page",
+          "title": "Live Content",
+          "chunks": [{"markdownChunk": {"text": "fixture page\nsecond line"}}],
+          "summary": "Fetched live"
+        },
+        "resolvedUrl": "https://example.test/final",
+        "latencyMs": 120,
+        "contentPath": "/fixture/content.md"
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_READ_URL_CONTENT",
+      "status": "CORTEX_STEP_STATUS_ERROR",
+      "metadata": {"createdAt": "2026-01-01T00:00:04.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "error": {"shortError": "Failed to fetch document content at https://example.test/gone"},
+      "readUrlContent": {"url": "https://example.test/gone", "resolvedUrl": "https://example.test/gone"}
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_LIST_RESOURCES",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:05.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "listResources": {
+        "serverName": "fixture-server",
+        "resources": [
+          {"uri": "file:///fixture/a.txt", "name": "a.txt", "description": "The first resource", "mimeType": "text/plain"},
+          {"uri": "fixture://b", "name": "b"}
+        ],
+        "nextCursor": "page-2"
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_LIST_RESOURCES",
+      "status": "CORTEX_STEP_STATUS_ERROR",
+      "metadata": {"createdAt": "2026-01-01T00:00:06.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "error": {"shortError": "fixture server unavailable"},
+      "listResources": {"serverName": "fixture-server"}
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_RPC_ACTION",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:07.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "rpcAction": {
+        "serviceName": "fixture.Service",
+        "methodName": "Run",
+        "arguments": {"target": "fixture", "count": 3, "dryRun": false, "query": "a&b<c"},
+        "result": {"ok": true, "items": ["x", "y"]}
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_RPC_ACTION",
+      "status": "CORTEX_STEP_STATUS_ERROR",
+      "metadata": {"createdAt": "2026-01-01T00:00:08.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "error": {"shortError": "rpc failed"},
+      "rpcAction": {"serviceName": "fixture.Service", "methodName": "Run", "arguments": {"target": "fixture"}, "errorMessage": "permission denied"}
+    }
+  ]
+}

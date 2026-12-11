@@ -35,6 +35,15 @@
 
 ### Fixed
 
+- Sync and offline export now keep conversations where agy rejected a
+  `read_file` call for a bare filename such as `notes.txt`. The failed read
+  and its error remain visible alongside any successful retry.
+- Watch: a stopped pinned daemon now times out when the only conversation is
+  current but slow to check, and a paired watch sends a slow current
+  conversation's content mismatch to its isolated verifier instead of timing
+  out (agy-reader#8fdn, #dxp3). Known limit documented: a daemon that stops
+  mid-poll after a slow current conversation can end watch one poll earlier
+  than before grsx (agy-reader#n9g8).
 - `--watch` no longer logs a line every 30 seconds for each conversation
   whose daemon serves an early copy of it. A daemon that loads a conversation
   while another agy process, such as a headless run, is still writing it keeps
@@ -140,6 +149,32 @@
   argument or result text still fails closed. The completeness profile changes, so the watcher tries held
   conversations again after this version is installed. See
   [the completeness notes](docs/completeness.md#cli-web-searches-in-agy-1526-and-1527-agy-readervmek).
+- The offline Markdown export no longer prints "No additional details stored
+  for this step type" for four more kinds of step whose payload the JSON export
+  carried: `FIND`, `READ_URL_CONTENT`, `LIST_RESOURCES` and `RPC_ACTION`, done
+  or failed. Each now shows what it saved: a search's directory, pattern and
+  found files, a URL read's address, document and page text, a resource
+  listing's server and resources, and a call's service, method, arguments and
+  result. Anything stored that Markdown does not show by name is printed as
+  JSON under a note, so nothing is dropped quietly. None of the four was in a
+  sample of 54 CLI session databases, so this closes a gap rather than a
+  frequent loss (agy-reader#tdwv). See
+  [Offline export](docs/offline-export.md).
+- A search source whose address is an IPv6 literal, such as
+  `http://[::1]:8080/guide`, is linked with the brackets around the address
+  intact in the Markdown export. Before, they were percent-encoded to `%5B` and
+  `%5D`, which made a link that could not open. Brackets in the path, query
+  and fragment are still encoded (agy-reader#2nt5).
+- With `--with-children`, a child's `<child-id>.db` that the reader cannot read
+  (an SQLite version it does not support, or a file that is not a database)
+  now fails the export when the child is in the exported tree, naming the file.
+  Before, a renamed backup of the same conversation was exported in its place
+  with older messages, after a warning about the current file. The links of
+  the backups and other copies still place the child, so a child that only a
+  backup's agent path or a parent's text names is not dropped either. A child
+  outside the tree is still only reported and skipped, and an unreadable legacy
+  archive or a file that spells the ID in another letter case is only
+  reported (agy-reader#z3dm). See [Offline export](docs/offline-export.md).
 - A T3 Code conversations folder that lists file names but cannot be searched
   (for example mode `0400`) is now reported as unreadable. `--list` fails with
   a permission error, or warns and keeps listing when another store is

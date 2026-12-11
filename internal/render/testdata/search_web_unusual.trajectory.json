@@ -1,0 +1,59 @@
+{
+  "trajectoryId": "11111111-1111-1111-1111-111111111111",
+  "cascadeId": "22222222-2222-2222-2222-222222222222",
+  "trajectoryType": "CORTEX_TRAJECTORY_TYPE_CASCADE",
+  "source": "CORTEX_TRAJECTORY_SOURCE_CLI",
+  "steps": [
+    {
+      "type": "CORTEX_STEP_TYPE_SEARCH_WEB",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:01.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "searchWeb": {
+        "query": "first line\nsecond line",
+        "summary": "### A heading\n> [!WARNING]\n```\nnot a fence of the transcript\n```\n- [a link](https://example.net)",
+        "searchType": "SEARCH_WEB_TYPE_IMAGE",
+        "webSearchUrl": "https://example.org/search?q=first+line",
+        "webDocuments": [
+          {"documentId": "https://example.org/a_(b)", "url": "https://example.org/a_(b)", "title": "A [bracketed] *title*"},
+          {"documentId": "doc-2", "url": "javascript:alert(1)", "title": "Not a web link"},
+          {"documentId": "doc-3", "url": "https://example.org/has space", "title": ""},
+          {"documentId": "doc-4", "title": "Stored without a URL"},
+          {"documentId": "doc-5"},
+          {"documentId": "https://example.org/?a=1&copy;=2", "url": "https://example.org/?a=1&copy;=2", "title": "Entity-like address"}
+        ]
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_SEARCH_WEB",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:02.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "searchWeb": {
+        "query": "fields this reader does not know",
+        "summary": "A summary.",
+        "thirdPartyConfig": {"provider": "THIRD_PARTY_WEB_SEARCH_PROVIDER_GEMINI", "model": "FUTURE_MODEL"},
+        "futureField": {"kept": true},
+        "webDocuments": [
+          {"documentId": "1", "url": "https://example.org/1", "title": "First", "summary": "Stored per source", "timestamp": "2026-01-01T00:00:00Z"},
+          {"documentId": "2", "url": "https://example.org/2", "title": "Second", "media": {"inlineData": "QUJD"}}
+        ]
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_SEARCH_WEB",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:03.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "searchWeb": {"query": 5, "summary": "The query is not text, so no field of this payload can be trusted."}
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_SEARCH_WEB",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:04.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "searchWeb": {}
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_SEARCH_WEB",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:05.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"}
+    }
+  ]
+}

@@ -362,6 +362,16 @@ func renderStep(buf *bytes.Buffer, num int, s daemon.Step, hasChild bool, compac
 		// it; otherwise note that the subagent lives in its own trajectory.
 		// Stored child identity, when present, is listed either way.
 		renderInvokeSubagent(buf, s, hasChild)
+	case "CORTEX_STEP_TYPE_SEARCH_WEB":
+		renderSearchWeb(buf, s)
+	case "CORTEX_STEP_TYPE_FIND":
+		renderFind(buf, s)
+	case "CORTEX_STEP_TYPE_READ_URL_CONTENT":
+		renderReadURLContent(buf, s)
+	case "CORTEX_STEP_TYPE_LIST_RESOURCES":
+		renderListResources(buf, s)
+	case "CORTEX_STEP_TYPE_RPC_ACTION":
+		renderRPCAction(buf, s)
 	case "CORTEX_STEP_TYPE_GENERATE_IMAGE":
 		renderGenerateImage(buf, s)
 	case "CORTEX_STEP_TYPE_ASK_QUESTION":

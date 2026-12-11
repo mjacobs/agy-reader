@@ -43,16 +43,79 @@ explicitly selected root file always supplies the parent transcript. Neither for
 attestation. This is a transcript export, not a lossless database backup;
 qualified generic wrappers are converted to their display form.
 
+A web search (`SEARCH_WEB`) step shows in Markdown what it saved. It lists the
+query, the domain filter if there was one, the search provider, and the search
+type when it is not an ordinary web search. The summary the provider returned
+is printed in a code block, so text from the provider cannot change the
+transcript's own headings. The sources follow as a numbered list. A source
+whose address is a plain `http` or `https` address is a link; any other address
+is shown as code and is not linked. A source's ID is shown only when it differs
+from its address. A search that returned a summary but no sources says so. A
+failed search shows its query and, after it, the error it saved. These are the
+only search fields Markdown shows by name: anything else the step stored,
+including a field the reader does not know, is printed as JSON under "Other
+stored search fields", and a search payload the reader cannot read at all is
+printed whole with a note saying so. JSON carries the same payload under
+`searchWeb`.
+
+A file-search (`FIND`), URL-read (`READ_URL_CONTENT`), MCP resource-listing
+(`LIST_RESOURCES`) or remote procedure call (`RPC_ACTION`) step also shows in
+Markdown what it saved, done or failed. A search lists its directory, pattern,
+type and limits, and prints the files it found. A URL read shows the address,
+where it resolved, the document's title and summary, and the text of each
+content chunk, in code blocks because that text comes from a web page. A
+resource listing shows the server, the cursors and each resource's name, URI,
+type and description. A call shows its service and method, and prints its
+arguments and result as JSON. Stored text stays out of the transcript's own
+structure, in a code span or a code block, and an address is a link only when
+it is a plain `http` or `https` address. Anything else a step
+stored, such as a field the reader does not know, a value of an unexpected
+type, or a text value that a code span would change (line breaks, repeated
+spaces, an empty list entry), is printed as JSON under "Other stored
+... fields (not shown above)"; a payload that is not a JSON object is printed
+whole with a note saying so. A step that stored no payload says so. JSON
+carries the same payloads under `find`, `readUrlContent`, `listResources` and
+`rpcAction`.
+
 Unknown schemas, protobuf fields, or unsupported tool projections fail without
 publishing an output file. So does a saved command whose terminal record
 reports a different exit code, command line or working directory from the one
 the export would show, since the conversion drops that record. With
 `--with-children`, the same conflict in a linked child session fails the whole
-export, and another file carrying the same conversation ID (a renamed backup,
-say) is skipped as a duplicate rather than used in its place. A sibling session
-that is not part of the exported tree, or a child deeper than the eight levels
-Markdown expands, is reported as a warning and skipped. For a background record in `implicit/*.pb`, Markdown identifies the record as
-implicit and JSON includes its workspace scope under `agyReader.offline.implicitScope`.
+export.
+
+Two or more files in the directory can carry the same child conversation ID (a
+renamed or restored backup, say). The export picks the copy by name, never by
+file time, because copying or restoring a backup can make it look newer than
+the current database:
+
+- The file named `<child-id>.db` is the only copy used for that child. If it
+  is refused, the export fails and names it; no backup takes its place. A copy
+  is refused when its terminal record conflicts, when it is a SQLite version
+  the reader does not support, or when it cannot be read at all. A copy that
+  cannot be read cannot name its parent, so whether it belongs to the exported
+  tree is judged from the exported conversations' own records of their
+  children and from the links the other files with that ID carry, such as a
+  renamed backup that names the conversation which started it. Those other
+  files are reported as warnings and skipped, whatever their own state; they
+  only place the child, and are never exported in its place. Only the file
+  named exactly `<child-id>.db` counts this way: an unreadable legacy archive,
+  or a file that spells the ID in another letter case, is only a warning and
+  never stops a readable copy. A SQLite database named for the child takes
+  precedence over its legacy `<child-id>.pb` archive, even when the database
+  is refused. If several copies of the same format differ only in letter
+  case, the exact lowercase filename wins. Without an exact match, two or
+  more such copies are ambiguous.
+- With no file named for the child, a single file carrying its ID is used.
+- With no file named for the child and two or more files carrying its ID, the
+  child is ambiguous and the export fails, naming those files. Rename or move
+  the copy that should not be read.
+
+A sibling session that is not part of the exported tree, or a child deeper than
+the eight levels Markdown expands, never fails the export, whatever its
+copies: it is reported as a warning and skipped. For a background record in
+`implicit/*.pb`, Markdown identifies the record as implicit and JSON includes
+its workspace scope under `agyReader.offline.implicitScope`.
 
 ## Known limits
 

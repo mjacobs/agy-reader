@@ -4,6 +4,10 @@
 // the Antigravity IDE (~/.gemini/antigravity), and T3 Code's Antigravity ACP
 // provider (~/.t3/userdata/providers/antigravity/<hash>/antigravity-acp),
 // which runs the CLI's language server as `antigravity acp`.
+//
+// A root is classified by the directory its path opens (DetectSurface), so a
+// T3 Code store moved into the IDE directory, with a link left at its old
+// path, is treated as the IDE store (agy-reader#95cz).
 package discovery
 
 import (

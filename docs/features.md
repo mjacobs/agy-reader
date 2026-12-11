@@ -7,7 +7,11 @@
   diffs and converts file URI paths into clickable local links so you can jump
   into your IDE. An `ASK_QUESTION` step shows each question, its options with
   the selected ones marked, and the answer given (the chosen option's text, the
-  written-in response, or that it was skipped).
+  written-in response, or that it was skipped). A `SEARCH_WEB` step shows the
+  query, the summary and the numbered sources of a web search, or the query and
+  the error of a failed one; `FIND`, `READ_URL_CONTENT`, `LIST_RESOURCES` and
+  `RPC_ACTION` steps show their stored payloads too; see
+  [Offline export](offline-export.md).
   User requests, planner responses and captured checkpoint requests list their
   attachments with metadata and stored links; embedded media bytes are
   summarized rather than printed.

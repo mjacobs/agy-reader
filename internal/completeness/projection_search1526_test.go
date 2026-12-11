@@ -416,7 +416,7 @@ func TestFailedSearchWeb1526RefusesUnobservedSavedValues(t *testing.T) {
 // profile does not cover them.
 func TestSearchWeb1526InvalidatesPreviousProfile(t *testing.T) {
 	previous := strings.SplitN(Profile, "-clisearch1526", 2)[0]
-	if previous == Profile || !strings.HasSuffix(Profile, "-savedshapes5rmg1xmt-clisearch1526") {
+	if previous == Profile || !strings.Contains(Profile, "-savedshapes5rmg1xmt-clisearch1526") {
 		t.Fatal("profile does not append clisearch1526")
 	}
 	raw, shown := search1526Pair(t, search1526Shape{documents: true})

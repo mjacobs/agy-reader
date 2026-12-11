@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,6 +130,52 @@ func TestDetectSurfaceIDEStoreLinkWalk(t *testing.T) {
 		{"rv-j7d4.1 up to the store's parent and back", false, func(l ideLayout) string {
 			l.relocate()
 			return l.link(strings.Join([]string{"antigravity", "..", "antigravity", "."}, l.sep), l.cli)
+		}, SurfaceIDE},
+
+		// agy-reader#d6nc: the link enters the relocated store through the
+		// default entry, follows a link inside the store and returns with
+		// "..". A link whose target is relative continues from where the link
+		// is, as the real folder it names would; one whose target is absolute
+		// restarts at the root of the filesystem.
+		{"d6nc conversations linked to a folder of the store", false, func(l ideLayout) string {
+			store := l.relocate()
+			l.mkdir(filepath.Join(store, "live"))
+			l.link("live", filepath.Join(store, "conversations"))
+			return l.link(strings.Join([]string{"antigravity", "conversations", ".."}, l.sep), l.cli)
+		}, SurfaceIDE},
+		{"d6nc conversations linked through two links", false, func(l ideLayout) string {
+			store := l.relocate()
+			l.mkdir(filepath.Join(store, "live"))
+			l.link("live", filepath.Join(store, "mid"))
+			l.link("mid", filepath.Join(store, "conversations"))
+			return l.link(strings.Join([]string{"antigravity", "conversations", ".."}, l.sep), l.cli)
+		}, SurfaceIDE},
+		{"d6nc relative link inside the relocated store back to it", false, func(l ideLayout) string {
+			store := l.relocate()
+			l.link("..", filepath.Join(store, "conversations", "back"))
+			return l.link(strings.Join([]string{"antigravity", "conversations", "back"}, l.sep), l.cli)
+		}, SurfaceIDE},
+		{"d6nc relative link in the store to the CLI store by its own name", false, func(l ideLayout) string {
+			l.mkdir(l.cli)
+			l.link("antigravity-cli", l.ide)
+			l.link(strings.Join([]string{"..", "antigravity-cli"}, l.sep), filepath.Join(l.cli, "out"))
+			return l.link(filepath.Join(l.ide, "out"), filepath.Join(l.ext, "root"))
+		}, SurfaceCLI},
+
+		// agy-reader#0rda: each lookup has its own budget of links. The entry
+		// resolves through 20 links and the CLI alias through 21 (itself and
+		// the 20), which the operating system opens; their sum is not one
+		// lookup's.
+		{"0rda alias to an entry behind a chain of 20 links", false, func(l ideLayout) string {
+			store := l.mkdir(filepath.Join(l.ext, "antigravity"))
+			const hops = 19
+			target := store
+			for i := hops; i >= 1; i-- {
+				target = l.link(target, filepath.Join(l.gemini, fmt.Sprintf("hop%02d", i)))
+				target = filepath.Base(target)
+			}
+			l.link(target, l.ide)
+			return l.link("antigravity", l.cli)
 		}, SurfaceIDE},
 
 		// agy-reader#az0y: different capitalization on a case-insensitive

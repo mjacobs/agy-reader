@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mjacobs/agy-reader/internal/render"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
@@ -507,14 +509,14 @@ func TestExportOfflineWithChildrenMigratedSiblings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, child+".db"), []byte("invalid SQLite"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	// A damaged <child-id>.db is the child's named copy, so it fails the
+	// export, naming it, as any other refused copy does (agy-reader#z3dm). The
+	// legacy archive of the same name never takes its place.
 	var out, warnings bytes.Buffer
-	if err := Run([]string{"export-offline", "--with-children", filepath.Join(dir, root+".db")}, &out, &warnings); err != nil {
-		t.Fatal(err)
+	err := Run([]string{"export-offline", "--with-children", filepath.Join(dir, root+".db")}, &out, &warnings)
+	if err == nil || !strings.Contains(err.Error(), child+".db") || strings.Contains(err.Error(), child+".pb") || out.Len() != 0 {
+		t.Fatalf("export-offline = %v, wrote %q; want a failure naming the damaged database and no child transcript", err, out.String())
 	}
-	if !strings.Contains(warnings.String(), child+".db") || strings.Contains(warnings.String(), child+".pb") || strings.Contains(out.String(), "archived child") {
-		t.Fatalf("expected a warning for the damaged database and no stale child transcript: %s", warnings.String())
-	}
-
 }
 
 func TestExportOfflineWithChildrenImplicitSiblings(t *testing.T) {
@@ -1057,5 +1059,412 @@ func TestExportOfflineWithChildrenConflictBeyondRenderDepth(t *testing.T) {
 				t.Fatalf("want a warning and the expanded tree, got %s\n%s", warnings.String(), out.String())
 			}
 		})
+	}
+}
+
+// offlineChildSession returns the saved command fixture as the session of
+// conversation id. A non-empty marker adds a leading user step, so a test can
+// tell which copy of a conversation was exported. before and after change one
+// piece of the saved text, as the terminal-conflict tests do.
+func offlineChildSession(t *testing.T, id, marker, before, after string, leading ...map[string]any) []byte {
+	t.Helper()
+	source, err := os.ReadFile(filepath.Join("..", "completeness", "testdata", "acp1516", "command.full.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := bytes.Replace(source, []byte(`"cascadeId": "fixture-parent"`), []byte(`"cascadeId": "`+id+`"`), 1)
+	if before != "" {
+		if bytes.Count(raw, []byte(before)) != 1 {
+			t.Fatalf("fixture text %q must occur once", before)
+		}
+		raw = bytes.Replace(raw, []byte(before), []byte(after), 1)
+	}
+	var session map[string]any
+	if err := json.Unmarshal(raw, &session); err != nil {
+		t.Fatal(err)
+	}
+	steps := session["steps"].([]any)
+	var head []any
+	if marker != "" {
+		head = append(head, offlineUserStep(marker, "2026-01-01T00:00:00Z"))
+	}
+	for _, step := range leading {
+		head = append(head, step)
+	}
+	session["steps"] = append(head, steps...)
+	out, err := json.Marshal(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// offlineRootSession is a root conversation that invokes the given children.
+func offlineRootSession(root string, children ...string) []byte {
+	results := make([]string, len(children))
+	for i, child := range children {
+		results[i] = `{"conversationId":"` + child + `"}`
+	}
+	return []byte(`{"cascadeId":"` + root + `","steps":[{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","status":"CORTEX_STEP_STATUS_DONE","invokeSubagent":{"results":[` + strings.Join(results, ",") + `]}}]}`)
+}
+
+func writeOfflineSessions(t *testing.T, dir string, files map[string][]byte) {
+	t.Helper()
+	for name, data := range files {
+		if err := testfixture.Source(t, filepath.Join(dir, name), data).Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// With --with-children, the copy named <child-id>.db is the one used for a
+// child, wherever its name sorts. A backup of the same conversation that a
+// terminal record contradicts, or that carries a search the reader now
+// supports, is reported and skipped, and does not stop the export
+// (agy-reader#shv7, agy-reader#7f2m).
+func TestExportOfflineWithChildrenNamedCopyBeatsRefusedBackup(t *testing.T) {
+	const root = "11111111-1111-4111-8111-111111111111"
+	const child = "22222222-2222-4222-8222-222222222222"
+	search := searchExportTrajectory(t, searchExportShape{})
+	var searchSession struct {
+		Steps []map[string]any `json:"steps"`
+	}
+	if err := json.Unmarshal(search, &searchSession); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		leading []map[string]any
+	}{
+		{"exit code only", nil},
+		{"newer web search first", searchSession.Steps},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			backup := offlineChildSession(t, child, "BACKUP_COPY", `"exitCode": 0,`, `"exitCode": 7,`, tc.leading...)
+			writeOfflineSessions(t, dir, map[string][]byte{
+				root + ".db":         offlineRootSession(root, child),
+				child + ".db":        offlineChildSession(t, child, "CURRENT_COPY", "", ""),
+				"00-child-backup.db": backup,
+			})
+			outPath := filepath.Join(dir, "transcript.md")
+			var warnings bytes.Buffer
+			if err := Run([]string{"export-offline", "--with-children", "--out=" + outPath, filepath.Join(dir, root+".db")}, io.Discard, &warnings); err != nil {
+				t.Fatalf("export-offline = %v; want the current child exported", err)
+			}
+			written, err := os.ReadFile(outPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(written), "CURRENT_COPY") || strings.Contains(string(written), "BACKUP_COPY") {
+				t.Fatalf("want the current child and not the backup:\n%s", written)
+			}
+			if !strings.Contains(warnings.String(), "00-child-backup.db") || !strings.Contains(warnings.String(), "saved terminal exit code differs") {
+				t.Fatalf("backup not reported: %s", warnings.String())
+			}
+		})
+	}
+}
+
+// File times never decide which copy of a child is used, so restoring or
+// copying a backup cannot change the result (agy-reader#shv7).
+func TestExportOfflineWithChildrenNewerBackupDoesNotDecide(t *testing.T) {
+	const root = "11111111-1111-4111-8111-111111111111"
+	const child = "22222222-2222-4222-8222-222222222222"
+	newer := time.Now().Add(time.Hour)
+	run := func(t *testing.T, dir string) (string, error) {
+		t.Helper()
+		outPath := filepath.Join(dir, "transcript.md")
+		err := Run([]string{"export-offline", "--with-children", "--out=" + outPath, filepath.Join(dir, root+".db")}, io.Discard, io.Discard)
+		written, readErr := os.ReadFile(outPath)
+		if err == nil && readErr != nil {
+			t.Fatal(readErr)
+		}
+		return string(written), err
+	}
+	for _, backup := range []string{"00-child-backup.db", "zz-child-backup.db"} {
+		t.Run("valid current "+backup, func(t *testing.T) {
+			dir := t.TempDir()
+			writeOfflineSessions(t, dir, map[string][]byte{
+				root + ".db":  offlineRootSession(root, child),
+				child + ".db": offlineChildSession(t, child, "CURRENT_COPY", "", ""),
+				backup:        offlineChildSession(t, child, "BACKUP_COPY", "", ""),
+			})
+			if err := os.Chtimes(filepath.Join(dir, backup), newer, newer); err != nil {
+				t.Fatal(err)
+			}
+			written, err := run(t, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(written, "CURRENT_COPY") || strings.Contains(written, "BACKUP_COPY") {
+				t.Fatalf("a newer backup was used:\n%s", written)
+			}
+		})
+		t.Run("refused current "+backup, func(t *testing.T) {
+			dir := t.TempDir()
+			writeOfflineSessions(t, dir, map[string][]byte{
+				root + ".db":  offlineRootSession(root, child),
+				child + ".db": offlineChildSession(t, child, "CURRENT_COPY", `"exitCode": 0,`, `"exitCode": 7,`),
+				backup:        offlineChildSession(t, child, "BACKUP_COPY", "", ""),
+			})
+			if err := os.Chtimes(filepath.Join(dir, backup), newer, newer); err != nil {
+				t.Fatal(err)
+			}
+			written, err := run(t, dir)
+			if err == nil || !strings.Contains(err.Error(), "saved terminal exit code differs") || !strings.Contains(err.Error(), child+".db") {
+				t.Fatalf("export-offline = %v; want the current child's terminal refusal", err)
+			}
+			if written != "" {
+				t.Fatalf("output written despite refusal:\n%s", written)
+			}
+		})
+	}
+}
+
+// A child refused as <child-id>.db fails the export even when the same
+// conversation's legacy archive is valid: the SQLite copy supersedes it.
+func TestExportOfflineWithChildrenRefusedDatabaseNotReplacedByArchive(t *testing.T) {
+	const root = "11111111-1111-4111-8111-111111111111"
+	const child = "22222222-2222-4222-8222-222222222222"
+	dir := t.TempDir()
+	writeOfflineSessions(t, dir, map[string][]byte{
+		root + ".db":  offlineRootSession(root, child),
+		child + ".db": offlineChildSession(t, child, "CURRENT_COPY", `"exitCode": 0,`, `"exitCode": 7,`),
+	})
+	testfixture.LegacySource(t, filepath.Join(dir, child+".pb"), offlineChildSession(t, child, "ARCHIVE_COPY", "", ""))
+	err := Run([]string{"export-offline", "--with-children", filepath.Join(dir, root+".db")}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "saved terminal exit code differs") || !strings.Contains(err.Error(), child+".db") {
+		t.Fatalf("export-offline = %v; want the database's terminal refusal", err)
+	}
+}
+
+// With no copy named <child-id>.db, several copies that share the child's ID
+// are ambiguous and fail the export, naming the copies. Valid or refused, the
+// order of their names and their file times make no difference.
+func TestExportOfflineWithChildrenAmbiguousCopiesFail(t *testing.T) {
+	const root = "11111111-1111-4111-8111-111111111111"
+	const child = "22222222-2222-4222-8222-222222222222"
+	valid := func(marker string) []byte { return offlineChildSession(t, child, marker, "", "") }
+	refused := func(marker string) []byte {
+		return offlineChildSession(t, child, marker, `"exitCode": 0,`, `"exitCode": 7,`)
+	}
+	for _, tc := range []struct {
+		name   string
+		first  []byte
+		second []byte
+	}{
+		{"two valid copies", valid("FIRST_COPY"), valid("SECOND_COPY")},
+		{"refused copy first", refused("FIRST_COPY"), valid("SECOND_COPY")},
+		{"valid copy first", valid("FIRST_COPY"), refused("SECOND_COPY")},
+		{"two refused copies", refused("FIRST_COPY"), refused("SECOND_COPY")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeOfflineSessions(t, dir, map[string][]byte{
+				root + ".db":          offlineRootSession(root, child),
+				"a-child-copy.db":     tc.first,
+				"b-child-restored.db": tc.second,
+			})
+			// The later-named copy is the newer file.
+			newer := time.Now().Add(time.Hour)
+			if err := os.Chtimes(filepath.Join(dir, "b-child-restored.db"), newer, newer); err != nil {
+				t.Fatal(err)
+			}
+			outPath := filepath.Join(dir, "transcript.md")
+			err := Run([]string{"export-offline", "--with-children", "--out=" + outPath, filepath.Join(dir, root+".db")}, io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "ambiguous") || !strings.Contains(err.Error(), child) ||
+				!strings.Contains(err.Error(), "a-child-copy.db") || !strings.Contains(err.Error(), "b-child-restored.db") {
+				t.Fatalf("export-offline = %v; want an ambiguity error naming both copies", err)
+			}
+			if _, statErr := os.Stat(outPath); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("output written despite ambiguity: %v", statErr)
+			}
+		})
+	}
+}
+
+// Copies of one conversation can disagree about their links. A conversation
+// that only one of its copies links into the exported tree is still ambiguous.
+func TestExportOfflineWithChildrenAmbiguousCopyLinkedOnlyByLaterCopy(t *testing.T) {
+	const root = "11111111-1111-4111-8111-111111111111"
+	const child = "22222222-2222-4222-8222-222222222222"
+	dir := t.TempDir()
+	linked := offlineChildSession(t, child, "LINKED_COPY", "", "")
+	var session map[string]any
+	if err := json.Unmarshal(linked, &session); err != nil {
+		t.Fatal(err)
+	}
+	session["metadata"] = map[string]any{"parentConversationId": root}
+	linked, err := json.Marshal(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeOfflineSessions(t, dir, map[string][]byte{
+		root + ".db":     offlineRootSession(root),
+		"a-unlinked.db":  offlineChildSession(t, child, "UNLINKED_COPY", "", ""),
+		"b-linked.db":    linked,
+		"c-unrelated.db": offlineChildSession(t, "33333333-3333-4333-8333-333333333333", "UNRELATED", "", ""),
+	})
+	err = Run([]string{"export-offline", "--with-children", filepath.Join(dir, root+".db")}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "ambiguous") || !strings.Contains(err.Error(), "b-linked.db") {
+		t.Fatalf("export-offline = %v; want an ambiguity error", err)
+	}
+}
+
+// Conversations the exported tree never reaches keep the earlier treatment:
+// their duplicates, refused or ambiguous, are reported and the export succeeds.
+func TestExportOfflineWithChildrenUnreachedDuplicatesOnlyWarn(t *testing.T) {
+	const root = "11111111-1111-4111-8111-111111111111"
+	const child = "22222222-2222-4222-8222-222222222222"
+	const stranger = "33333333-3333-4333-8333-333333333333"
+	valid := func(id, marker string) []byte { return offlineChildSession(t, id, marker, "", "") }
+	refused := func(id, marker string) []byte {
+		return offlineChildSession(t, id, marker, `"exitCode": 0,`, `"exitCode": 7,`)
+	}
+	for _, tc := range []struct {
+		name  string
+		files map[string][]byte
+	}{
+		{"two valid copies", map[string][]byte{"a-copy.db": valid(stranger, "STRANGER_A"), "b-copy.db": valid(stranger, "STRANGER_B")}},
+		{"refused and valid copies", map[string][]byte{"a-copy.db": refused(stranger, "STRANGER_A"), "b-copy.db": valid(stranger, "STRANGER_B")}},
+		{"named copy and refused backup", map[string][]byte{stranger + ".db": valid(stranger, "STRANGER_A"), "a-copy.db": refused(stranger, "STRANGER_B")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string][]byte{
+				root + ".db":  offlineRootSession(root, child),
+				child + ".db": valid(child, "CHILD_COPY"),
+			}
+			maps.Copy(files, tc.files)
+			writeOfflineSessions(t, dir, files)
+			var out, warnings bytes.Buffer
+			if err := Run([]string{"export-offline", "--with-children", filepath.Join(dir, root+".db")}, &out, &warnings); err != nil {
+				t.Fatalf("unreached duplicates stopped the export: %v", err)
+			}
+			if !strings.Contains(out.String(), "CHILD_COPY") || strings.Contains(out.String(), "STRANGER_") {
+				t.Fatalf("want the linked child and nothing from the stranger:\n%s", out.String())
+			}
+			if !strings.Contains(warnings.String(), "b-copy.db") && !strings.Contains(warnings.String(), "a-copy.db") {
+				t.Fatalf("duplicates not reported: %s", warnings.String())
+			}
+		})
+	}
+}
+
+func TestExportOfflineWithChildrenExactDatabaseBeatsCaseVariant(t *testing.T) {
+	const root = "11111111-1111-4111-8111-111111111111"
+	const child = "abcdefab-abcd-4abc-8abc-abcdefabcdef"
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused=%t", refused), func(t *testing.T) {
+			dir := t.TempDir()
+			writeOfflineSessions(t, dir, map[string][]byte{
+				root + ".db":  offlineRootSession(root, child),
+				child + ".db": offlineChildSession(t, child, "CURRENT_CHILD", "", ""),
+			})
+			upper := strings.ToUpper(child) + ".db"
+			if _, err := os.Stat(filepath.Join(dir, upper)); err == nil {
+				t.Skip("the file system ignores letter case in names")
+			}
+			writeOfflineSessions(t, dir, map[string][]byte{
+				upper: offlineChildSession(t, child, "BACKUP_CHILD", "", ""),
+			})
+			if refused {
+				if err := os.WriteFile(filepath.Join(dir, child+".db"), []byte("not sqlite"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			written, warnings, err := exportOfflineChildren(t, dir, root)
+			if refused {
+				if err == nil || !strings.Contains(err.Error(), child+".db") || strings.Contains(err.Error(), "ambiguous") || written != "" {
+					t.Fatalf("export = %v, wrote %q; want refusal of the exact database", err, written)
+				}
+			} else if err != nil || !strings.Contains(written, "CURRENT_CHILD") || strings.Contains(written, "BACKUP_CHILD") {
+				t.Fatalf("export = %v, wrote %q; want only the exact database", err, written)
+			}
+			if !strings.Contains(warnings, upper) || !strings.Contains(warnings, "duplicate cascadeId") {
+				t.Fatalf("missing duplicate warning for %s: %s", upper, warnings)
+			}
+		})
+	}
+}
+
+func TestExportOfflineWithChildrenExactArchiveBeatsCaseVariant(t *testing.T) {
+	const root = "11111111-1111-4111-8111-111111111111"
+	const child = "abcdefab-abcd-4abc-8abc-abcdefabcdef"
+	dir := t.TempDir()
+	writeOfflineSessions(t, dir, map[string][]byte{root + ".db": offlineRootSession(root, child)})
+	testfixture.LegacySource(t, filepath.Join(dir, child+".pb"), offlineChildSession(t, child, "CURRENT_CHILD", "", ""))
+	upper := filepath.Join(dir, strings.ToUpper(child)+".pb")
+	if _, err := os.Stat(upper); err == nil {
+		t.Skip("the file system ignores letter case in names")
+	}
+	testfixture.LegacySource(t, upper, offlineChildSession(t, child, "BACKUP_CHILD", "", ""))
+	written, warnings, err := exportOfflineChildren(t, dir, root)
+	if err != nil || !strings.Contains(written, "CURRENT_CHILD") || strings.Contains(written, "BACKUP_CHILD") || !strings.Contains(warnings, upper) {
+		t.Fatalf("export = %v, wrote %q, warnings %q; want only the exact archive and a warning for the other copy", err, written, warnings)
+	}
+}
+
+func TestExportOfflineWithChildrenMigratedSiblingsDifferentCase(t *testing.T) {
+	const root = "11111111-1111-4111-8111-111111111111"
+	const child = "abcdefab-abcd-4abc-8abc-abcdefabcdef"
+	for _, dbStem := range []string{strings.ToUpper(child), child} {
+		t.Run(dbStem, func(t *testing.T) {
+			dir := t.TempDir()
+			archiveStem := child
+			if dbStem == child {
+				archiveStem = strings.ToUpper(child)
+			}
+			writeOfflineSessions(t, dir, map[string][]byte{
+				root + ".db":   offlineRootSession(root, child),
+				dbStem + ".db": offlineChildSession(t, child, "CURRENT_CHILD", "", ""),
+			})
+			testfixture.LegacySource(t, filepath.Join(dir, archiveStem+".pb"), offlineChildSession(t, child, "ARCHIVED_CHILD", "", ""))
+			written, warnings, err := exportOfflineChildren(t, dir, root)
+			if err != nil || !strings.Contains(written, "CURRENT_CHILD") || strings.Contains(written, "ARCHIVED_CHILD") {
+				t.Fatalf("export = %v, wrote %q, warnings %q; want only the database child", err, written, warnings)
+			}
+		})
+	}
+}
+
+func TestExportOfflineWithChildrenRefusedDatabaseSupersedesDifferentCaseArchive(t *testing.T) {
+	const root = "11111111-1111-4111-8111-111111111111"
+	const child = "abcdefab-abcd-4abc-8abc-abcdefabcdef"
+	dir := t.TempDir()
+	writeOfflineSessions(t, dir, map[string][]byte{root + ".db": offlineRootSession(root)})
+	if err := os.WriteFile(filepath.Join(dir, child+".db"), []byte("not sqlite"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archive := withAgentPathParent(t, offlineChildSession(t, child, "ARCHIVED_CHILD", "", ""), root)
+	testfixture.LegacySource(t, filepath.Join(dir, strings.ToUpper(child)+".pb"), archive)
+	written, warnings, err := exportOfflineChildren(t, dir, root)
+	if err == nil || !strings.Contains(err.Error(), child+".db") || strings.Contains(err.Error(), "ambiguous") || written != "" {
+		t.Fatalf("export = %v, wrote %q, warnings %q; want database refusal", err, written, warnings)
+	}
+}
+
+func TestExportOfflineWithChildrenRefusedSiblingCannotHideAmbiguity(t *testing.T) {
+	const root = "11111111-1111-4111-8111-111111111111"
+	const child = "22222222-2222-4222-8222-222222222222"
+	const stranger = "33333333-3333-4333-8333-333333333333"
+	dir := t.TempDir()
+	alsoInvokesChild := map[string]any{
+		"type": "CORTEX_STEP_TYPE_INVOKE_SUBAGENT", "status": "CORTEX_STEP_STATUS_DONE",
+		"invokeSubagent": map[string]any{"results": []any{map[string]any{"conversationId": child}}},
+	}
+	writeOfflineSessions(t, dir, map[string][]byte{
+		root + ".db":     offlineRootSession(root, child),
+		"a-child.db":     offlineChildSession(t, child, "FIRST_COPY", "", ""),
+		"b-child.db":     offlineChildSession(t, child, "SECOND_COPY", "", ""),
+		stranger + ".db": offlineChildSession(t, stranger, "", `"exitCode": 0,`, `"exitCode": 7,`, alsoInvokesChild),
+	})
+	written, warnings, err := exportOfflineChildren(t, dir, root)
+	if err == nil || !strings.Contains(err.Error(), "ambiguous") || !strings.Contains(err.Error(), "a-child.db") || !strings.Contains(err.Error(), "b-child.db") {
+		t.Fatalf("export = %v, wrote %q, warnings %q; want ambiguity naming both child copies", err, written, warnings)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "transcript.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected no published output, stat returned %v", err)
 	}
 }

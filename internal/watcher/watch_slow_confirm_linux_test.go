@@ -268,6 +268,37 @@ func TestSlowCurrentVerifierSuccessDoesNotEndConfirmationPass(t *testing.T) {
 	}
 }
 
+// agy-reader#y1s1. A is current with a slow check on every poll; B has no
+// transcript. The daemon answers A with a 502 that quotes a refused
+// connection, answers the listing, and refuses B with 401. Before grsx
+// (efa7bf8) A's fetch ran the listing check, which showed the credential
+// works, and the root never expired; b7a1069 expired it on poll 2. The
+// confirmation fetch now runs the main loop's check of a quoted refusal.
+func TestSlowCurrentQuotedRefusalChecksTheListing(t *testing.T) {
+	root, s, _ := walFixtureWithSidecar(t, "current")
+	addWALConversation(t, root, secondID, time.Now().Add(-time.Hour))
+	d := newRoutedDaemon(t, func(id, rpc string) (int, string) {
+		switch {
+		case rpc == "GetAllCascadeTrajectories":
+			return http.StatusOK, `{}`
+		case id == secondID:
+			return http.StatusUnauthorized, "unauthorized"
+		default:
+			return http.StatusBadGateway, quotedRefusal
+		}
+	})
+	logs := new(bytes.Buffer)
+	w := slowWatcher(t, root, d.URL, logs)
+	slowCopyOf(t, w, s.PBPath)
+
+	if got := expiryPoll(w, replayPolls, nil); got != 0 {
+		t.Fatalf("root expired on poll %d; efa7bf8 never expires here; logs:\n%s", got, logs)
+	}
+	if got := d.count(""); got > replayPolls {
+		t.Fatalf("%d listing requests in %d polls, want at most one per poll", got, replayPolls)
+	}
+}
+
 // agy-reader#f31e (rv-0cha.2). The dxp3 setup with the idle timeout disabled,
 // as the agy-pair launcher runs watch. A confirmation cannot change whether
 // watch exits then, so it must not copy the database and start the helper;
@@ -322,6 +353,7 @@ func TestSlowCurrentConfirmationExpiresNoEarlierThanMain(t *testing.T) {
 		{"dc5c failing verifier beside a pending write", 0, replayDc5c},
 		{"v0pq standalone serves a shared refusal", 0, replayV0pq},
 		{"n9g8 daemon stops mid-poll", 2, replayN9g8},
+		{"rv-31q1.1 listing does not end the pass", 0, replay31q1Listing},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -639,4 +671,36 @@ func replayN9g8(t *testing.T) (int, *bytes.Buffer) {
 		}
 	})
 	return expiryPoll(w, replayPolls, nil), logs
+}
+
+// rv-31q1.1. No isolated verifier. A and B are current, A newest, with slow
+// checks on poll 1 only; C has no transcript. The daemon answers A with a
+// 502 quoting a refused connection, serves B, refuses C with 401 and answers
+// the listing. b7a1069 fetches B on poll 1, which records C's refusal as C's
+// own, and never expires. A listing that ended the pass before B expired on
+// poll 3.
+func replay31q1Listing(t *testing.T) (int, *bytes.Buffer) {
+	root, a, _ := walFixtureWithSidecar(t, "current")
+	b := addWALWithSidecar(t, root, secondID, time.Now().Add(-time.Hour))
+	addWALConversation(t, root, thirdID, time.Now().Add(-2*time.Hour))
+	d := newRoutedDaemon(t, func(id, rpc string) (int, string) {
+		switch {
+		case rpc == "GetAllCascadeTrajectories":
+			return http.StatusOK, `{}`
+		case id == secondID:
+			return serve(rpc, payloadFor(secondID, "x"))
+		case id == thirdID:
+			return http.StatusUnauthorized, "unauthorized"
+		default:
+			return http.StatusBadGateway, quotedRefusal
+		}
+	})
+	logs := new(bytes.Buffer)
+	w := slowWatcher(t, root, d.URL, logs)
+	slowCopiesOf(t, w, []string{a.PBPath, b.PBPath})
+	return expiryPoll(w, replayPolls, func(poll int) {
+		if poll == 2 {
+			w.Verification.SetPrivateReadHooks(nil, nil)
+		}
+	}), logs
 }

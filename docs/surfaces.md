@@ -49,6 +49,28 @@ The IDE publishes its connection details separately from the CLI.
   that supplies its token only in the process environment. The override
   also applies on Linux.
 
+**Links.** A root is the default IDE store by the directory its path opens,
+not by how it is spelled (a `cli.log` or shared CLI server files in the
+directory still mean the CLI). If `~/.gemini/antigravity` is a real directory,
+any path that opens it is the IDE store. If it is a link to a store that moved,
+a path counts when it goes through that name: `~/.gemini/antigravity-cli`
+linked to `antigravity`, to `antigravity/.`, or to `antigravity/conversations/..`
+is the IDE store, even when that `conversations` folder is itself a link to
+another folder of the store. Links are followed one element at a time, the way
+the operating system follows them, with up to 40 links in each lookup: the
+default IDE path (`~/.gemini` and the entry together) is one, and the root is
+another. A relative link continues from the folder it sits in, and an absolute
+link starts again at the root of the filesystem, so it leaves the store unless
+its target goes back through `~/.gemini/antigravity`. A store that
+`~/.gemini/antigravity` links to, such as the CLI store, stays the CLI store
+when it is reached by its own name. A `--root` itself is first cleaned as
+text, so a `..` that follows another name in it cancels that name by its
+spelling, not by the folder a link there opens (a leading `..` is left for the
+operating system to resolve): if
+`~/.gemini/antigravity/conversations` links to `~/archive/live`, then
+`--root ~/.gemini/antigravity/conversations/..` reads `~/.gemini/antigravity`,
+not `~/archive` (agy-reader#cysh). Pass the store's own path instead.
+
 As with the CLI, the daemon only runs while the IDE is open; sidecars written
 earlier remain readable after it closes.
 
@@ -77,3 +99,15 @@ contains a `trajectorySummaries` map. If the server requires authentication
 for this check or returns an empty JSON object, discovery reports the port
 and log and stops. To use a daemon you have identified independently, set
 `ANTIGRAVITY_DAEMON_URL` to its HTTP address.
+
+**A moved T3 Code store.** If the T3 Code store is moved to
+`~/.gemini/antigravity`, with a link left at its old path, agy-reader treats
+the old path as the IDE store, because that path opens the IDE store's
+directory. It then looks for the IDE daemon's `language_server.log`, not the
+T3 Code server's `acp-server-*.log`, so it never reaches the T3 Code server:
+with the IDE closed it finds no daemon, and that store is not synced. This is
+deliberate (agy-reader#95cz): it is the same layout as a custom `--root` that
+links to the real IDE store, which has always been the IDE store, and
+agy-reader cannot tell the two apart. Keep the T3 Code store at its own path,
+or pin its daemon with `ANTIGRAVITY_DAEMON_URL` as above (and
+`ANTIGRAVITY_CSRF_TOKEN`, if that server requires a token).

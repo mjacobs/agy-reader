@@ -1,0 +1,108 @@
+{
+  "trajectoryId": "11111111-1111-1111-1111-111111111111",
+  "cascadeId": "22222222-2222-2222-2222-222222222222",
+  "trajectoryType": "CORTEX_TRAJECTORY_TYPE_CASCADE",
+  "source": "CORTEX_TRAJECTORY_SOURCE_CLI",
+  "steps": [
+    {
+      "type": "CORTEX_STEP_TYPE_FIND",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:01.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "find": {
+        "searchDirectory": "/fixture/project",
+        "pattern": "*.go",
+        "truncatedOutput": "main.go",
+        "rawOutput": "main.go\nutil.go\n```\n### not a heading of the transcript\n```",
+        "futureField": {"kept": true},
+        "totalResults": "two"
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_FIND",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:02.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "find": ["not", "an", "object"]
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_FIND",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:03.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "find": {}
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_READ_URL_CONTENT",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:04.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "readUrlContent": {
+        "url": "javascript:alert(1)",
+        "resolvedUrl": "https://[::1]:8080/page",
+        "userRejected": true,
+        "webDocument": {
+          "documentId": "doc-1",
+          "title": "Untrusted page",
+          "summary": "### A heading\n> [!WARNING]\n- [a link](https://example.net)",
+          "chunks": [
+            {"markdownChunk": {"text": "first chunk"}, "position": 1},
+            {"text": "```\nsecond chunk\n```"},
+            {"markdownChunk": {"text": "third chunk", "language": "go"}},
+            {"image": {"inlineData": "QUJD"}}
+          ],
+          "timestamp": "2026-01-01T00:00:00Z",
+          "media": {"inlineData": "QUJD"}
+        },
+        "futureField": 7
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_LIST_RESOURCES",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:05.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "listResources": {
+        "serverName": "fixture-server",
+        "cursor": "",
+        "resources": [
+          {"uri": "fixture://a", "name": "a `tick` name", "description": "line one\nline two", "annotations": {"audience": "user"}},
+          "not an object",
+          {},
+          {"uri": "fixture://d"}
+        ]
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_LIST_RESOURCES",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:06.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "listResources": {"serverName": "empty-server", "cursor": "abc"}
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_RPC_ACTION",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:07.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "rpcAction": {
+        "serviceName": "fixture.Service",
+        "methodName": "Run",
+        "arguments": {"payload": {"inlineData": "QUJD"}, "note": "```\nfenced\n```"},
+        "result": {},
+        "errorMessage": "first line\nsecond line",
+        "futureField": "kept"
+      }
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_RPC_ACTION",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:08.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"}
+    },
+    {
+      "type": "CORTEX_STEP_TYPE_FIND",
+      "status": "CORTEX_STEP_STATUS_DONE",
+      "metadata": {"createdAt": "2026-01-01T00:00:09.000000000Z", "source": "CORTEX_STEP_SOURCE_MODEL"},
+      "find": {
+        "searchDirectory": "/fixture/project",
+        "pattern": "*",
+        "excludes": ["build  cache/**", ".git/**"],
+        "extensions": ["go", ""],
+        "includes": ["src/**", "docs/\nnotes/**"]
+      }
+    }
+  ]
+}

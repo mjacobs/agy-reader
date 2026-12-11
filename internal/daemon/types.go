@@ -98,6 +98,11 @@ type Step struct {
 	McpTool             json.RawMessage  `json:"mcpTool,omitempty"`
 	Generic             json.RawMessage  `json:"generic,omitempty"`
 	InvokeSubagent      json.RawMessage  `json:"invokeSubagent,omitempty"`
+	SearchWeb           json.RawMessage  `json:"searchWeb,omitempty"`
+	Find                json.RawMessage  `json:"find,omitempty"`
+	ReadURLContent      json.RawMessage  `json:"readUrlContent,omitempty"`
+	ListResources       json.RawMessage  `json:"listResources,omitempty"`
+	RPCAction           json.RawMessage  `json:"rpcAction,omitempty"`
 	GenerateImage       json.RawMessage  `json:"generateImage,omitempty"`
 	AskQuestion         json.RawMessage  `json:"askQuestion,omitempty"`
 	ConversationHistory json.RawMessage  `json:"conversationHistory,omitempty"`

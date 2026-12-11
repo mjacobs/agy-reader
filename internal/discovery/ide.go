@@ -72,8 +72,13 @@ func DetectSurface(root string) Surface {
 //
 //   - naming that entry in its directory enters the store, after following
 //     the entry's own links;
-//   - naming any other entry of that directory, or following any other
-//     symbolic link, leaves it, unless that link's target enters it again;
+//   - naming any other entry of that directory leaves it;
+//   - a symbolic link is followed as if its target were written in its place:
+//     a relative target continues from the directory the link is in, in the
+//     state the walk had, so a link inside the store to another folder of the
+//     store, then "..", returns to the store as the real folder would; an
+//     absolute target restarts at the root of the filesystem, outside the
+//     store, unless that target enters it again;
 //   - real subdirectories, "." and ".." keep the walk where it was.
 //
 // Root is the IDE store when the walk ends, inside, at the directory the entry
@@ -87,6 +92,18 @@ func DetectSurface(root string) Surface {
 // operating system does. Anything the walk cannot examine (a missing or
 // unreadable element, a file where a directory belongs, too many links)
 // refuses.
+//
+// The default path (the directory that holds the entry, then the entry) is one
+// lookup for the operating system, and root is another, each with its own
+// budget of links (ideWalk.lookup); the entry's links count with those of the
+// directory that holds it.
+//
+// A store is classified by the directory its path opens, not by the program
+// that wrote it. A T3 Code store that has moved to the default IDE directory
+// with a link left at its old path is therefore the IDE store: the old path
+// reads the IDE daemon's log, not log/acp-server-*.log. That keeps a custom
+// --root that links to the real IDE store an IDE store, which is the same
+// layout (agy-reader#95cz, option 1; docs/surfaces.md).
 func isDefaultIDELocation(root, ideRoot string) bool {
 	if filepath.Clean(root) == ideRoot {
 		return true
@@ -96,7 +113,7 @@ func isDefaultIDELocation(root, ideRoot string) bool {
 		return false
 	}
 	w := &ideWalk{name: filepath.Base(ideRoot)}
-	parent, _, ok := w.walk("", filepath.Dir(ideRoot))
+	parent, _, ok := w.lookup("", filepath.Dir(ideRoot))
 	if !ok {
 		return false
 	}
@@ -107,19 +124,20 @@ func isDefaultIDELocation(root, ideRoot string) bool {
 		return false
 	}
 	w.parent = parent
-	store, _, ok := w.walk(parent, w.name)
+	// Not lookup: the links the parent took stay counted for the entry.
+	store, _, ok := w.walk(parent, w.name, false)
 	if !ok {
 		return false
 	}
-	end, inside, ok := w.walk("", abs)
+	end, inside, ok := w.lookup("", abs)
 	if !ok || !w.sameDir(end, store) {
 		return false
 	}
 	return inside || w.entryInfo.IsDir()
 }
 
-// maxIDEWalkLinks bounds the links one isDefaultIDELocation walk follows,
-// which also ends a cycle of links. Linux allows 40 in one path lookup.
+// maxIDEWalkLinks bounds the links one lookup follows, which also ends a cycle
+// of links. Linux allows 40 in one path lookup.
 const maxIDEWalkLinks = 40
 
 // The walk reads the filesystem through these, so a test can present a
@@ -130,9 +148,10 @@ var (
 	ideReadlink = os.Readlink
 )
 
-// ideWalk is one isDefaultIDELocation walk. parent is the physical directory
-// that holds the default IDE entry, and name is the entry's name; parent is
-// empty while the walk resolves that directory itself.
+// ideWalk resolves the paths of one isDefaultIDELocation call. parent is the
+// physical directory that holds the default IDE entry, and name is the entry's
+// name; parent is empty while the walk resolves that directory itself. links
+// counts the links of the lookup in progress.
 type ideWalk struct {
 	parent     string
 	parentInfo os.FileInfo
@@ -141,15 +160,25 @@ type ideWalk struct {
 	links      int
 }
 
-// walk resolves path from the physical directory dir (an absolute path
-// restarts at its root) and returns the physical directory it reaches and
-// whether the walk ended inside the IDE store by way of the default entry.
-// ok is false when any element cannot be examined.
-func (w *ideWalk) walk(dir, path string) (end string, inside bool, ok bool) {
+// lookup resolves path from the physical directory dir (an absolute path
+// restarts at its root) as one path lookup, the way the operating system
+// opens a path: with its own budget of maxIDEWalkLinks links, outside the
+// store. It returns the physical directory it reaches and whether the walk
+// ended inside the IDE store by way of the default entry. ok is false when any
+// element cannot be examined.
+func (w *ideWalk) lookup(dir, path string) (end string, inside bool, ok bool) {
+	w.links = 0
+	return w.walk(dir, path, false)
+}
+
+// walk resolves path from the physical directory dir, given whether the walk
+// is inside the store when it starts: a link target is walked in the state of
+// the link, unless it is absolute.
+func (w *ideWalk) walk(dir, path string, inside bool) (end string, in bool, ok bool) {
 	sep := string(filepath.Separator)
 	if filepath.IsAbs(path) {
 		vol := filepath.VolumeName(path)
-		dir, path = vol+sep, path[len(vol):]
+		dir, path, inside = vol+sep, path[len(vol):], false
 	}
 	isSep := func(r rune) bool { return r < 0x80 && os.IsPathSeparator(uint8(r)) }
 	for _, name := range strings.FieldsFunc(path, isSep) {
@@ -179,7 +208,7 @@ func (w *ideWalk) walk(dir, path string) (end string, inside bool, ok bool) {
 				return "", false, false
 			}
 			var targetInside bool
-			if dir, targetInside, ok = w.walk(dir, target); !ok {
+			if dir, targetInside, ok = w.walk(dir, target, inside); !ok {
 				return "", false, false
 			}
 			inside = entering || targetInside
