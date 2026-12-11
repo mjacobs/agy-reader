@@ -43,7 +43,32 @@ counts as skipped on each tick. A refusal caused by the daemon's response,
 such as malformed JSON or an enum name outside the profile, is retried on
 every tick. An incomplete (stale) response gets a 30-second retry delay; source,
 sidecar, profile or endpoint changes release that delay immediately. The same
-endpoint is retried when the delay expires, so a recovering daemon can sync. See
+endpoint is retried when the delay expires, so a recovering daemon can sync.
+
+One kind of stale response is logged only once. A daemon that loads a conversation
+while another agy process is still writing it, such as a headless `agy -p`
+run, keeps that early copy: asking it to load the conversation again does not
+re-read the file. The reader refuses such a copy with `daemon serves an
+earlier copy of the saved trajectory` when its steps are a prefix of the saved
+steps, a step the run later finished may appear as `CANCELED`, and the
+conversation's identity fields match. Generator and executor metadata are not
+compared for this label. Watch retries it on the same 30-second delay as any
+other mismatch, which keeps trying other daemons and keeps each poll's
+evidence that the daemon accepts its credential, but logs it only once until
+the daemon endpoint, the source, the sidecar or the profile changes
+(agy-reader#fzpd). A conversation large enough to be fetched as a transcript
+is refused earlier, when the daemon's record totals differ from the source.
+There watch fetches the daemon's own transcript at the daemon's totals,
+within 5 seconds shared by all such checks in a watch poll, and applies the
+same rule; a match adds the same label to
+the refusal, which keeps its 5-minute retry and is likewise logged once
+(agy-reader#mez7). A slower daemon leaves the refusal unlabelled, and a
+one-shot read never makes this extra fetch. Once watch
+has reported an early copy, later retries skip that extra fetch and take a
+totals refusal with the same totals from the same endpoint, with the source
+unchanged, as the same copy. Paired
+copy verification, when configured, treats it like any other content mismatch. The label never accepts content: the
+conversation stays unsynced until a daemon returns the saved trajectory. See
 [the supported profile](completeness.md)
 for its exact limits and schema provenance. These checks do not install a new
 watcher or repair historical sidecars until the updated reader is run.

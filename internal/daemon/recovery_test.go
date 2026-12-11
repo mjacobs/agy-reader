@@ -69,8 +69,13 @@ func TestTranscriptDistinguishesStaleTotalsFromMalformedResponse(t *testing.T) {
 		t.Fatalf("malformed response classified as stale: %v", err)
 	}
 	header := protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), nil)
-	if err := fetch(append(header, totals...)); !errors.Is(err, daemon.ErrTranscriptTotalsMismatch) {
+	err := fetch(append(header, totals...))
+	if !errors.Is(err, daemon.ErrTranscriptTotalsMismatch) {
 		t.Fatalf("stale totals classified as %v", err)
+	}
+	var advertised *daemon.TranscriptTotalsError
+	if !errors.As(err, &advertised) || *advertised != (daemon.TranscriptTotalsError{Steps: 1}) {
+		t.Fatalf("mismatch did not carry the daemon's totals: %#v", err)
 	}
 }
 

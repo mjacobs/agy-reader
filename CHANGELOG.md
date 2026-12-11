@@ -35,6 +35,26 @@
 
 ### Fixed
 
+- `--watch` no longer logs a line every 30 seconds for each conversation
+  whose daemon serves an early copy of it. A daemon that loads a conversation
+  while another agy process, such as a headless run, is still writing it keeps
+  that copy, so each retry got the same answer; a batch of
+  headless runs once left 106 such conversations and about 20,000 journal
+  lines in four hours. The refusal now names this case (`daemon serves an
+  earlier copy of the saved trajectory`) and is logged once until the daemon
+  endpoint, the conversation, its sidecar or the profile changes. Watch still
+  retries it every 30 seconds, as before, so another daemon that has the whole
+  conversation is still found. The conversation stays unsynced until a daemon
+  returns the saved trajectory (agy-reader#fzpd).
+- `--watch` names and logs once an early daemon copy of a conversation large
+  enough to be fetched as a transcript (one whose executor metadata exceeds
+  the source budget). Before, its record-count refusal was logged again at
+  every 5-minute retry. When the daemon's totals differ from the source, the
+  reader now fetches the daemon's own transcript, within 5 seconds per watch
+  poll for all such checks, and labels
+  the refusal only if it is an earlier copy by the same rule as above. Later
+  retries of a reported copy skip that fetch. Retries, other daemons
+  and paired verification are unchanged (agy-reader#mez7).
 - `--watch` no longer exits after its idle timeout when a shared CLI server
   refuses one conversation with HTTP 401 and returns a stale copy of another
   that a standalone `agy` session then supplies. Before, the poll credited the

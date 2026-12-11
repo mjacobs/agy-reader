@@ -122,5 +122,8 @@ func (s *Snapshot) rpcSnapshot(raw []byte) (*Snapshot, Result) {
 	if current, ok := s.withoutLegacyModelChoices(); ok && proto.Equal(current.trajectory, incoming) {
 		return current, Result{Verified, ""}
 	}
+	if earlierDaemonCopy(s.trajectory, incoming) {
+		return nil, Result{Incomplete, StaleDaemonCopy}
+	}
 	return nil, Result{Incomplete, PersistedRPCMismatch}
 }

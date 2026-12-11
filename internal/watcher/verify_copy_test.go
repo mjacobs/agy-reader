@@ -21,6 +21,9 @@ func TestVerifyCopyRequiresPersistedContentMismatch(t *testing.T) {
 	if !canVerifyCopy(trajectory, stale) {
 		t.Fatal("stored-content mismatch should be recovered")
 	}
+	if !canVerifyCopy(trajectory, session.Unverified(completeness.Incomplete, completeness.StaleDaemonCopy)) {
+		t.Fatal("an earlier daemon copy should be recovered from a fresh daemon")
+	}
 	staleTranscript := fmt.Errorf("%w: %w", daemon.ErrRecovery, daemon.ErrTranscriptTotalsMismatch)
 	if !canVerifyCopy(trajectory, staleTranscript) || canVerifyCopy(trajectory, daemon.ErrRecovery) {
 		t.Fatal("only a record-count mismatch should make a failed transcript fetch recoverable")

@@ -674,6 +674,10 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		logger.Printf("watch: authentication failed; sync blocked, retrying discovery next tick (%v)", rejected)
 	}
 	poll := verified.BeginPoll()
+	// Checks that label early transcript copies share one budget per poll, so
+	// many large conversations behind a slow daemon delay the rest of the poll
+	// by at most this much (agy-reader#mez7).
+	earlyCopies := session.NewEarlyCopyBudget(earlyCopyPollBudget)
 	refusedUnread := 0
 	heldReader := heldSourceDigest
 	liveReader := liveSourceDigest
@@ -815,7 +819,11 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 				upToDate++
 				continue
 			}
-			traj, from, own, err = session.FetchCandidatesContext(ctx, client, root, s, pinned, discoverRecoveryConnections)
+			fetchCtx := session.WithEarlyCopyBudget(ctx, earlyCopies)
+			if held.reportedStaleCopy(s, endpoint) {
+				fetchCtx = session.SkipEarlyCopyCheck(ctx)
+			}
+			traj, from, own, err = session.FetchCandidatesContext(fetchCtx, client, root, s, pinned, discoverRecoveryConnections)
 		}
 		// answer is what the endpoint and credential in key got for this
 		// fetch, carrying its reply evidence (daemon.Served). A standalone
@@ -953,6 +961,10 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			} else if verifierFailed && held != nil && ctx.Err() == nil {
 				held.holdUntilRetry(s, endpoint, captureRetryDelay)
 				logger.Printf("watch: skip %s (%v); retrying isolated verification in %s unless its inputs change", s.CascadeID, err, captureRetryDelay)
+			} else if (staleDaemonCopy(err) || held.repeatsStaleCopy(s, endpoint, err)) && held != nil && ctx.Err() == nil {
+				if held.HoldStaleCopy(s, endpoint, err) {
+					logger.Printf("watch: skip %s (%v); retrying every %s without logging again until its source or daemon endpoint changes", s.CascadeID, err, staleCopyRetryDelay(err))
+				}
 			} else if mismatchedResponse(err) && held != nil && ctx.Err() == nil {
 				held.HoldMismatch(s, endpoint)
 				logger.Printf("watch: skip %s (%v); retrying in %s unless its source or daemon endpoint changes", s.CascadeID, err, mismatchRetryDelay)

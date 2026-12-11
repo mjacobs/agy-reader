@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/mjacobs/agy-reader/internal/completeness"
+	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/session"
 	"github.com/mjacobs/agy-reader/internal/vcache"
@@ -24,6 +25,10 @@ var refusalNow = time.Now
 const mismatchRetryDelay = 30 * time.Second
 const captureRetryDelay = 5 * time.Minute
 
+// earlyCopyPollBudget is the time one poll may spend labelling early
+// transcript copies. Tests shorten it.
+var earlyCopyPollBudget = 5 * time.Second
+
 type HeldRefusal struct {
 	RetryAt       time.Time // transient RPC mismatch; never an indefinite source refusal
 	Endpoint      string
@@ -39,6 +44,14 @@ type HeldRefusal struct {
 	LiveOpenFailed  bool
 	SourceFiles     vcache.Files
 	DigestMatchedAt time.Time
+	// StaleCopyLogged marks a mismatch hold for an earlier daemon copy whose
+	// refusal has been logged. When its deadline passes the entry stays, no
+	// longer holding, so that refusing the same copy again is not logged
+	// again. Any change that releases a hold also forgets the log.
+	StaleCopyLogged bool
+	// StaleTotals are the record totals of a logged early transcript copy; a
+	// later totals refusal repeats it only with the same totals.
+	StaleTotals daemon.TranscriptTotalsError
 }
 
 type SidecarState struct {
@@ -148,8 +161,14 @@ func (m RefusalMemo) holdsWith(s discovery.Session, endpoint string, readDigest,
 	}
 	if !held.RetryAt.IsZero() {
 		files, ok := vcache.SourceFingerprint(s.PBPath)
-		if (!held.MtimeOnlyRetry && (!ok || files != held.SourceFiles)) || !refusalNow().Before(held.RetryAt) {
+		if !held.MtimeOnlyRetry && (!ok || files != held.SourceFiles) {
 			delete(m, s.PBPath)
+			return false
+		}
+		if !refusalNow().Before(held.RetryAt) {
+			if !held.StaleCopyLogged {
+				delete(m, s.PBPath)
+			}
 			return false
 		}
 		return true
@@ -246,6 +265,68 @@ func (m RefusalMemo) holdUntilRetry(s discovery.Session, endpoint string, delay 
 		return
 	}
 	m[s.PBPath] = HeldRefusal{MtimeOnlyRetry: !ok, Endpoint: endpoint, Profile: completeness.ProfileForPath(s.PBPath), SourceModTime: s.ModTime, SidecarState: StatSidecar(s.SidecarPath), SourceFiles: files, RetryAt: refusalNow().Add(delay)}
+}
+
+// HoldStaleCopy holds an earlier daemon copy for as long as the refusal it
+// labels would be held: mismatchRetryDelay after a full-response mismatch,
+// captureRetryDelay after a transcript whose totals differed. Other daemons are
+// still tried on each fetch as before. It reports whether to log the refusal:
+// only the first time for this endpoint, source, sidecar and profile. A daemon
+// keeps an early copy, so without this a batch of early loads logged a line per
+// conversation every retry for as long as the daemon ran (agy-reader#fzpd,
+// agy-reader#mez7).
+func (m RefusalMemo) HoldStaleCopy(s discovery.Session, endpoint string, err error) (log bool) {
+	if m == nil {
+		return true
+	}
+	prev, seen := m[s.PBPath]
+	m.holdUntilRetry(s, endpoint, staleCopyRetryDelay(err))
+	held, ok := m[s.PBPath]
+	if !ok {
+		return true
+	}
+	held.StaleCopyLogged = true
+	var totals *daemon.TranscriptTotalsError
+	if errors.As(err, &totals) {
+		held.StaleTotals = *totals
+	}
+	m[s.PBPath] = held
+	return !seen || !prev.StaleCopyLogged
+}
+
+// reportedStaleCopy reports whether an early copy of s at endpoint has been
+// logged and nothing has changed since: its hold entry survives only then.
+func (m RefusalMemo) reportedStaleCopy(s discovery.Session, endpoint string) bool {
+	held, ok := m[s.PBPath]
+	return ok && held.StaleCopyLogged && held.Endpoint == endpoint
+}
+
+// repeatsStaleCopy reports whether err is a transcript totals refusal of an
+// early copy already reported for s at endpoint, with the same totals. The retry skipped the
+// labelling fetch (SkipEarlyCopyCheck), or that fetch was slow, so the
+// refusal arrives unlabelled; with the source, sidecar, profile and endpoint
+// unchanged it is taken as the same copy (agy-reader#mez7).
+func (m RefusalMemo) repeatsStaleCopy(s discovery.Session, endpoint string, err error) bool {
+	var totals *daemon.TranscriptTotalsError
+	return errors.As(err, &totals) && m.reportedStaleCopy(s, endpoint) && *totals == m[s.PBPath].StaleTotals
+}
+
+func staleDaemonCopy(err error) bool {
+	var transcriptErr *session.StaleTranscriptError
+	if errors.As(err, &transcriptErr) {
+		return true
+	}
+	var contentErr *session.CompletenessError
+	return errors.As(err, &contentErr) && contentErr.Result.State == completeness.Incomplete &&
+		contentErr.Result.Reason == completeness.StaleDaemonCopy
+}
+
+// staleCopyRetryDelay keeps the delay of the refusal an early copy labels.
+func staleCopyRetryDelay(err error) time.Duration {
+	if errors.Is(err, daemon.ErrRecovery) {
+		return captureRetryDelay
+	}
+	return mismatchRetryDelay
 }
 
 func mismatchedResponse(err error) bool {

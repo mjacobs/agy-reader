@@ -22,6 +22,17 @@ var ErrRecovery = errors.New("trajectory recovery failed")
 // disagree with the persisted transcript.
 var ErrTranscriptTotalsMismatch = errors.New("daemon trajectory totals differ from source")
 
+// TranscriptTotalsError is ErrTranscriptTotalsMismatch with the record totals
+// the daemon advertised, so a caller can fetch the daemon's own copy to say
+// how it differs.
+type TranscriptTotalsError struct {
+	Steps, Generators, Executors int
+}
+
+func (e *TranscriptTotalsError) Error() string { return ErrTranscriptTotalsMismatch.Error() }
+
+func (e *TranscriptTotalsError) Is(target error) bool { return target == ErrTranscriptTotalsMismatch }
+
 // ErrCredentialAccepted marks an error from a fetch in which a daemon reply
 // had already carried the conversation (ReplyEvidence), so the daemon accepted
 // the credential whatever the later request hit. The marked error keeps its
@@ -233,7 +244,7 @@ func headerCascadeID(header []byte) string {
 
 // transcriptHeader returns the trajectory without its list fields and the
 // number of step records it carried. When the totals differ from expected it
-// still returns them, with ErrTranscriptTotalsMismatch.
+// still returns them, with a *TranscriptTotalsError.
 func transcriptHeader(data []byte, expected [3]int) (header []byte, stepRecords int, err error) {
 	var trajectory []byte
 	var totals [3]int
@@ -271,6 +282,7 @@ func transcriptHeader(data []byte, expected [3]int) (header []byte, stepRecords 
 		return nil, 0, bad
 	}
 	mismatch := totals != expected
+	totalsErr := &TranscriptTotalsError{Steps: totals[0], Generators: totals[1], Executors: totals[2]}
 	// The dedicated RPCs supply complete step and generator lists. Executor
 	// records are outside the transcript representation.
 	header = []byte{}
@@ -278,7 +290,7 @@ func transcriptHeader(data []byte, expected [3]int) (header []byte, stepRecords 
 		n, t, k := protowire.ConsumeField(trajectory)
 		if k < 0 || (n == 2 || n == 3 || n == 9) && t != protowire.BytesType {
 			if mismatch {
-				return nil, 0, ErrTranscriptTotalsMismatch
+				return nil, 0, totalsErr
 			}
 			return nil, 0, bad
 		}
@@ -292,7 +304,7 @@ func transcriptHeader(data []byte, expected [3]int) (header []byte, stepRecords 
 		trajectory = trajectory[k:]
 	}
 	if mismatch {
-		return header, stepRecords, ErrTranscriptTotalsMismatch
+		return header, stepRecords, totalsErr
 	}
 	return header, stepRecords, nil
 }

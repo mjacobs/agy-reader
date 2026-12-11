@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mjacobs/agy-reader/internal/cache"
@@ -33,6 +34,21 @@ type CompletenessError struct {
 func (e *CompletenessError) Error() string {
 	return fmt.Sprintf("completeness %s: %s", e.Result.State, e.Result.Reason)
 }
+
+// StaleTranscriptError labels a transcript fetch whose totals differed from
+// the source because the daemon serves an earlier copy of the conversation
+// (completeness.StaleDaemonCopy). It only names the refusal: it wraps the
+// fetch's own error, so callers handle it as that error (a recovery failure)
+// in every other respect.
+type StaleTranscriptError struct {
+	Err error
+}
+
+func (e *StaleTranscriptError) Error() string {
+	return fmt.Sprintf("%v (%s)", e.Err, completeness.StaleDaemonCopy)
+}
+
+func (e *StaleTranscriptError) Unwrap() error { return e.Err }
 
 func Unverified(state completeness.State, reason string) error {
 	return &CompletenessError{Result: completeness.Result{State: state, Reason: reason}}
@@ -85,7 +101,11 @@ func fetchOnce(ctx context.Context, client *daemon.Client, s discovery.Session) 
 		if before.OmittedExecutors > 0 {
 			t, err := client.GetTranscript(ctx, id, raw, before.StepCount, before.GeneratorCount(), before.OmittedExecutors)
 			if err != nil {
-				return nil, fmt.Errorf("%w: %w", daemon.ErrRecovery, err)
+				err = fmt.Errorf("%w: %w", daemon.ErrRecovery, err)
+				if earlierTranscript(ctx, client, id, before, err) {
+					err = &StaleTranscriptError{Err: err}
+				}
+				return nil, err
 			}
 			return t, nil
 		}
@@ -129,6 +149,88 @@ func fetchOnce(ctx context.Context, client *daemon.Client, s discovery.Session) 
 	presentation.Verification = attestation
 	presentation.SourcePath = s.PBPath
 	return presentation, nil
+}
+
+type skipEarlyCopyCheckKey struct{}
+
+// SkipEarlyCopyCheck returns ctx telling Fetch not to fetch a daemon's
+// transcript to label a totals refusal as an early copy. Watch passes it once
+// it has reported the early copy, so later retries cost no extra fetch; it
+// then treats the unlabelled refusal as the same copy.
+func SkipEarlyCopyCheck(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipEarlyCopyCheckKey{}, true)
+}
+
+// earlyCopyCheckTimeout bounds the extra fetch that labels an early transcript
+// copy. It runs only for a caller that supplies an EarlyCopyBudget. Watch
+// fetches conversations one at a time, so a slow daemon must not hold up the
+// rest of the poll for a log label; past this budget the refusal is reported
+// unlabelled, as before.
+var earlyCopyCheckTimeout = 5 * time.Second
+
+// EarlyCopyBudget is the time a caller allows for early-copy checks across
+// several fetches, such as one watch poll. Each check takes at most what is
+// left, up to earlyCopyCheckTimeout, and returns what it did not use.
+type EarlyCopyBudget struct {
+	mu   sync.Mutex
+	left time.Duration
+}
+
+func NewEarlyCopyBudget(total time.Duration) *EarlyCopyBudget {
+	return &EarlyCopyBudget{left: total}
+}
+
+func (b *EarlyCopyBudget) take(most time.Duration) time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	d := min(most, b.left)
+	b.left -= d
+	return d
+}
+
+func (b *EarlyCopyBudget) refund(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.left += d
+}
+
+type earlyCopyBudgetKey struct{}
+
+// WithEarlyCopyBudget returns ctx whose early-copy checks share b.
+func WithEarlyCopyBudget(ctx context.Context, b *EarlyCopyBudget) context.Context {
+	return context.WithValue(ctx, earlyCopyBudgetKey{}, b)
+}
+
+// earlierTranscript reports whether a transcript fetch refused for its totals
+// met a daemon serving an earlier copy of the source. It fetches the daemon's
+// full transcript at the daemon's own totals and compares it with the source,
+// so the label rests on the same evidence as a full-response comparison. Like
+// that comparison it does not count generator records.
+func earlierTranscript(ctx context.Context, client *daemon.Client, id string, before *completeness.Snapshot, err error) bool {
+	var totals *daemon.TranscriptTotalsError
+	if !errors.As(err, &totals) || totals.Steps > before.StepCount || ctx.Value(skipEarlyCopyCheckKey{}) != nil {
+		return false
+	}
+	// Only a caller that supplied a budget wants the label: watch, for its
+	// log. A one-shot read keeps its whole deadline for the fetch it asked for
+	// and its cached fallback.
+	b, ok := ctx.Value(earlyCopyBudgetKey{}).(*EarlyCopyBudget)
+	if !ok || b == nil {
+		return false
+	}
+	limit := b.take(earlyCopyCheckTimeout)
+	start := time.Now()
+	defer func(granted time.Duration) { b.refund(granted - time.Since(start)) }(limit)
+	if limit <= 0 {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	t, err := client.GetTranscript(ctx, id, true, totals.Steps, totals.Generators, totals.Executors)
+	return err == nil && before.EarlierCopy(t.RawJSON)
 }
 
 // FetchRecover tries a finite scan of existing root-owned candidates

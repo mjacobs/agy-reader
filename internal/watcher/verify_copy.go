@@ -77,7 +77,8 @@ func canVerifyCopy(s discovery.Session, err error) bool {
 	}
 	var mismatch *session.CompletenessError
 	return errors.As(err, &mismatch) && !mismatch.BeforeRPC && mismatch.CaptureID == "" &&
-		mismatch.Result.State == completeness.Incomplete && mismatch.Result.Reason == completeness.PersistedRPCMismatch
+		mismatch.Result.State == completeness.Incomplete &&
+		(mismatch.Result.Reason == completeness.PersistedRPCMismatch || mismatch.Result.Reason == completeness.StaleDaemonCopy)
 }
 
 func verifyCopy(ctx context.Context, config verifierConfig, source discovery.Session) (*daemon.Trajectory, error) {
