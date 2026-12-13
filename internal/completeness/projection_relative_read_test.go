@@ -59,7 +59,7 @@ func TestRelativeRead1530Refusals(t *testing.T) {
 }
 
 func TestRelativeRead1530Profile(t *testing.T) {
-	previous, ok := strings.CutSuffix(Profile, "-relativeread1530")
+	previous, _, ok := strings.Cut(Profile, "-relativeread1530")
 	if !ok || !strings.HasSuffix(previous, "-clisearch1526") {
 		t.Fatal("missing relative read profile change")
 	}

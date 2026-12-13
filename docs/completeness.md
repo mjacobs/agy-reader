@@ -11,7 +11,7 @@ partial or same-step stale response.
 
 ## Supported representation
 
-Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530` supports SQLite
+Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530-rejected1530` supports SQLite
 `user_version=1`, the seven known tables and their exact columns, contiguous
 zero-based indices, and `step_format=0`. All persisted protobuf fields and enum
 values must be known, except the declared source-only fields below.
@@ -308,6 +308,22 @@ The refusal reported in `agy-reader#z0wh` (`unsupported 1.4.3 tool projection`)
 did not reproduce. Tests: `projection_taskkill_test.go`; each guard has its own
 refusal test (removing the 5000 ms pin, the command argument allow-list or the
 `manage_task` allow-list fails exactly one case).
+
+### Rejected reviews and plan-mode calls (agy 1.5.30)
+
+The `rejected1530` profile checks three resultless calls from the CLI. Each
+keeps the original tool arguments, status history and matching short and
+full errors. The reader checks each rejection independently of later retries.
+
+- A rejected `finish` stays generic. The captured review calls have one or
+  two findings, each missing `end_line`. The error must name each missing
+  property in order. The step goes from pending to invalid without a hook.
+- A denied `exit_plan_mode` stays generic. The single hook denial must
+  explain the error, and the retained call must repeat the nonempty plan.
+- An `edit_file` blocked by plan mode records an allow followed by a denial
+  with the plan-mode error. The ordinary response shows a failed
+  `CODE_ACTION` for the requested file. The retained call preserves the
+  ordered edits. Both denied calls go from pending to running to error.
 
 ### Hook-denied `read_file` and `manage_task`, and a late kill (agy 1.4.12)
 

@@ -1208,6 +1208,16 @@ func qualifyResultless(step, generic protoreflect.Message) (proto.Message, error
 		return nil, errors.New("unsupported generic wrapper")
 	}
 	tool, status := genericToolName(step), statusName(step)
+	switch tool {
+	case "finish":
+		if status == "CORTEX_STEP_STATUS_INVALID" {
+			return projectRejected1530(step, generic, tool)
+		}
+	case "exit_plan_mode", "edit_file":
+		if status == "CORTEX_STEP_STATUS_ERROR" && errorStartsWith(step, preToolHookDenial) {
+			return projectRejected1530(step, generic, tool)
+		}
+	}
 	if tool == "send_message" {
 		return nil, qualifyInvalidSendMessage149(step, generic)
 	}
