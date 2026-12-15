@@ -86,7 +86,10 @@ copy verifier always read the database live.
 
 How long a check is reused depends on how long the session had been quiet when
 it was checked, counted from the latest mtime or ctime of the database, a WAL or
-rollback journal with content, and the sidecar. A session that changed in the
+rollback journal with content, and the sidecar. A sidecar the watcher wrote
+itself, parent link included, does not count while it stays exactly as written,
+so an upgrade that rewrites every sidecar does not shorten reuse for
+conversations that have long been quiet. A session that changed in the
 last 20 minutes or so keeps a limit of four to five minutes. A quieter one is
 reused for a quarter of its quiet time: 15 minutes after an hour of quiet. The
 limit stops growing at five to six hours, reached after about a day of quiet,
@@ -98,7 +101,8 @@ could go unnoticed. ctime is set by the kernel and cannot be set back, so
 backdating a file's mtime cannot lengthen reuse. Entries are discarded
 across reboots or verification-profile/cache-format changes. Only full successful
 checks create entries; errors and incomplete results remain retryable. The cache
-contains paths, file metadata, and an optional `Read` diagnostic (`"private"` or
+contains paths, file metadata (including that of each sidecar the watcher
+wrote), and an optional `Read` diagnostic (`"private"` or
 `"live"`), not transcript content or credentials. It is
 written atomically with private permissions; missing or damaged cache files cause
 full checks, and write failures leave the watcher working with its memory cache.

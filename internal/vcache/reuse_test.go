@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -299,5 +300,124 @@ func TestSettledCountsEveryFilesCtime(t *testing.T) {
 	missing.WAL = File{}
 	if !Settled(missing, at) {
 		t.Fatal("a missing WAL kept settled files from being remembered")
+	}
+}
+
+// A sidecar the watcher has just written does not make a long-quiet session
+// look recently changed (agy-reader#mfkv): after an upgrade rewrites every
+// sidecar, each check is still reused for hours. A sidecar that anything else
+// changed, or a source that changed, keeps the short limit. A mtime in the
+// future stands in for the later change, since nothing can set ctime back.
+func TestReuseAfterOwnSidecarWrite(t *testing.T) {
+	const quiet = 30 * time.Hour
+	for _, tc := range []struct {
+		name            string
+		record, restart bool
+		recheckRestart  bool                             // restart again between the two checks
+		touch           func(s discovery.Session) string // changed after the write
+		long            bool
+	}{
+		{name: "own write", record: true, long: true},
+		{name: "own write, after a restart", record: true, restart: true, long: true},
+		{name: "own write, restart after its check", record: true, recheckRestart: true, long: true},
+		{name: "write by something else"},
+		{name: "own write, then changed by something else", record: true, touch: func(s discovery.Session) string { return s.SidecarPath }},
+		{name: "own write, source changed", record: true, touch: func(s discovery.Session) string { return s.PBPath }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, s, c := dummyFixture(t)
+			written := time.Now().Add(quiet)
+			if err := os.Chtimes(s.SidecarPath, written, written); err != nil {
+				t.Fatal(err)
+			}
+			if tc.record {
+				c.RecordWrite(s)
+			}
+			changed := written
+			if tc.touch != nil {
+				changed = written.Add(time.Second)
+				if err := os.Chtimes(tc.touch(s), changed, changed); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.restart {
+				if err := c.Save(); err != nil {
+					t.Fatal(err)
+				}
+				c = openSettled(dir, filepath.Dir(filepath.Dir(c.path)))
+			}
+			checkedAt := changed.Add(time.Minute)
+			if lookupAt(t, c, s, checkedAt) {
+				t.Fatal("first lookup reused")
+			}
+			if tc.recheckRestart {
+				if err := c.Save(); err != nil {
+					t.Fatal(err)
+				}
+				raw, err := os.ReadFile(c.path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// A path repeated for its write could push a large store's
+				// file past the size Open reads (agy-reader#fvw7).
+				if n := strings.Count(string(raw), s.PBPath); n != 1 {
+					t.Fatalf("saved cache names the source %d times, want 1: %s", n, raw)
+				}
+				c = openSettled(dir, filepath.Dir(filepath.Dir(c.path)))
+			}
+			if !lookupAt(t, c, s, checkedAt.Add(Lifetime(s.PBPath)-time.Second)) {
+				t.Fatal("not reused within the short limit")
+			}
+			if got := lookupAt(t, c, s, checkedAt.Add(time.Hour)); got != tc.long {
+				t.Fatalf("reused an hour after the check = %v, want %v", got, tc.long)
+			}
+			// The long limit still ends, and the next check gets it again: the
+			// write is remembered past the result it was recorded for.
+			if tc.long {
+				next := checkedAt.Add(MaxLifetime)
+				if lookupAt(t, c, s, next) {
+					t.Fatal("reused past the longest limit")
+				}
+				if !lookupAt(t, c, s, next.Add(time.Hour)) {
+					t.Fatal("second check not reused an hour later")
+				}
+			}
+		})
+	}
+}
+
+// A second own write after the check, as when a parent link is added later, is
+// remembered across a restart too (agy-reader#kc2t).
+func TestOwnWriteAfterCheckSurvivesRestart(t *testing.T) {
+	dir, s, c := dummyFixture(t)
+	c.RecordWrite(s)
+	lookupAt(t, c, s, settledNow())
+	if !c.entries[s.PBPath].OwnWrite {
+		t.Fatal("check not stored as covering an own write")
+	}
+	later := time.Now().Add(30 * time.Hour)
+	if err := os.Chtimes(s.SidecarPath, later, later); err != nil {
+		t.Fatal(err)
+	}
+	c.RecordWrite(s)
+	if err := c.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if c = openSettled(dir, filepath.Dir(filepath.Dir(c.path))); !c.OwnsSidecar(s) {
+		t.Fatal("restart forgot the later own write")
+	}
+}
+
+// A remembered write goes when its session does.
+func TestPruneForgetsOwnWrites(t *testing.T) {
+	_, s, c := dummyFixture(t)
+	c.RecordWrite(s)
+	c.Prune([]discovery.Session{s})
+	if len(c.written) != 1 {
+		t.Fatalf("pruned the write of a present session: %v", c.written)
+	}
+	c.Prune(nil)
+	if len(c.written) != 0 {
+		t.Fatalf("kept the write of a missing session: %v", c.written)
 	}
 }

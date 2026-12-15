@@ -626,7 +626,22 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		if synced == 0 {
 			return
 		}
-		if report, err := ReconcileParentLinks(filepath.Join(root, "conversations"), logger.Writer()); err != nil {
+		// A link added to a sidecar this watcher wrote leaves it this
+		// watcher's own (agy-reader#hvee). One anything else wrote does not
+		// become so by being stamped.
+		own := map[string]discovery.Session{}
+		for _, s := range sessions {
+			if verified.OwnsSidecar(s) {
+				own[filepath.Clean(s.SidecarPath)] = s
+			}
+		}
+		report, err := ReconcileParentLinks(filepath.Join(root, "conversations"), logger.Writer())
+		for _, path := range report.StampedPaths {
+			if s, ok := own[filepath.Clean(path)]; ok {
+				verified.RecordWrite(s)
+			}
+		}
+		if err != nil {
 			logger.Printf("watch: parent-link resolution failed: %v", err)
 		} else if report.Stamped > 0 {
 			logger.Printf("watch: stamped %d parent link(s)", report.Stamped)
@@ -1008,10 +1023,17 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		if ctx.Err() != nil {
 			return
 		}
-		if err := cache.WriteVerified(s.SidecarPath, traj, s.ModTime); err != nil {
+		ours := verified.OwnsSidecar(s)
+		replaced, err := cache.ReplaceVerified(s.SidecarPath, traj, s.ModTime)
+		if err != nil {
 			logger.Printf("watch: write sidecar %s failed: %v", s.SidecarPath, err)
 			failed++
 			continue
+		}
+		// A sidecar that already held this content stays whoever's it was: a
+		// manual sync may have written it during the fetch.
+		if replaced || ours {
+			verified.RecordWrite(s)
 		}
 		size := SidecarSize(s.SidecarPath)
 		logger.Printf("synced %s (%d steps, %dKB) [%s]%s", s.CascadeID, len(traj.Steps), size/1024, reason, session.VerifiedNote(traj))

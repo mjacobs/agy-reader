@@ -15,9 +15,11 @@ import (
 
 	"github.com/mjacobs/agy-reader/internal/cache"
 	"github.com/mjacobs/agy-reader/internal/daemon"
+	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/session"
 	"github.com/mjacobs/agy-reader/internal/subagent"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
+	"github.com/mjacobs/agy-reader/internal/vcache"
 )
 
 // The coordinator asks for progress before the worker replies. Each round
@@ -130,4 +132,76 @@ func TestParentMetadataEditsLeaveStaleSessionStale(t *testing.T) {
 		t.Fatalf("clear: %v, %v", changed, err)
 	}
 	assertStale()
+}
+
+// Adding a missing parent link to a sidecar the watcher wrote leaves it the
+// watcher's own, so a quiet child keeps the long reuse limit (agy-reader#hvee).
+// A sidecar that a manual sync wrote during the watcher's fetch, with the same
+// content, does not become the watcher's.
+func TestOwnSidecarSurvivesParentLinkButNotManualSync(t *testing.T) {
+	const parent = "11111111-1111-4111-8111-111111111111"
+	const child = "22222222-2222-4222-8222-222222222222"
+	root := t.TempDir()
+	dir := filepath.Join(root, "conversations")
+	raws := map[string][]byte{
+		parent: []byte(`{"cascadeId":"` + parent + `","metadata":{},"steps":[{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","invokeSubagent":{"results":[{"conversationId":"` + child + `"}]}}]}`),
+		child:  []byte(`{"cascadeId":"` + child + `","metadata":{},"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"hi"}}]}`),
+	}
+	session := func(id string) discovery.Session {
+		return mkSession(id, filepath.Join(dir, id+".pb"), filepath.Join(dir, id+".trajectory.json"), time.Now())
+	}
+	for id, raw := range raws {
+		testfixture.LegacySource(t, filepath.Join(dir, id+".pb"), raw)
+	}
+	// manual, once set, is what a manual sync writes during the parent's fetch.
+	var manual atomic.Pointer[[]byte]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/LoadTrajectory") {
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		var req daemon.GetCascadeTrajectoryRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if raw := manual.Load(); raw != nil && req.CascadeID == parent {
+			if err := os.WriteFile(filepath.Join(dir, parent+".trajectory.json"), *raw, 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+		_, _ = w.Write(append(append([]byte(`{"trajectory":`), raws[req.CascadeID]...), '}'))
+	}))
+	defer srv.Close()
+	client := daemon.NewClient(srv.URL)
+	var logs bytes.Buffer
+	verified := vcache.Open(root, t.TempDir(), "test-boot")
+	tick := func(want int) {
+		t.Helper()
+		if synced, _, _, failed, _ := WatchTickCachedPolicy(t.Context(), client, root, log.New(&logs, "", 0), new(int), true, nil, verified); synced != want || failed != 0 {
+			t.Fatalf("synced=%d failed=%d, want %d synced\n%s", synced, failed, want, logs.String())
+		}
+	}
+	tick(2)
+	traj, err := cache.Read(session(child).SidecarPath)
+	if err != nil || traj.StampedParentCascadeID() != parent {
+		t.Fatalf("child not stamped with its parent: %v\n%s", err, logs.String())
+	}
+	for _, id := range []string{parent, child} {
+		if !verified.OwnsSidecar(session(id)) {
+			t.Errorf("sidecar of %s is not the watcher's own after its sync", id)
+		}
+	}
+	sidecar, err := os.ReadFile(session(parent).SidecarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(session(parent).SidecarPath); err != nil {
+		t.Fatal(err)
+	}
+	manual.Store(&sidecar)
+	tick(1)
+	if verified.OwnsSidecar(session(parent)) {
+		t.Errorf("a manual sync's sidecar counts as the watcher's own\n%s", logs.String())
+	}
 }

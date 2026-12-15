@@ -81,7 +81,10 @@ type Cache struct {
 	// the watcher's credential (agy-reader#mcfe), when a stale conversation
 	// cannot be synced anyway and checking it again would only cost CPU. Being
 	// in memory, it needs no boot identifier and works where none exists.
-	stale             map[string]Files
+	stale map[string]Files
+	// written remembers each sidecar this watcher wrote and verified, so that
+	// its own write does not count as a change to the session (RecordWrite).
+	written           map[string]File
 	dirty             bool
 	now               func() time.Time
 	reused, checked   int
@@ -109,12 +112,18 @@ type Entry struct {
 	Files     Files
 	CheckedAt time.Time
 	Read      string `json:",omitempty"`
+	// OwnWrite says that the watcher wrote Files.Sidecar itself (RecordWrite).
+	OwnWrite bool `json:",omitempty"`
 }
 
 type DiskCache struct {
 	Version             int
 	Profile, Boot, Root string
 	Entries             map[string]Entry
+	// Written holds the watcher's own sidecar writes that no entry marks with
+	// OwnWrite, so nearly every path is stored once and the file stays about as
+	// small as it was without them. It is newer than an entry for the same path.
+	Written map[string]File `json:",omitempty"`
 }
 
 func New(root string) *Cache {
@@ -133,6 +142,7 @@ func Open(root, dir, boot string) *Cache {
 		entries:   make(map[string]Entry),
 		deferrals: make(map[string]int),
 		stale:     make(map[string]Files),
+		written:   make(map[string]File),
 		now:       time.Now,
 	}
 	if err != nil || dir == "" || boot == "" {
@@ -153,6 +163,14 @@ func Open(root, dir, boot string) *Cache {
 	}
 	if disk.Entries != nil {
 		c.entries = disk.Entries
+	}
+	if disk.Written != nil {
+		c.written = disk.Written
+	}
+	for path, entry := range c.entries {
+		if _, newer := c.written[path]; entry.OwnWrite && !newer {
+			c.written[path] = entry.Files.Sidecar
+		}
 	}
 	return c
 }
@@ -263,7 +281,8 @@ func ReuseLimit(path string, files Files, checkedAt time.Time) time.Duration {
 }
 
 // changedAt returns when the files holding the session's content last changed:
-// the source, a WAL or rollback journal with content, and the sidecar. Each
+// the source, a WAL or rollback journal with content, and the sidecar (which
+// the cache leaves out when the watcher itself wrote it, withoutOwnWrite). Each
 // counts the later of its mtime and ctime. Only the kernel sets ctime, to the
 // current time, so a timestamp set back with utimes cannot lengthen reuse. An
 // empty WAL or journal holds no content; SQLite creates and truncates them as
@@ -887,7 +906,7 @@ func (p *Poll) LiveSourceDigest(path string) (string, error) {
 func (c *Cache) lookupEntry(path string, before Files, ok bool, now time.Time) bool {
 	if entry, found := c.entries[path]; found {
 		age := now.Sub(entry.CheckedAt)
-		if ok && reusable(before) && entry.Files == before && !entry.CheckedAt.IsZero() && age >= 0 && age < ReuseLimit(path, entry.Files, entry.CheckedAt) {
+		if ok && reusable(before) && entry.Files == before && !entry.CheckedAt.IsZero() && age >= 0 && age < ReuseLimit(path, c.withoutOwnWrite(path, entry.Files), entry.CheckedAt) {
 			c.reused++
 			return true
 		}
@@ -897,13 +916,56 @@ func (c *Cache) lookupEntry(path string, before Files, ok bool, now time.Time) b
 	return false
 }
 
+// RecordWrite remembers the sidecar of s as it is now, just after the watcher
+// wrote it from a response verified against the source. While the sidecar stays
+// exactly that file, its write does not count towards quiet time, so rewriting
+// every sidecar after an upgrade does not bring a full check of every unchanged
+// session every few minutes for hours (agy-reader#mfkv). It is no verification
+// result: the next poll still checks s in full. Any later change to the
+// sidecar counts again, unless the watcher made it and recorded it too.
+func (c *Cache) RecordWrite(s discovery.Session) {
+	if c == nil {
+		return
+	}
+	file, ok := statFile(s.SidecarPath, true)
+	if !ok {
+		delete(c.written, s.PBPath)
+	} else {
+		c.written[s.PBPath] = file
+	}
+	c.dirty = true
+}
+
+// OwnsSidecar reports whether the sidecar of s is still exactly the file that
+// RecordWrite last remembered.
+func (c *Cache) OwnsSidecar(s discovery.Session) bool {
+	if c == nil {
+		return false
+	}
+	own, ok := c.written[s.PBPath]
+	if !ok {
+		return false
+	}
+	file, ok := statFile(s.SidecarPath, true)
+	return ok && file == own
+}
+
+// withoutOwnWrite returns files as ReuseLimit should see them: without the
+// sidecar when it is still the one the watcher wrote.
+func (c *Cache) withoutOwnWrite(path string, files Files) Files {
+	if own, ok := c.written[path]; ok && own == files.Sidecar {
+		files.Sidecar = File{}
+	}
+	return files
+}
+
 func (c *Cache) storeEntry(s discovery.Session, before Files, ok bool, now time.Time, readMode string) {
 	if !ok {
 		return
 	}
 	after, stable := Fingerprint(s)
 	if stable && before == after && reusable(after) && Settled(before, now) {
-		c.entries[s.PBPath] = Entry{Files: after, CheckedAt: now, Read: readMode}
+		c.entries[s.PBPath] = Entry{Files: after, CheckedAt: now, Read: readMode, OwnWrite: c.written[s.PBPath] == after.Sidecar}
 		c.dirty = true
 	}
 }
@@ -1034,6 +1096,12 @@ func (c *Cache) Prune(sessions []discovery.Session) {
 			c.dirty = true
 		}
 	}
+	for path := range c.written {
+		if !present[path] {
+			delete(c.written, path)
+			c.dirty = true
+		}
+	}
 	for path := range c.deferrals {
 		if !present[path] {
 			delete(c.deferrals, path)
@@ -1061,7 +1129,13 @@ func (c *Cache) Save() error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	disk := DiskCache{Version: Version, Profile: cacheProfile, Boot: c.boot, Root: c.root, Entries: c.entries}
+	written := make(map[string]File)
+	for path, file := range c.written {
+		if entry := c.entries[path]; !entry.OwnWrite || entry.Files.Sidecar != file {
+			written[path] = file
+		}
+	}
+	disk := DiskCache{Version: Version, Profile: cacheProfile, Boot: c.boot, Root: c.root, Entries: c.entries, Written: written}
 	if err := json.NewEncoder(f).Encode(disk); err != nil {
 		f.Close()
 		return err

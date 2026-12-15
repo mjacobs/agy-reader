@@ -35,6 +35,13 @@
 
 ### Fixed
 
+- `--watch` no longer re-checks every unchanged conversation again and again
+  for about a day after an upgrade that changes the verification rules. Such
+  an upgrade rewrites every sidecar, and the watcher took its own writes for
+  recent activity, so each conversation got the short reuse limit. On a store
+  of about 1,250 conversations that averaged 0.8 of a core for the first 3 h
+  41 min. The watcher's own writes no longer count; a changed source, or a
+  sidecar changed by anything else, still does (agy-reader#mfkv).
 - Sync and offline export now keep conversations where agy rejected a
   `read_file` call for a bare filename such as `notes.txt`. The failed read
   and its error remain visible alongside any successful retry.

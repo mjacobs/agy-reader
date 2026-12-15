@@ -70,11 +70,19 @@ func Write(sidecarPath string, t *daemon.Trajectory) error {
 // leaves the source newer than the sidecar, so the next tick still sees the
 // session as stale and picks up the missing turn.
 func WriteVerified(sidecarPath string, t *daemon.Trajectory, verifiedAt time.Time) error {
+	_, err := ReplaceVerified(sidecarPath, t, verifiedAt)
+	return err
+}
+
+// ReplaceVerified is WriteVerified that also reports whether it published a new
+// file. It is false when the sidecar already held this content, which some
+// other process may have written.
+func ReplaceVerified(sidecarPath string, t *daemon.Trajectory, verifiedAt time.Time) (replaced bool, err error) {
 	if t == nil {
-		return errors.New("cache: nil trajectory")
+		return false, errors.New("cache: nil trajectory")
 	}
 	if t.FromCache {
-		return errors.New("cache: cached fallback was not reverified; sidecar unchanged")
+		return false, errors.New("cache: cached fallback was not reverified; sidecar unchanged")
 	}
 	sourcePath := t.SourcePath
 	if sourcePath == "" {
@@ -85,7 +93,7 @@ func WriteVerified(sidecarPath string, t *daemon.Trajectory, verifiedAt time.Tim
 				sourcePath = candidate
 				break
 			} else if !errors.Is(err, fs.ErrNotExist) {
-				return err
+				return false, err
 			}
 		}
 	}
@@ -94,10 +102,10 @@ func WriteVerified(sidecarPath string, t *daemon.Trajectory, verifiedAt time.Tim
 		defer cancel()
 		snapshot, err := completeness.ReadSyncSnapshot(ctx, sourcePath)
 		if err != nil {
-			return fmt.Errorf("cache: completeness unknown: %w", err)
+			return false, fmt.Errorf("cache: completeness unknown: %w", err)
 		}
 		if result := snapshot.CheckAttestation(t.RawJSON, t.Verification); result.State != completeness.Verified {
-			return fmt.Errorf("cache: completeness %s: %s", result.State, result.Reason)
+			return false, fmt.Errorf("cache: completeness %s: %s", result.State, result.Reason)
 		}
 	}
 
@@ -108,13 +116,13 @@ func WriteVerified(sidecarPath string, t *daemon.Trajectory, verifiedAt time.Tim
 		// particular, large JSON numbers never pass through float64.
 		var top map[string]json.RawMessage
 		if err := json.Unmarshal(t.RawJSON, &top); err != nil {
-			return fmt.Errorf("cache: invalid raw trajectory: %w", err)
+			return false, fmt.Errorf("cache: invalid raw trajectory: %w", err)
 		}
 		if !completeness.ObjectKeysUnique(t.RawJSON) {
-			return errors.New("cache: raw trajectory contains duplicate JSON object keys")
+			return false, errors.New("cache: raw trajectory contains duplicate JSON object keys")
 		}
 		if top == nil {
-			return errors.New("cache: raw trajectory is not an object")
+			return false, errors.New("cache: raw trajectory is not an object")
 		}
 		data = append([]byte(nil), t.RawJSON...)
 		if len(data) == 0 || data[len(data)-1] != '\n' {
@@ -124,23 +132,23 @@ func WriteVerified(sidecarPath string, t *daemon.Trajectory, verifiedAt time.Tim
 		var err error
 		data, err = json.MarshalIndent(t, "", "  ")
 		if err != nil {
-			return fmt.Errorf("encode sidecar: %w", err)
+			return false, fmt.Errorf("encode sidecar: %w", err)
 		}
 		// json.RawMessage fields keep repeated keys; refuse them as the raw
 		// branch does, so the file passes the parent-link updater's check.
 		if !completeness.ObjectKeysUnique(data) {
-			return errors.New("cache: trajectory contains duplicate JSON object keys")
+			return false, errors.New("cache: trajectory contains duplicate JSON object keys")
 		}
 		data = append(data, '\n')
 	}
-	data, err := preserveReaderMetadata(sidecarPath, data)
+	data, err = preserveReaderMetadata(sidecarPath, data)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if t.Verification != nil {
 		var top map[string]json.RawMessage
 		if err := json.Unmarshal(data, &top); err != nil {
-			return err
+			return false, err
 		}
 		reader := map[string]json.RawMessage{}
 		if raw := top["agyReader"]; len(raw) > 0 && string(raw) != "null" {
@@ -155,39 +163,39 @@ func WriteVerified(sidecarPath string, t *daemon.Trajectory, verifiedAt time.Tim
 		}
 		reader["completeness"], err = json.Marshal(t.Verification)
 		if err != nil {
-			return err
+			return false, err
 		}
 		top["agyReader"], err = json.Marshal(reader)
 		if err != nil {
-			return err
+			return false, err
 		}
 		data, err = json.MarshalIndent(top, "", "  ")
 		if err != nil {
-			return err
+			return false, err
 		}
 		data = append(data, '\n')
 	}
 	_, rewrote, err := writeAtomic(sidecarPath, data, verifiedAt)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// Replacement files already carry verifiedAt before they become visible.
 	// Equal content (including permission-only repairs) advances freshness
 	// in place, but never rewinds an existing newer verification stamp.
 	if rewrote {
-		return nil
+		return true, nil
 	}
 	info, err := os.Stat(sidecarPath)
 	if err != nil {
-		return fmt.Errorf("stat written sidecar: %w", err)
+		return false, fmt.Errorf("stat written sidecar: %w", err)
 	}
 	if !verifiedAt.After(info.ModTime()) {
-		return nil
+		return false, nil
 	}
 	if err := os.Chtimes(sidecarPath, verifiedAt, verifiedAt); err != nil {
-		return fmt.Errorf("stamp sidecar mtime: %w", err)
+		return false, fmt.Errorf("stamp sidecar mtime: %w", err)
 	}
-	return nil
+	return false, nil
 }
 
 // preserveReaderMetadata carries the reader-owned namespace forward when a

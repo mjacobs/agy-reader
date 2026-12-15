@@ -276,3 +276,55 @@ func TestExpiredPrivateSnapshotLeavesEmptyWALAndIndexUntouched(t *testing.T) {
 		t.Fatalf("expired empty-WAL+shm stats = (%d,%d,%d,%d), want (0,1,1,0)", reused, checked, priv, def)
 	}
 }
+
+// The watcher's own sidecar write does not shorten reuse for a conversation
+// whose source has long been quiet (agy-reader#mfkv). The same sidecar touched
+// by anything else keeps the short limit.
+func TestOwnSidecarWriteKeepsLongReuse(t *testing.T) {
+	for _, touched := range []bool{false, true} {
+		t.Run(map[bool]string{false: "own write", true: "touched afterwards"}[touched], func(t *testing.T) {
+			root, s, _ := completeFixture(t)
+			d := newPayloadDaemon(t, completePayload("current"))
+			var logs bytes.Buffer
+			w := heldWatcher(t, root, d.URL, &logs)
+			w.Verification = vcache.Open(root, t.TempDir(), "test-boot")
+			// The sync stamps the sidecar with the source's mtime, so a source
+			// dated ahead for that tick leaves a sidecar written 30 hours after
+			// the source's last change.
+			written := time.Now().Add(30 * time.Hour)
+			if err := os.Chtimes(s.PBPath, written, written); err != nil {
+				t.Fatal(err)
+			}
+			if synced, _, _, _, _ := WatchTickCachedPolicy(t.Context(), w.Client, root, w.Logger, new(int), true, nil, w.Verification); synced != 1 {
+				t.Fatalf("synced %d conversations, want 1\n%s", synced, logs.String())
+			}
+			if err := os.Chtimes(s.PBPath, time.Now(), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if info, err := os.Stat(s.SidecarPath); err != nil || !info.ModTime().Equal(written) {
+				t.Fatalf("sidecar not stamped with the write time %v: %v, %v", written, info, err)
+			}
+			if touched {
+				written = written.Add(time.Second)
+				if err := os.Chtimes(s.SidecarPath, written, written); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now := written.Add(time.Minute)
+			w.Verification.SetNow(func() time.Time { return now })
+			w.Tick()
+			if reused, checked := w.Verification.Stats(); reused != 0 || checked != 1 {
+				t.Fatalf("tick after the sync: %d reused, %d checked\n%s", reused, checked, logs.String())
+			}
+			now = now.Add(time.Hour)
+			w.Tick()
+			wantReused := 1
+			if touched {
+				wantReused = 0
+			}
+			if reused, checked := w.Verification.Stats(); reused != wantReused || checked != 1-wantReused {
+				t.Fatalf("an hour later: %d reused, %d checked, want %d reused\n%s", reused, checked, wantReused, logs.String())
+			}
+		})
+	}
+}

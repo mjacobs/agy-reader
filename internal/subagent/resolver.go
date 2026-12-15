@@ -80,6 +80,8 @@ type BackfillReport struct {
 	Unchanged   int
 	Unresolved  int
 	Diagnostics []Diagnostic
+	// StampedPaths lists the sidecars that Stamped counts.
+	StampedPaths []string
 }
 
 type corpusEntry struct {
@@ -234,6 +236,7 @@ func BackfillWithOptions(dir string, logw io.Writer, opts BackfillOptions) (Back
 		}
 		if changed {
 			report.Stamped++
+			report.StampedPaths = append(report.StampedPaths, entry.path)
 		} else {
 			report.Unchanged++
 		}
