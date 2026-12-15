@@ -388,7 +388,13 @@ func TestDoneDaemonAndBypassCommands1523(t *testing.T) {
 		shown := desktopTrajectory236(t, runCommandShownStep(src, runBody))
 		requireOfflineMatchesRPC(t, snapshot1216(t, raw), raw, shown)
 
-		badWait := strings.ReplaceAll(raw, "10000", "5000")
+		// 500 and 5000 ms waits are presented as asked; the response must agree.
+		for _, wait := range []string{"500", "5000"} {
+			other := strings.ReplaceAll(raw, "10000", wait)
+			require1216(t, snapshot1216(t, other), other, strings.ReplaceAll(shown, "10000", wait), Verified)
+			require1216(t, snapshot1216(t, other), other, replace1216(t, strings.ReplaceAll(shown, "10000", wait), `"waitMsBeforeAsync":"`+wait+`"`, `"waitMsBeforeAsync":"10000"`), Incomplete)
+		}
+		badWait := strings.ReplaceAll(raw, "10000", "7000")
 		require1216(t, snapshot1216(t, badWait), badWait, shown, Unknown)
 	}
 
@@ -610,6 +616,29 @@ func TestFailedMCPAndSendMessage1523(t *testing.T) {
 			})
 		}
 		require1216(t, s, raw, replace1216(t, raw, `hello`, `changed`), Incomplete)
+
+		// agy 1.5.31 saves the same failure without a result.
+		delete(step["generic"].(map[string]any), "result")
+		raw = desktopTrajectory236(t, step)
+		s = snapshot1216(t, raw)
+		requireOfflineMatchesRPC(t, s, raw, raw)
+		for name, change := range map[string][2]string{
+			"another error":  {`missing-child\" not found`, `missing-child\" is busy`},
+			"Priority arg":   {`"Recipient":"missing-child"`, `"Priority":"high","Recipient":"missing-child"`},
+			"extra hook":     {`"toolSource":`, `"preToolHookResults":[{"decision":"allow"}],"toolSource":`},
+			"invalid status": {`"status":"CORTEX_STEP_STATUS_ERROR"`, `"status":"CORTEX_STEP_STATUS_INVALID"`},
+			"extra field":    {`"generic":`, `"taskDetails":{"id":"fixture/task-1"},"generic":`},
+		} {
+			t.Run("refuse without result/"+name, func(t *testing.T) {
+				bad := strings.ReplaceAll(raw, change[0], change[1])
+				if bad == raw {
+					t.Fatalf("mutation %q did not apply", name)
+				}
+				require1216(t, snapshot1216(t, bad), bad, bad, Unknown)
+			})
+		}
+		require1216(t, s, raw, replace1216(t, raw, `hello`, `changed`), Incomplete)
+		require1216(t, s, raw, replace1216(t, raw, `"shortError":"recipient \"missing-child\" not found"`, `"shortError":"changed"`), Incomplete)
 	})
 }
 

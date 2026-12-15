@@ -220,15 +220,6 @@ func TestFrontmatter150Refusals(t *testing.T) {
 		{"folded indentation 4", folded, blockLines(func(l string) string { return "  " + l }), false},
 		{"folded indentation 1", folded, blockLines(func(l string) string { return l[1:] }), false},
 		{"literal indentation 4", frontmatter150Literal, blockLines(func(l string) string { return "  " + l }), false},
-		{"literal without blank lines", frontmatter150Literal, func(lines []string) []string {
-			var out []string
-			for _, l := range lines {
-				if l != "" {
-					out = append(out, l)
-				}
-			}
-			return out
-		}, false},
 		{"single-line folded block", folded, func(lines []string) []string {
 			return append(append([]string{}, lines[:4]...), lines[len(lines)-1])
 		}, false},

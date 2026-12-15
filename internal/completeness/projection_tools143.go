@@ -356,9 +356,21 @@ func qualifiedTimer1510(step, generic, result, payload protoreflect.Message) boo
 			return false
 		}
 	}
+	// Timers saved since December 2026 open their result with the time they
+	// ran. A fired timer's result holds nothing else.
+	text := tool143Get(result, "result").String()
+	body, measured := savedDurationBody2401(step, text)
+	if measured {
+		text = body
+	}
 	early := statusName(step) == "CORTEX_STEP_STATUS_DONE" && tool143Get(payload, "outcome").String() == "cancelled_early"
 	if early && !step.Has(step.Descriptor().Fields().ByName("task_details")) {
-		body, ok := timestampedBody159(tool143Get(result, "result").String())
+		// agy 1.5.31 saves the same sentence without timestamp lines, and
+		// text has any duration line removed.
+		body, ok := timestampedBody159(text)
+		if !ok {
+			body, ok = text, true
+		}
 		condition, _ := genericArg(generic, "TimerCondition")
 		sender := tool143Get(payload, "cancelled_by").String()
 		if ok && sender != "" && sender == condition && body == "Wait cancelled (task "+sender+" has already finished)." {
@@ -378,7 +390,7 @@ func qualifiedTimer1510(step, generic, result, payload protoreflect.Message) boo
 		condition, _ := genericArg(generic, "TimerCondition")
 		want := "Timer cancelled early: its early-termination condition (" + condition + ") was met by a message from " + sender + "."
 		return sender != "" && condition != "" && onlyFields(payload, fieldSet("mode", "outcome", "cancelled_by")) &&
-			tool143Get(result, "result").String() == want
+			text == want
 	}
 	switch statusName(step) {
 	case "CORTEX_STEP_STATUS_DONE":
@@ -387,8 +399,11 @@ func qualifiedTimer1510(step, generic, result, payload protoreflect.Message) boo
 		}
 		switch tool143Get(payload, "outcome").String() {
 		case "cancelled":
-			return tool143Get(result, "result").String() == "Wait cancelled."
+			return text == "Wait cancelled."
 		case "fired":
+			if measured {
+				return text == "" && onlyFields(result, fieldSet("result", "full_output_uri", "payload", "step_render_info"))
+			}
 			return onlyFields(result, fieldSet("payload", "step_render_info"))
 		default:
 			return false
@@ -476,7 +491,9 @@ func overwrite1411(generic, step, payload protoreflect.Message, tool, path strin
 	arg, _ := genericArg(generic, "Path")
 	if appendValue, ok := genericArg(generic, "Append"); ok {
 		return tool == "write_file" && arg == path && appendValue == "true" &&
-			exactGenericArgs(step, generic, "Path", "Content", "Append")
+			(exactGenericArgs(step, generic, "Path", "Content", "Append") ||
+				// Antigravity desktop appends to an artifact with its metadata.
+				exactGenericArgs(step, generic, "Path", "Content", "Append", "ArtifactMetadata"))
 	}
 	value, _ := genericArg(generic, "Overwrite")
 	return tool == "write_file" && arg == path && value == "true" &&

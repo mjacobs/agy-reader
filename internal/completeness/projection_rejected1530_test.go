@@ -92,7 +92,7 @@ func TestRejected1530Bounds(t *testing.T) {
 }
 
 func TestRejected1530Profile(t *testing.T) {
-	previous, ok := strings.CutSuffix(Profile, "-rejected1530")
+	previous, _, ok := strings.Cut(Profile, "-rejected1530")
 	if !ok || !strings.HasSuffix(previous, "-relativeread1530") {
 		t.Fatal("missing rejected call profile change")
 	}

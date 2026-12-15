@@ -216,6 +216,23 @@ func TestMarkdownErrorMessageUserOnly(t *testing.T) {
 	}
 }
 
+// A retried model request saves only a short error.
+func TestMarkdownErrorMessageShortOnly(t *testing.T) {
+	var buf bytes.Buffer
+	traj := &daemon.Trajectory{Steps: []daemon.Step{{
+		Type: "CORTEX_STEP_TYPE_ERROR_MESSAGE",
+		ErrorMessage: &daemon.ErrorMessage{
+			Error: daemon.ErrorMessageError{ShortError: "API error (attempt 1): no capacity"},
+		},
+	}}}
+	if _, err := render.Markdown(&buf, traj, time.Now()); err != nil {
+		t.Fatalf("Markdown: %v", err)
+	}
+	if out := buf.String(); !strings.Contains(out, "> API error (attempt 1): no capacity\n") || strings.Contains(out, "unavailable") {
+		t.Errorf("expected the short error, got: %s", out)
+	}
+}
+
 // Regression: a CodeAction whose spec has a command but no `file` block
 // previously panicked because the renderer dereferenced spec.File unconditionally.
 func TestMarkdownCodeActionSpecWithoutFile(t *testing.T) {

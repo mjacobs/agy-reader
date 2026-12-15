@@ -20,6 +20,7 @@ if descriptor_pb2 is not None:
     import generate_scope1524
     import generate_media1524
     import generate_conversion1525
+    import generate_desktop2401
     import generate_messages1519
     import generate_features1513
     import generate_refs1511
@@ -30,7 +31,7 @@ if descriptor_pb2 is not None:
 class Schedule1510(unittest.TestCase):
     def test_authenticated_delta_and_round_trip(self):
         production = gzip.decompress((REPO / 'internal/completeness/schema.pb.gz').read_bytes())
-        bundle = generate_messages1519.strip(generate_ide236.strip(generate_safety1523.strip(generate_scope1524.strip(generate_media1524.strip(generate_conversion1525.strip(descriptor_pb2.FileDescriptorSet.FromString(production)))))))
+        bundle = generate_messages1519.strip(generate_ide236.strip(generate_safety1523.strip(generate_scope1524.strip(generate_media1524.strip(generate_conversion1525.strip(generate_desktop2401.strip(descriptor_pb2.FileDescriptorSet.FromString(production))))))))
         bundle = generate_search1518.strip(bundle)
         bundle = generate_subagents1518.strip(bundle)
         bundle = generate_config1517.strip(bundle)

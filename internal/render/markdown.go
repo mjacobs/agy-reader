@@ -320,11 +320,15 @@ func renderStep(buf *bytes.Buffer, num int, s daemon.Step, hasChild bool, compac
 			em := s.ErrorMessage
 			buf.WriteString("### Tool Execution Error\n")
 			buf.WriteString("> [!WARNING]\n")
-			if em.Error.UserErrorMessage == "" && em.Error.ModelErrorMessage == "" {
+			summary := em.Error.UserErrorMessage
+			if summary == "" && em.Error.ModelErrorMessage == "" {
+				summary = em.Error.ShortError
+			}
+			if summary == "" && em.Error.ModelErrorMessage == "" {
 				buf.WriteString("> (error details unavailable)\n\n")
 			} else {
-				if em.Error.UserErrorMessage != "" {
-					for _, line := range strings.Split(em.Error.UserErrorMessage, "\n") {
+				if summary != "" {
+					for _, line := range strings.Split(summary, "\n") {
 						fmt.Fprintf(buf, "> %s\n", line)
 					}
 					buf.WriteString(">\n")

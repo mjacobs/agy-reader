@@ -48,10 +48,13 @@ func compareProjections147(source, historical proto.Message, raw []byte) Result 
 }
 
 // compareSkillMetadata compares the projection with derived skill metadata,
-// then, if that differs, with the metadata derived before agy-reader#yakm, so a
+// then, if that differs, with the metadata each earlier rule derived, so a
 // presentation that verified before still does.
 func compareSkillMetadata(projected proto.Message, raw []byte) Result {
 	r := compareProjection(skillMetadata150(projected), raw)
+	if r.State == Incomplete {
+		r = compareProjection(skillMetadata(projected, literalTimed), raw)
+	}
 	if r.State == Incomplete {
 		r = compareProjection(skillMetadataBeforeYakm(projected), raw)
 	}
@@ -146,7 +149,8 @@ func commandWaits147(source, historical proto.Message) (proto.Message, error) {
 	return out, nil
 }
 
-// Frozen captures contain single inline JPEG, PNG, WebP and PDF reads.
+// Frozen captures contain single inline JPEG, PNG, WebP and PDF reads. agy
+// 1.5.31 and Antigravity desktop 2.40.1 also keep BMP and MP4 reads unchanged.
 // All bytes and MIME metadata are copied from the persisted result;
 // no filesystem lookup or payload omission can satisfy this rule.
 // The result text names the type of the stored media, except for the one pair
@@ -176,7 +180,7 @@ func projectMediaRead(step, generic, result, payload protoreflect.Message) (prot
 	intrinsicField := item.Descriptor().Fields().ByName("intrinsic_metadata")
 	mime := tool143Get(item, "mime_type").String()
 	switch mime {
-	case "application/pdf":
+	case "application/pdf", "image/bmp", "video/mp4":
 		if item.Has(intrinsicField) || !argumentsPresented(generic, step) ||
 			tool143Get(payload, "file_num_bytes").Uint() != uint64(len(tool143Get(item, "inline_data").Bytes())) {
 			return nil, unsupported

@@ -73,7 +73,8 @@ func qualifyInvalidSendMessage149(step, generic protoreflect.Message) error {
 }
 
 // qualifyFailedSendMessage covers failed send_message calls whose recipient was
-// missing, captured with an empty generic result and retained error text.
+// missing, with the retained error text. The generic wrapper was captured with
+// an empty result and, from agy 1.5.31, with no result at all.
 func qualifyFailedSendMessage(step, generic, result protoreflect.Message) error {
 	unsupported := errors.New("unsupported failed send_message projection")
 	meta := tool143Get(step, "metadata").Message()
@@ -81,6 +82,7 @@ func qualifyFailedSendMessage(step, generic, result protoreflect.Message) error 
 	message, hasMessage := genericArg(generic, "Message")
 	if statusName(step) != "CORTEX_STEP_STATUS_ERROR" ||
 		!onlyFields(step, fieldSet("type", "status", "metadata", "error", "generic")) ||
+		!onlyFields(generic, fieldSet("args", "result")) ||
 		!onlyFields(result, fieldSet()) ||
 		!historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN") ||
 		tool143Get(meta, "pre_tool_hook_results").List().Len() != 0 ||

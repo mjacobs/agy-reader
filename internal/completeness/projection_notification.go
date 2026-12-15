@@ -13,6 +13,8 @@ type notificationCommandArgs struct {
 	wait    uint64
 	timeout uint64
 	bypass  bool
+	// foreground is an explicit IsDaemon false.
+	foreground bool
 }
 
 // The generic map stores text. Only accept the matching typed arguments of a
@@ -29,6 +31,9 @@ func readNotificationCommandArgs(step, generic protoreflect.Message) (notificati
 	if args.bypass {
 		names = append(names, "BypassSandbox")
 	}
+	if _, args.foreground = genericArg(generic, "IsDaemon"); args.foreground {
+		names = append(names, "IsDaemon")
+	}
 	if !exactGenericArgs(step, generic, names...) {
 		return args, false
 	}
@@ -41,7 +46,8 @@ func readNotificationCommandArgs(step, generic protoreflect.Message) (notificati
 	args.timeout, validTimeout = positiveCommandDuration(timeout)
 	return args, validCommand && args.command != "" && validSummary && validWait && validTimeout &&
 		wait == string(called["WaitMsBeforeAsync"]) && timeout == string(called["NotificationTimeoutSeconds"]) &&
-		(!args.bypass || string(called["BypassSandbox"]) == "true")
+		(!args.bypass || string(called["BypassSandbox"]) == "true") &&
+		(!args.foreground || string(called["IsDaemon"]) == "false")
 }
 
 // notificationCommandWait qualifies a stored builtin call and returns the wait
@@ -51,10 +57,15 @@ func readNotificationCommandArgs(step, generic protoreflect.Message) (notificati
 func notificationCommandWait(step, generic protoreflect.Message, approved bool) (uint64, bool) {
 	args, ok := readNotificationCommandArgs(step, generic)
 	meta := tool143Get(step, "metadata").Message()
+	status := statusName(step)
 	if !ok || !meta.Has(meta.Descriptor().Fields().ByName("completed_at")) {
 		return 0, false
 	}
-	status := statusName(step)
+	// An explicit IsDaemon false qualifies only beside BypassSandbox, as on
+	// the uncompleted task, and only once the command finishes.
+	if args.foreground && (!args.bypass || status != "CORTEX_STEP_STATUS_DONE") {
+		return 0, false
+	}
 	const pending = "CORTEX_STEP_STATUS_PENDING"
 	if status == "CORTEX_STEP_STATUS_INVALID" {
 		return 0, args.bypass && args.timeout == 1800 && args.wait == 5000 && onlyFields(step, fieldSet("type", "status", "metadata", "error", "generic")) && onlyFields(generic, fieldSet("args")) && exactHistoricalError(step, notificationRejection) && historicalTransitions(step, pending, status)
@@ -83,8 +94,9 @@ func notificationCommandWait(step, generic protoreflect.Message, approved bool) 
 	if status != "CORTEX_STEP_STATUS_DONE" {
 		return 0, false
 	}
-	// Bypass commands keep the 10000 ms wait and run either foreground or background.
-	if args.bypass && args.wait != 10000 {
+	// Foreground and background commands present the wait they asked for.
+	// Bypass commands were observed with 500, 5000 and 10000 ms.
+	if args.bypass && args.wait != 500 && args.wait != 5000 && args.wait != 10000 {
 		return 0, false
 	}
 	return args.wait, true

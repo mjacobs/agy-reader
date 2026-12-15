@@ -13,17 +13,28 @@ import (
 // modern skill read that starts at line one. It reads the persisted, numbered
 // tool result, never the filesystem or incoming RPC (skillFrontmatter150).
 func skillMetadata150(historical proto.Message) proto.Message {
-	return skillMetadata(historical, true)
+	return skillMetadata(historical, literalAny)
 }
+
+// literalForm names which literal descriptions without a blank line yield
+// metadata. Each later rule added one, and a response the earlier rule matched
+// must still verify.
+type literalForm int
+
+const (
+	literalBlank literalForm = iota // none: a blank line is required
+	literalTimed                    // timestamped reads (agy-reader#yakm)
+	literalAny                      // every read (desktop 2.39)
+)
 
 // skillMetadataBeforeYakm derives metadata as before agy-reader#yakm, without
-// the timestamped literal block that has no blank line. A presentation that
+// the literal block that has no blank line. A presentation that
 // matched it then still verifies (compareProjections147).
 func skillMetadataBeforeYakm(historical proto.Message) proto.Message {
-	return skillMetadata(historical, false)
+	return skillMetadata(historical, literalBlank)
 }
 
-func skillMetadata(historical proto.Message, literalNoBlank bool) proto.Message {
+func skillMetadata(historical proto.Message, literal literalForm) proto.Message {
 	out := proto.Clone(historical)
 	steps := tool143Get(out.ProtoReflect(), "steps").List()
 	for i := 0; i < steps.Len(); i++ {
@@ -36,7 +47,7 @@ func skillMetadata(historical proto.Message, literalNoBlank bool) proto.Message 
 		if !tool143Get(view, "is_skill_file").Bool() || tool143Get(view, "start_line").Uint() != 0 || view.Has(view.Descriptor().Fields().ByName("skill_metadata")) {
 			continue
 		}
-		values, ok := skillFrontmatter(tool143Get(view, "content").String(), literalNoBlank)
+		values, ok := skillFrontmatter(tool143Get(view, "content").String(), literal)
 		if !ok {
 			continue
 		}
@@ -68,7 +79,8 @@ func skillMetadata(historical proto.Message, literalNoBlank bool) proto.Message 
 //     without blank lines, presented as its lines joined by single spaces;
 //   - a literal block, "|", indented by two spaces and holding at least one
 //     blank line, presented as its lines joined by line breaks with the blank
-//     lines kept and no final line break.
+//     lines kept and no final line break (one without a blank line joined
+//     the list later; see literalSkillScalarNoBlank).
 //
 // A read cut at the byte limit was observed only with a folded description,
 // with or without the two timestamp lines.
@@ -77,10 +89,10 @@ func skillMetadata(historical proto.Message, literalNoBlank bool) proto.Message 
 // chomping indicator returns false, so the comparison falls back to the
 // presentation without metadata.
 func skillFrontmatter150(content string) (map[string]string, bool) {
-	return skillFrontmatter(content, true)
+	return skillFrontmatter(content, literalAny)
 }
 
-func skillFrontmatter(content string, literalNoBlank bool) (map[string]string, bool) {
+func skillFrontmatter(content string, literal literalForm) (map[string]string, bool) {
 	lines := strings.Split(content, "\n")
 	if len(lines) < 2 {
 		return nil, false
@@ -172,11 +184,10 @@ func skillFrontmatter(content string, literalNoBlank bool) (map[string]string, b
 		description, ok = blockSkillScalar150(body[2:], true)
 	case value == "|" && !partial:
 		description, ok = blockSkillScalar150(body[2:], false)
-		// Antigravity desktop presents a timestamped literal block with no
-		// blank line the same way: its lines joined by line breaks, with no
-		// final line break (agy-reader#yakm). Untimestamped, it stays
-		// unobserved.
-		if !ok && timestamped && literalNoBlank {
+		// Antigravity desktop presents a literal block with no blank line the
+		// same way: its lines joined by line breaks, with no final line break
+		// (agy-reader#yakm). Desktop 2.39 reads without timestamps do too.
+		if !ok && (literal == literalAny || (timestamped && literal == literalTimed)) {
 			description, ok = literalSkillScalarNoBlank(body[2:])
 		}
 	case len(body) == 2 && !partial:

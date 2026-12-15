@@ -38,11 +38,13 @@ func qualifyRunningCommand1411(step, generic, result protoreflect.Message) error
 
 // A live timed task has no completion time. The 1.5.17 daemon also reused
 // the task's two-transition history when it reopened the database as CANCELED.
+// agy 1.5.31 did the same for bypass commands, with or without an explicit
+// IsDaemon false. That flag alone, without BypassSandbox, was not observed.
 // ACP's running task has an additional wait and resume for its approval.
 func uncompletedNotificationTask(step, generic protoreflect.Message) bool {
 	args, ok := readNotificationCommandArgs(step, generic)
 	meta := tool143Get(step, "metadata").Message()
-	if !ok || args.bypass || !notificationBackgroundTask(step) || meta.Has(meta.Descriptor().Fields().ByName("completed_at")) {
+	if !ok || (args.foreground && !args.bypass) || !notificationBackgroundTask(step) || meta.Has(meta.Descriptor().Fields().ByName("completed_at")) {
 		return false
 	}
 	if onlyFields(step, fieldSet("type", "status", "metadata", "generic", "task_details")) {
@@ -51,7 +53,7 @@ func uncompletedNotificationTask(step, generic protoreflect.Message) bool {
 	// T3's ACP daemon keeps the running wrapper unchanged, including task
 	// progress and the approval it waited for. With no command result yet,
 	// the request is the source of the shell name.
-	if !onlyFields(step, fieldSet("type", "status", "metadata", "generic", "task_details", "permissions", "completed_interactions")) ||
+	if args.bypass || !onlyFields(step, fieldSet("type", "status", "metadata", "generic", "task_details", "permissions", "completed_interactions")) ||
 		!historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_WAITING", "CORTEX_STEP_STATUS_RUNNING") ||
 		!notificationResponseMatchesStep(step, meta) {
 		return false

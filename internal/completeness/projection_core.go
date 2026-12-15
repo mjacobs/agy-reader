@@ -230,6 +230,7 @@ func projectTrajectoryChecked(source proto.Message, offline, checkTerminal bool)
 var (
 	baseOuterFields       = fieldSet("type", "status", "metadata", "generic", "task_details", "error")
 	askOuterFields        = fieldSet("type", "status", "metadata", "generic", "task_details", "error", "completed_interactions")
+	waitingOuterFields    = fieldSet("type", "status", "metadata", "generic", "requested_interaction")
 	permissionOuterFields = fieldSet("type", "status", "metadata", "generic", "task_details", "error", "permissions", "completed_interactions")
 )
 
@@ -260,7 +261,10 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 		switch genericToolName(step) {
 		case "ask_question":
 			outerFields = askOuterFields
-		case "run_command", "view_file", "read_file", "edit_file", "call_mcp_tool":
+			if statusName(step) == desktopWaiting {
+				outerFields = waitingOuterFields
+			}
+		case "run_command", "view_file", "read_file", "edit_file", "call_mcp_tool", "webview_browser":
 			outerFields = permissionOuterFields
 		case "write_file":
 			// Only a FileEdit payload qualifies write_file records
@@ -284,7 +288,7 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 	if !onlyFields(generic, fieldSet("args", "result")) {
 		return nil, errors.New("unsupported generic fields")
 	}
-	if qualifiedDesktopPassthrough(step, generic) {
+	if qualifiedDesktopPassthrough(step, generic) || qualifiedWebview2401(step, generic) {
 		return nil, nil
 	}
 	switch genericToolName(step) {
@@ -567,6 +571,8 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 		} else {
 			native, err = projectSearchWeb1526(step, generic, result, payload)
 		}
+	case questionPayload2401:
+		native, err = projectAskQuestion2401(step, generic, result, payload)
 	case "type.googleapis.com/exa.cortex.core.tools.McpTool":
 		native, err = projectMCP158(step, generic, result, payload)
 	case "type.googleapis.com/exa.cortex.core.tools.Finish":
@@ -1195,7 +1201,7 @@ func outerErrorRepeated(step, native protoreflect.Message) bool {
 // VIEW_FILE step built from its arguments; qualifyResultless returns that step
 // (see resultlessViewStep) and nil for a step presented unchanged. A
 // generate_image call with invalid arguments and a send_message call with the
-// rejected Priority argument are presented unchanged; a
+// rejected Priority argument or a missing recipient are presented unchanged; a
 // run_command that a pre-tool hook denied is presented as a RUN_COMMAND step
 // (see projectDeniedRunCommand, applied by the caller). A read_file that a
 // pre-tool hook denied or that supplied a bare filename is presented as
@@ -1219,6 +1225,9 @@ func qualifyResultless(step, generic protoreflect.Message) (proto.Message, error
 		}
 	}
 	if tool == "send_message" {
+		if status == "CORTEX_STEP_STATUS_ERROR" {
+			return nil, qualifyFailedSendMessage(step, generic, tool143Get(generic, "result").Message())
+		}
 		return nil, qualifyInvalidSendMessage149(step, generic)
 	}
 	// For the tools below, INVALID was observed only on write_to_file and

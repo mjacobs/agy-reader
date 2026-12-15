@@ -339,6 +339,8 @@ type ErrorMessage struct {
 type ErrorMessageError struct {
 	UserErrorMessage  string `json:"userErrorMessage,omitempty"`
 	ModelErrorMessage string `json:"modelErrorMessage,omitempty"`
+	// ShortError is the only text a retried request saves.
+	ShortError string `json:"shortError,omitempty"`
 }
 
 // SystemMessage is the payload for CORTEX_STEP_TYPE_SYSTEM_MESSAGE.

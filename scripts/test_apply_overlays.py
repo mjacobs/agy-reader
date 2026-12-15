@@ -55,6 +55,7 @@ EXPECTED_MODULES = (
     "generate_scope1524",
     "generate_media1524",
     "generate_conversion1525",
+    "generate_desktop2401",
 )
 
 

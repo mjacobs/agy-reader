@@ -195,14 +195,12 @@ func TestDenied1412Refusals(t *testing.T) {
 				setArgument(s, "StartLine", "5", json.RawMessage(`5`))
 				setArgument(s, "EndLine", "4", json.RawMessage(`4`))
 			}, true},
-			refusal{"no lines", c, readRule, func(s map[string]any) {
+			refusal{"an end line alone", c, readRule, func(s map[string]any) {
 				delete(obj(s, "generic", "args"), "StartLine")
-				delete(obj(s, "generic", "args"), "EndLine")
 				call := obj(s, "metadata", "toolCall")
 				var args map[string]json.RawMessage
 				_ = json.Unmarshal([]byte(call["argumentsJson"].(string)), &args)
 				delete(args, "StartLine")
-				delete(args, "EndLine")
 				b, _ := json.Marshal(args)
 				call["argumentsJson"] = string(b)
 			}, true},

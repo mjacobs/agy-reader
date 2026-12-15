@@ -93,8 +93,16 @@ func TestDesktopLiteralSkillWithoutBlankLine(t *testing.T) {
 	s := snapshot1216(t, raw)
 	require1216(t, s, raw, shown, Verified)
 	require1216(t, s, raw, strings.Replace(shown, `First line.\nSecond line.`, "First line. Second line.", 1), Incomplete)
+	// Desktop 2.39 saved the same read without timestamps. The response with
+	// metadata and the earlier one without it both verify.
+	raw, old = skill150Pair(content)
+	shown = replace1216(t, old, `"isSkillFile":true,`, `"isSkillFile":true,"skillMetadata":{"name":"sample","description":"First line.\nSecond line."},`)
+	s = snapshot1216(t, raw)
+	require1216(t, s, raw, shown, Verified)
+	require1216(t, s, raw, old, Verified)
+	require1216(t, s, raw, strings.Replace(shown, `First line.\nSecond line.`, "First line. Second line.", 1), Incomplete)
 	for _, bad := range []string{
-		content, // untimestamped: unobserved
+		strings.Replace(content, "Showing lines 1-", "Partial read (lines 1-", 1),
 		prefix + strings.Replace(content, "5:   Second", "5:    Second", 1),
 		prefix + strings.Replace(content, "5:   Second line.", "5:   Second line. ", 1),
 		prefix + strings.Replace(content, "Showing lines 1-", "Partial read (lines 1-", 1),
@@ -179,6 +187,14 @@ func TestDesktopLiteralSkillMixedPresentation(t *testing.T) {
 	require1216(t, s, raw, steps(plainShown, literalShown), Verified)
 	require1216(t, s, raw, steps(plainOld, literalOld), Verified)
 	require1216(t, s, raw, steps(plainShown, replace1216(t, literalShown, `"name":"other"`, `"name":"changed"`)), Incomplete)
+
+	// A daemon that derived only the timestamped read's metadata still verifies
+	// beside an untimestamped literal read (review rv-c7ya.1).
+	untimedRaw, untimedOld := skill150Pair(literal[strings.Index(literal, "Showing"):])
+	raw = steps(untimedRaw, literalRaw)
+	s = snapshot1216(t, raw)
+	require1216(t, s, raw, steps(untimedOld, literalShown), Verified)
+	require1216(t, s, raw, steps(untimedOld, literalOld), Verified)
 }
 
 // Review rv-4sz1.1: the command that never started verifies beside a command

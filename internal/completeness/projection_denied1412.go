@@ -64,8 +64,9 @@ func exactGenericArgs(step, generic protoreflect.Message, names ...string) bool 
 // reason, and the arguments Path, StartLine and EndLine. The daemon presented
 // it as a VIEW_FILE step built from the arguments, as for a resultless
 // view_file (viewStepFromArgs): StartLine 2 and EndLine 3 became start_line 1
-// and end_line 2. Paths outside plainAbsolutePath, SKILL.md paths, a call
-// without both lines, other arguments, another hook result or another error
+// and end_line 2. Antigravity desktop also saved denied reads with Path alone,
+// presented without lines. Paths outside plainAbsolutePath, SKILL.md paths, a
+// call with one line argument, other arguments, another hook result or another error
 // were not observed and stay unsupported.
 func projectDeniedRead1412(step, generic protoreflect.Message) (proto.Message, error) {
 	unsupported := errors.New("unsupported hook-denied read_file")
@@ -75,7 +76,7 @@ func projectDeniedRead1412(step, generic protoreflect.Message) (proto.Message, e
 		return nil, unsupported
 	}
 	if statusName(step) != "CORTEX_STEP_STATUS_ERROR" || !plainFailure(step) || !deniedByPreToolHook(step) ||
-		!exactGenericArgs(step, generic, "Path", "StartLine", "EndLine") {
+		(!exactGenericArgs(step, generic, "Path", "StartLine", "EndLine") && !exactGenericArgs(step, generic, "Path")) {
 		return nil, unsupported
 	}
 	path, _ := genericArg(generic, "Path")

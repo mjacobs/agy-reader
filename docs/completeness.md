@@ -11,7 +11,7 @@ partial or same-step stale response.
 
 ## Supported representation
 
-Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530-rejected1530` supports SQLite
+Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530-rejected1530-desktop2401-sendrunning1531` supports SQLite
 `user_version=1`, the seven known tables and their exact columns, contiguous
 zero-based indices, and `step_format=0`. All persisted protobuf fields and enum
 values must be known, except the declared source-only fields below.
@@ -2184,6 +2184,71 @@ step's own trajectory and index.
 A hook result, a bypassed sandbox, another wait, trigger, pattern, answer or
 scope, or any other field stays unsupported.
 
+### Error effects, questions and browser steps in agy 1.5.31 and desktop 2.40.1
+
+The `desktop2401` overlay copies six declarations from the
+[verified desktop 2.40.1 schema](../artifacts/proto-snapshots/ide-2.40.1-e5c07aebcdc2/snapshot.json).
+The [1.5.31 CLI schema](../artifacts/proto-snapshots/agy-1.5.31-e7d3e36a732a/snapshot.json)
+declares the error effect and compaction settings identically.
+
+- `CortexStepErrorMessage.effect` (field 6) and its `ErrorEffect` enum. Both
+  products save it on every error step, such as `ERROR_EFFECT_RETRY_TRANSIENT`
+  for a request retried after a full server. agy has declared the field since
+  1.5.28; a reader without it refused any conversation holding a saved value.
+- `CheckpointConfig.step_compaction_config` (field 38) and
+  `StepCompactionConfig`, saved in the executor record of a browser subagent.
+- The `AskQuestion` and `WebviewBrowser` tool payloads.
+
+Both RPC verbosities return the new fields, and strict sync compares them.
+
+An `ask_question` call is presented as a native `ASK_QUESTION` step holding the
+payload's questions. The presentation drops the call's arguments and result
+text, so both must agree with the payload: question text, option order and
+multi-select flags, then one `A1: ` line per question with the chosen options
+and any written answer, or `User Skipped`. The saved request and reply must
+name the same questions and the same step. Four states are qualified:
+answered, skipped, cancelled (`user cancelled ask_question`) and still waiting
+for an answer.
+
+A `webview_browser` call keeps its whole wrapper in both verbosities. Qualified
+calls are a finished script with its page text and PNG screenshots, and a call
+refused because no window showed the conversation. A script may carry one
+approved request: a visit remembered for the conversation, with its grant and
+persisted rule, or a download approved once, which saves no grant.
+
+The same profile covers eight smaller forms:
+
+- `read_file` results holding one inline BMP or MP4, whose saved size equals the
+  inline data. They are presented like PNG reads.
+- `Duration: 2m14s` before a question's or timer's result. The value must be
+  whole seconds, at least one, within a second of the step's saved run. A fired
+  timer's result holds nothing else.
+- Completed `BypassSandbox` commands with a notification timeout and a 500 or
+  5000 ms wait. The presentation shows the wait the call asked for.
+- A timed `BypassSandbox` background command with `IsDaemon: false` that was
+  still running when agy stopped. Reopening the conversation marks it canceled,
+  and the presentation shows the command without output.
+- A timer cancelled by waiting messages, saved without timestamp lines.
+- A skill read with a literal description, no blank line and no timestamps.
+  The desktop presents its name and description as for a timestamped read.
+- A `write_file` append to an existing artifact, with its metadata. It is
+  presented as an overwrite, without the appended text.
+- A `read_file` with only a path that a hook denied, presented without lines.
+
+### Failed messages and running timed commands in agy 1.5.31
+
+The `sendrunning1531` profile covers two forms found in live conversations just
+after the 1.5.31 audit:
+
+- A `send_message` to a recipient agy cannot find (`recipient "..." not found`),
+  saved without a result and presented unchanged. The same failure with an
+  empty result was already supported. Another error, argument, hook result or
+  history stays refused.
+- A background `BypassSandbox` command with a notification timeout and no
+  `IsDaemon`. While it runs, both RPC verbosities keep the wrapper unchanged.
+  If agy stops first, reopening the conversation marks the command canceled, and
+  the presentation shows it without output, as for `IsDaemon: false` above.
+
 ### Antigravity desktop step shapes that held sidecars back (agy-reader#yakm)
 
 On 2026-12-08, 12 of 316 desktop sidecars held fewer steps than their
@@ -2224,11 +2289,8 @@ literal read, while showing it for another skill read, verified before these
 rules and still does: the comparison also tries the metadata derived without
 the new literal form.
 
-One conversation is still refused: its steps carry an
-`exa.cortex.core.tools.AskQuestion` payload, a message type the reader's
-pinned schema does not declare. Qualifying it needs a schema overlay from a
-verified desktop protobuf snapshot. Until then the watcher logs the refusal
-once and keeps the older sidecar.
+The last of those 12 conversations asked the user a question. The
+`desktop2401` profile, described above, supports it.
 
 ### Retained tool-call argument types (agy-reader#jz9a)
 

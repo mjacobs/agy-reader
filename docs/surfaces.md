@@ -74,7 +74,7 @@ not `~/archive` (agy-reader#cysh). Pass the store's own path instead.
 As with the CLI, the daemon only runs while the IDE is open; sidecars written
 earlier remain readable after it closes.
 
-See the [desktop 2.36.0 qualification](compatibility/antigravity-2.36.0.md) for
+See the [desktop 2.40.1 qualification](compatibility/antigravity-2.40.1.md) for
 the verified export and RPC behavior.
 
 ## T3 Code Antigravity ACP sessions
