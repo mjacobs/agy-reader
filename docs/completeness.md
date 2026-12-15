@@ -11,7 +11,7 @@ partial or same-step stale response.
 
 ## Supported representation
 
-Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530-rejected1530-desktop2401-sendrunning1531` supports SQLite
+Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530-rejected1530-desktop2401-sendrunning1531-skillquoted1530` supports SQLite
 `user_version=1`, the seven known tables and their exact columns, contiguous
 zero-based indices, and `step_format=0`. All persisted protobuf fields and enum
 values must be known, except the declared source-only fields below.
@@ -2415,3 +2415,18 @@ desktop rule is unchanged and still applies to any result with timestamp lines.
 Any other provider, document field, payload field, argument, history or
 result text stays refused. Offline export reconstructs the same steps from
 SQLite. Existing sidecars need verification under the new profile.
+
+### Timestamped skill reads in agy 1.5.30
+
+The `skillquoted1530` profile derives `viewFile.skillMetadata` from complete,
+numbered reads starting at line one. Eight saved CLI conversations reproduced
+eleven missing metadata records in isolated agy 1.5.30 processes. The saved
+name and description were sufficient to reproduce all eleven.
+
+The additional forms have the name first. A double-quoted description can
+follow a plain or double-quoted name. A single-quoted description after a
+plain name uses doubled apostrophes for a literal apostrophe. Two plain fields
+may also be followed by a single plain `allowed-tools` value and `hidden: true`,
+in that order. The directives stay in the read result. Offline export uses
+the new rules. Verification still tries the older whole-trajectory projections
+when the daemon omits metadata for these reads.

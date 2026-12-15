@@ -9,32 +9,26 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// skillMetadata150 qualifies the skill name and description agy 1.5.0 adds to a
-// modern skill read that starts at line one. It reads the persisted, numbered
-// tool result, never the filesystem or incoming RPC (skillFrontmatter150).
-func skillMetadata150(historical proto.Message) proto.Message {
-	return skillMetadata(historical, literalAny)
-}
-
-// literalForm names which literal descriptions without a blank line yield
-// metadata. Each later rule added one, and a response the earlier rule matched
-// must still verify.
-type literalForm int
+// Derive metadata from the saved numbered read only. Each generation applies
+// to the entire trajectory, including when checking an older presentation.
+type skillRules int
 
 const (
-	literalBlank literalForm = iota // none: a blank line is required
-	literalTimed                    // timestamped reads (agy-reader#yakm)
-	literalAny                      // every read (desktop 2.39)
+	skillOriginal       skillRules = iota
+	skillLiteralNoBlank            // timestamped (agy-reader#yakm)
+	skillLiteralAny                // every read (desktop 2.39)
+	skillQuoted1530
 )
 
-// skillMetadataBeforeYakm derives metadata as before agy-reader#yakm, without
-// the literal block that has no blank line. A presentation that
-// matched it then still verifies (compareProjections147).
-func skillMetadataBeforeYakm(historical proto.Message) proto.Message {
-	return skillMetadata(historical, literalBlank)
+func skillMetadata150(historical proto.Message) proto.Message {
+	out, _ := skillMetadata(historical, skillQuoted1530)
+	return out
 }
 
-func skillMetadata(historical proto.Message, literal literalForm) proto.Message {
+// The second result identifies the newest rule used, so a failed comparison
+// can skip earlier generations that would produce the same message.
+func skillMetadata(historical proto.Message, rules skillRules) (proto.Message, skillRules) {
+	var newest skillRules
 	out := proto.Clone(historical)
 	steps := tool143Get(out.ProtoReflect(), "steps").List()
 	for i := 0; i < steps.Len(); i++ {
@@ -47,16 +41,17 @@ func skillMetadata(historical proto.Message, literal literalForm) proto.Message 
 		if !tool143Get(view, "is_skill_file").Bool() || tool143Get(view, "start_line").Uint() != 0 || view.Has(view.Descriptor().Fields().ByName("skill_metadata")) {
 			continue
 		}
-		values, ok := skillFrontmatter(tool143Get(view, "content").String(), literal)
+		values, used, ok := skillFrontmatter(tool143Get(view, "content").String(), rules)
 		if !ok {
 			continue
 		}
+		newest = max(newest, used)
 		metadata := tool143Mutable(view, "skill_metadata")
 		for key, value := range values {
 			tool143Set(metadata, protoreflect.Name(key), protoreflect.ValueOfString(value))
 		}
 	}
-	return out
+	return out, newest
 }
 
 // skillFrontmatter150 returns the name and description of the frontmatter at
@@ -84,45 +79,49 @@ func skillMetadata(historical proto.Message, literal literalForm) proto.Message 
 //
 // A read cut at the byte limit was observed only with a folded description,
 // with or without the two timestamp lines.
+// Complete timestamped reads also accept the single-line forms in
+// timestampedSkill1530.
 // Block lines have no trailing white space, and a block neither starts nor
 // ends with a blank line. Any other order, key, form, indentation, escape or
 // chomping indicator returns false, so the comparison falls back to the
 // presentation without metadata.
 func skillFrontmatter150(content string) (map[string]string, bool) {
-	return skillFrontmatter(content, literalAny)
+	values, _, ok := skillFrontmatter(content, skillQuoted1530)
+	return values, ok
 }
 
-func skillFrontmatter(content string, literal literalForm) (map[string]string, bool) {
+func skillFrontmatter(content string, rules skillRules) (map[string]string, skillRules, bool) {
+	var used skillRules
 	lines := strings.Split(content, "\n")
 	if len(lines) < 2 {
-		return nil, false
+		return nil, used, false
 	}
 	// The 1.5.5 capture prepends two timestamp lines to a plain skill read.
 	// Keep the original content in the trajectory; strip only for extraction.
 	timestamped := strings.HasPrefix(lines[0], "Created At: ")
 	if timestamped {
 		if len(lines) < 4 {
-			return nil, false
+			return nil, used, false
 		}
 		for i, prefix := range []string{"Created At: ", "Completed At: "} {
 			value, ok := strings.CutPrefix(lines[i], prefix)
 			if !ok {
-				return nil, false
+				return nil, used, false
 			}
 			if _, err := time.Parse(time.RFC3339, value); err != nil {
-				return nil, false
+				return nil, used, false
 			}
 		}
 		lines = lines[2:]
 	}
 	partial := strings.HasPrefix(lines[0], "Partial read (lines 1-")
 	if !partial && !strings.HasPrefix(lines[0], "Showing lines 1-") {
-		return nil, false
+		return nil, used, false
 	}
 	// A partial read can start partway through line 1. Only a byte window
 	// that starts at zero shows the file's actual first characters.
 	if _, window, ok := strings.Cut(lines[0], "). Showing bytes "); partial && (!ok || !strings.HasPrefix(window, "0-")) {
-		return nil, false
+		return nil, used, false
 	}
 	var body []string
 	closed := 0
@@ -130,7 +129,7 @@ func skillFrontmatter(content string, literal literalForm) (map[string]string, b
 		text, ok := strings.CutPrefix(lines[n], strconv.Itoa(n)+": ")
 		switch {
 		case !ok, n == 1 && text != "---":
-			return nil, false
+			return nil, used, false
 		case n > 1 && text == "---":
 			closed = n
 		case n > 1:
@@ -143,7 +142,7 @@ func skillFrontmatter(content string, literal literalForm) (map[string]string, b
 	// the text before the window's last line.
 	if closed == 0 || (partial && (!beforeLastPartialLine150(lines[0], closed) || closed+1 >= len(lines) ||
 		!strings.HasPrefix(lines[closed+1], strconv.Itoa(closed+1)+": "))) || len(body) < 2 {
-		return nil, false
+		return nil, used, false
 	}
 	// The captured swarm monitor skill adds this flag after its folded
 	// description. It stays in the saved content, outside the displayed name
@@ -161,22 +160,27 @@ func skillFrontmatter(content string, literal literalForm) (map[string]string, b
 		}
 	}
 	if values, ok := plainSkillFields150(body); ok && !partial {
-		return values, true
+		return values, used, true
+	}
+	if timestamped && !partial && rules >= skillQuoted1530 {
+		if values, ok := timestampedSkill1530(body); ok {
+			return values, skillQuoted1530, true
+		}
 	}
 	// agy 1.5.6 also prepends these timestamps to the captured folded form.
 	// The 1.5.12 daemon also presents a complete timestamped literal block.
 	// Antigravity desktop presents a timestamped folded read cut at the byte
 	// limit as well (observed with 2.38.0 and the build before it).
 	if timestamped && body[1] != "description: >-" && (partial || body[1] != "description: |") {
-		return nil, false
+		return nil, used, false
 	}
 	name, ok := strings.CutPrefix(body[0], "name: ")
 	if !ok || !plainSkillScalar150(name) {
-		return nil, false
+		return nil, used, false
 	}
 	value, ok := strings.CutPrefix(body[1], "description: ")
 	if !ok {
-		return nil, false
+		return nil, used, false
 	}
 	var description string
 	switch {
@@ -184,10 +188,15 @@ func skillFrontmatter(content string, literal literalForm) (map[string]string, b
 		description, ok = blockSkillScalar150(body[2:], true)
 	case value == "|" && !partial:
 		description, ok = blockSkillScalar150(body[2:], false)
-		// Antigravity desktop presents a literal block with no blank line the
-		// same way: its lines joined by line breaks, with no final line break
-		// (agy-reader#yakm). Desktop 2.39 reads without timestamps do too.
-		if !ok && (literal == literalAny || (timestamped && literal == literalTimed)) {
+		// Antigravity desktop presents a timestamped literal block with no
+		// blank line the same way: its lines joined by line breaks, with no
+		// final line break (agy-reader#yakm). Untimestamped, it stays
+		// unobserved.
+		if !ok && (rules >= skillLiteralAny || timestamped && rules >= skillLiteralNoBlank) {
+			used = skillLiteralAny
+			if timestamped {
+				used = skillLiteralNoBlank
+			}
 			description, ok = literalSkillScalarNoBlank(body[2:])
 		}
 	case len(body) == 2 && !partial:
@@ -196,9 +205,9 @@ func skillFrontmatter(content string, literal literalForm) (map[string]string, b
 		ok = false
 	}
 	if !ok {
-		return nil, false
+		return nil, used, false
 	}
-	return map[string]string{"name": name, "description": description}, true
+	return map[string]string{"name": name, "description": description}, used, true
 }
 
 // plainSkillFields150 reads the skill150 form: exactly two lines, a name and a
@@ -311,4 +320,46 @@ func beforeLastPartialLine150(header string, n int) bool {
 	last, _, found := strings.Cut(rest, " of ")
 	k, err := strconv.Atoi(last)
 	return ok && found && err == nil && strconv.Itoa(k) == last && n < k
+}
+
+// timestampedSkill1530 handles complete, timestamped reads with single-line
+// fields. Only the two observed trailing directives are allowed, in order.
+// They remain in the saved content and contribute no metadata.
+func timestampedSkill1530(body []string) (map[string]string, bool) {
+	name, named := strings.CutPrefix(body[0], "name: ")
+	desc, described := strings.CutPrefix(body[1], "description: ")
+	if !named || !described {
+		return nil, false
+	}
+	switch len(body) {
+	case 4:
+		tools, ok := strings.CutPrefix(body[2], "allowed-tools: ")
+		if !ok || !plainSkillScalar150(tools) || body[3] != "hidden: true" ||
+			!plainSkillScalar150(name) || !plainSkillScalar150(desc) {
+			return nil, false
+		}
+	case 2:
+		switch {
+		case strings.HasPrefix(desc, `"`):
+			var ok bool
+			if name, ok = flowSkillScalar150(name); !ok {
+				return nil, false
+			}
+			if desc, ok = flowSkillScalar150(desc); !ok {
+				return nil, false
+			}
+		case len(desc) >= 2 && desc[0] == '\'' && desc[len(desc)-1] == '\'' && plainSkillScalar150(name):
+			inner := desc[1 : len(desc)-1]
+			if inner == "" || strings.TrimSpace(inner) != inner ||
+				strings.ContainsAny(strings.ReplaceAll(inner, "''", ""), "'\r\t") {
+				return nil, false
+			}
+			desc = strings.ReplaceAll(inner, "''", "'")
+		default:
+			return nil, false
+		}
+	default:
+		return nil, false
+	}
+	return map[string]string{"name": name, "description": desc}, true
 }

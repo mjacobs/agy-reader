@@ -47,18 +47,17 @@ func compareProjections147(source, historical proto.Message, raw []byte) Result 
 	return r
 }
 
-// compareSkillMetadata compares the projection with derived skill metadata,
-// then, if that differs, with the metadata each earlier rule derived, so a
-// presentation that verified before still does.
+// Compare whole-trajectory projections, including those derived by earlier
+// readers. A response cannot select different generations for individual reads.
 func compareSkillMetadata(projected proto.Message, raw []byte) Result {
-	r := compareProjection(skillMetadata150(projected), raw)
-	if r.State == Incomplete {
-		r = compareProjection(skillMetadata(projected, literalTimed), raw)
+	for rules := skillQuoted1530; ; {
+		candidate, newest := skillMetadata(projected, rules)
+		r := compareProjection(candidate, raw)
+		if r.State != Incomplete || newest == skillOriginal {
+			return r
+		}
+		rules = newest - 1
 	}
-	if r.State == Incomplete {
-		r = compareProjection(skillMetadataBeforeYakm(projected), raw)
-	}
-	return r
 }
 
 // Scalar protobuf equality treats an explicit zero as absent. Presence in the

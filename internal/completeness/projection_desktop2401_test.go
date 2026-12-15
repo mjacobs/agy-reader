@@ -253,7 +253,7 @@ func TestDesktop2401RecordsCompared(t *testing.T) {
 }
 
 func TestDesktop2401Profile(t *testing.T) {
-	if !strings.HasSuffix(Profile, "-rejected1530-desktop2401-sendrunning1531") {
+	if !strings.Contains(Profile, "-rejected1530-desktop2401-sendrunning1531") {
 		t.Fatal("missing desktop 2.40.1 or agy 1.5.31 profile change")
 	}
 }
