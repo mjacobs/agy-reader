@@ -810,6 +810,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			skipped++
 			continue
 		}
+		previousMismatch := held.takeMismatch(s.PBPath)
 		// preflight is the refusal of an unchanged stale conversation's
 		// LoadTrajectory while the credential is rejected (agy-reader#mcfe).
 		var preflight error
@@ -992,9 +993,13 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 				if held.HoldStaleCopy(s, endpoint, err) {
 					logger.Printf("watch: skip %s (%v); retrying every %s without logging again until its source or daemon endpoint changes", s.CascadeID, err, staleCopyRetryDelay(err))
 				}
-			} else if mismatchedResponse(err) && held != nil && ctx.Err() == nil {
-				held.HoldMismatch(s, endpoint)
-				logger.Printf("watch: skip %s (%v); retrying in %s unless its source or daemon endpoint changes", s.CascadeID, err, mismatchRetryDelay)
+			} else if errors.As(err, &refusal) && refusal.Result.State == completeness.Incomplete && held != nil && ctx.Err() == nil {
+				delay := held.holdMismatch(s, endpoint, refusal.Result.Reason, previousMismatch)
+				if delay == 0 {
+					logger.Printf("watch: skip %s (%v); retrying next poll", s.CascadeID, err)
+				} else {
+					logger.Printf("watch: skip %s (%v); retrying in %s unless its source or daemon endpoint changes", s.CascadeID, err, delay)
+				}
 			} else if (captureFailed || errors.Is(err, daemon.ErrRecovery)) && held != nil && ctx.Err() == nil {
 				held.holdUntilRetry(s, endpoint, captureRetryDelay)
 				logger.Printf("watch: skip %s (%v); retrying capture in %s unless its inputs change", s.CascadeID, err, captureRetryDelay)

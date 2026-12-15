@@ -56,12 +56,21 @@ func TestWatchBacksOffMismatchAndRetriesSameEndpoint(t *testing.T) {
 }
 
 func TestMismatchBackoffReleasesOnChanges(t *testing.T) {
+	now := time.Now()
+	old := refusalNow
+	refusalNow = func() time.Time { return now }
+	t.Cleanup(func() { refusalNow = old })
 	for _, kind := range []string{"source", "endpoint", "sidecar", "profile"} {
 		t.Run(kind, func(t *testing.T) {
 			root, s, db := completeFixture(t)
 			d := newPayloadDaemon(t, completePayload("stale"))
 			w := heldWatcher(t, root, d.URL, new(bytes.Buffer))
 			w.Tick()
+			now = now.Add(mismatchRetryDelay)
+			w.Tick()
+			if delay := w.Held[s.PBPath].RetryAt.Sub(now); delay != 2*time.Minute {
+				t.Fatalf("second delay %v", delay)
+			}
 			first := d.calls.Load()
 			switch kind {
 			case "source":
@@ -84,6 +93,9 @@ func TestMismatchBackoffReleasesOnChanges(t *testing.T) {
 			w.Tick()
 			if d.calls.Load() <= first {
 				t.Fatal("change did not release mismatch backoff")
+			}
+			if h, ok := w.Held[s.PBPath]; ok && h.RetryAt.Sub(now) != mismatchRetryDelay {
+				t.Fatal("change did not reset mismatch delay")
 			}
 		})
 	}
@@ -411,5 +423,45 @@ func TestOtherTranscriptTotalsAreNotEarlyCopies(t *testing.T) {
 				t.Fatalf("totals mismatch labelled or logged differently: %s", logs.String())
 			}
 		})
+	}
+}
+
+func TestRepeatedPresentationMismatchBackoff(t *testing.T) {
+	now := time.Now()
+	old := refusalNow
+	refusalNow = func() time.Time { return now }
+	t.Cleanup(func() { refusalNow = old })
+	root, s, _ := completeFixture(t)
+	current := completePayload("current")
+	d := newPayloadDaemon(t, current)
+	d.serve(current, completePayload("wrong presentation"))
+	var logs bytes.Buffer
+	w := heldWatcher(t, root, d.URL, &logs)
+	for _, delay := range []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute, time.Hour, time.Hour} {
+		logs.Reset()
+		before := d.calls.Load()
+		w.Tick()
+		attempted := d.calls.Load()
+		if attempted == before || !strings.Contains(logs.String(), "retrying in "+delay.String()) {
+			t.Fatalf("expected retry in %v: %s", delay, logs.String())
+		}
+		now = now.Add(delay - time.Second)
+		w.Tick()
+		if d.calls.Load() != attempted {
+			t.Fatalf("retried before %v", delay)
+		}
+		now = now.Add(time.Second)
+	}
+	// A full-response mismatch at the same endpoint starts its own streak.
+	d.serve(completePayload("stale"), completePayload("stale"))
+	w.Tick()
+	if delay := w.Held[s.PBPath].RetryAt.Sub(now); delay != 30*time.Second {
+		t.Fatalf("new reason inherited delay %v", delay)
+	}
+	now = now.Add(30 * time.Second)
+	d.serve(current, current)
+	w.Tick()
+	if _, held := w.Held[s.PBPath]; held || session.Completeness(s).State != "verified" {
+		t.Fatalf("recovery failed: %s", logs.String())
 	}
 }
