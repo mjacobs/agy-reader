@@ -1,0 +1,604 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mjacobs/agy-reader/internal/completeness"
+	"github.com/mjacobs/agy-reader/internal/discovery"
+	"github.com/mjacobs/agy-reader/internal/vcache"
+)
+
+const sidecarSuffix = ".trajectory.json"
+
+var errNotObject = errors.New("not a JSON object")
+
+// Store reads sessions from disk. It opens files for reading only, never
+// contacts a daemon, and never lets SQLite open a database in a session
+// directory: SQLite may create -wal and -shm files there even for a read-only
+// connection.
+type Store struct {
+	roots []string
+
+	mu        sync.Mutex
+	summaries map[string]cachedSummary // by entry key
+	valid     map[string]fileStamp     // sidecars known to decode
+}
+
+// entry is one conversation found on disk: a sidecar, a session file, or both.
+type entry struct {
+	id      string
+	surface discovery.Surface
+
+	sidecar      string // "" when there is none
+	sidecarStamp fileStamp
+	source       string // .db or .pb, "" once agy has removed it
+	sourceStamp  fileStamp
+}
+
+type fileStamp struct {
+	mod  time.Time
+	size int64
+}
+
+// modTime is the latest the conversation can have changed.
+func (e entry) modTime() time.Time {
+	if e.sourceStamp.mod.After(e.sidecarStamp.mod) {
+		return e.sourceStamp.mod
+	}
+	return e.sidecarStamp.mod
+}
+
+func (e entry) key() string {
+	if e.sidecar != "" {
+		return e.sidecar
+	}
+	return e.source
+}
+
+// stale reports a sidecar older than its session file. The watcher stamps a
+// sidecar with the time of the session file it was checked against.
+func (e entry) stale() bool {
+	return e.sidecar != "" && e.source != "" && e.sourceStamp.mod.After(e.sidecarStamp.mod)
+}
+
+// Summary describes one session without its steps.
+type Summary struct {
+	ID         string   `json:"id" jsonschema:"session id to pass to the other tools"`
+	Title      string   `json:"title,omitempty" jsonschema:"start of the first user message, or of the prompt that started a subagent"`
+	Created    string   `json:"created,omitempty"`
+	Updated    string   `json:"updated,omitempty" jsonschema:"time of the last step"`
+	Workspaces []string `json:"workspaces,omitempty"`
+	Models     []string `json:"models,omitempty" jsonschema:"models that answered, in order of first use"`
+	Steps      int      `json:"steps"`
+	ParentID   string   `json:"parent_id,omitempty" jsonschema:"set on a subagent session: the session that started it"`
+	Surface    string   `json:"surface,omitempty" jsonschema:"cli or ide"`
+	Source     string   `json:"source" jsonschema:"sidecar, offline (read from the session file) or stale-sidecar (older than the session file; get_session reads the newer steps when it can)"`
+}
+
+type cachedSummary struct {
+	sidecar, source  fileStamp
+	summary          Summary
+	created, updated time.Time
+	// latest is when the session may last have changed: updated, unless the
+	// copy read is known to miss newer steps.
+	latest time.Time
+	err    error
+}
+
+// NewStore serves the given session roots, searched in order.
+func NewStore(roots []string) *Store {
+	return &Store{roots: roots, summaries: map[string]cachedSummary{}, valid: map[string]fileStamp{}}
+}
+
+// entries lists every conversation, newest first. When several stores hold one
+// session id, the first store with its session file wins, as in the CLI, and
+// without any session file the first store: an id must name the same copy in
+// every tool. Problems name what could not be listed; they never hide the
+// rest.
+func (s *Store) entries() (out []entry, problems []string) {
+	for _, root := range s.roots {
+		surface := discovery.DetectSurface(root)
+		byID := map[string]int{}
+		// ListConversationFiles stats files and does not open databases.
+		files, err := discovery.ListConversationFiles(root)
+		if err = discovery.ListProblem(err); err != nil {
+			problems = append(problems, err.Error())
+		}
+		for _, f := range files {
+			e := entry{id: f.CascadeID, surface: surface, source: f.PBPath, sourceStamp: stampSource(f.PBPath, f.ModTime)}
+			byID[e.id] = len(out)
+			out = append(out, e)
+		}
+		dir := filepath.Join(root, "conversations")
+		names, _ := os.ReadDir(dir) // a failure was reported above, unless the store is absent
+		for _, d := range names {
+			id, ok := strings.CutSuffix(d.Name(), sidecarSuffix)
+			if !ok {
+				continue
+			}
+			path := filepath.Join(dir, d.Name())
+			info, err := os.Stat(path)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			i, found := byID[id]
+			if !found {
+				// agy removes old session files; their sidecars remain.
+				i = len(out)
+				out = append(out, entry{id: id, surface: surface})
+			}
+			out[i].sidecar = path
+			out[i].sidecarStamp = fileStamp{mod: info.ModTime(), size: info.Size()}
+		}
+	}
+	out = firstCopies(out)
+	slices.SortStableFunc(out, func(a, b entry) int { return b.modTime().Compare(a.modTime()) })
+	return out, problems
+}
+
+// firstCopies keeps one entry for each id, given entries in store order.
+func firstCopies(entries []entry) []entry {
+	chosen := map[string]int{}
+	for i, e := range entries {
+		id := strings.ToLower(e.id)
+		if at, ok := chosen[id]; !ok || (entries[at].source == "" && e.source != "") {
+			chosen[id] = i
+		}
+	}
+	out := make([]entry, 0, len(chosen))
+	for i, e := range entries {
+		if chosen[strings.ToLower(e.id)] == i {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// stampSource returns the size of a session file and the time it last changed.
+// Discovery reads the times beside the listed name; for a link, the file and its
+// write-ahead log are elsewhere.
+func stampSource(path string, listed time.Time) fileStamp {
+	stamp := fileStamp{mod: listed}
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
+	}
+	if info, err := os.Stat(path); err == nil {
+		stamp.size = info.Size()
+		if info.ModTime().After(stamp.mod) {
+			stamp.mod = info.ModTime()
+		}
+	}
+	if info, err := os.Stat(path + "-wal"); err == nil && info.Size() > 0 && info.ModTime().After(stamp.mod) {
+		stamp.mod = info.ModTime()
+	}
+	return stamp
+}
+
+// find returns the entry for id. The id is only compared with listed names, never joined into a path.
+func (s *Store) find(id string) (entry, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return entry{}, errors.New("session_id is required; use list_sessions to find one")
+	}
+	entries, problems := s.entries()
+	for _, e := range entries {
+		if strings.EqualFold(e.id, id) {
+			return e, nil
+		}
+	}
+	if len(problems) > 0 {
+		return entry{}, fmt.Errorf("no session %s was found, and some stores could not be read: %s", id, strings.Join(problems, "; "))
+	}
+	return entry{}, fmt.Errorf("no session %s; use list_sessions or search_sessions to find one", id)
+}
+
+// load passes a session's trajectory JSON to parse and reports where it came
+// from. The sidecar is preferred; a missing or undecodable one is replaced by
+// an offline read of the session file.
+//
+// With latest, so is a stale one, and it is used only when the offline read
+// fails. Without latest a stale sidecar is used as it is: decoding a session
+// file takes seconds, too long to repeat for every stale session in a listing.
+func (s *Store) load(ctx context.Context, e entry, latest bool, parse func([]byte) error) (from string, err error) {
+	sidecar := func() error {
+		data, err := os.ReadFile(e.sidecar)
+		if err == nil {
+			// Checked before parse, which may stop at the first missing word.
+			err = s.checkSidecar(e, data)
+		}
+		if err == nil {
+			err = parse(data)
+		}
+		if err != nil {
+			return fmt.Errorf("read %s: %w", filepath.Base(e.sidecar), err)
+		}
+		return nil
+	}
+	label := "sidecar"
+	if e.stale() {
+		label = "stale-sidecar"
+	}
+	var errs []error
+	if e.sidecar != "" && (!latest || !e.stale()) {
+		if err = sidecar(); err == nil {
+			return label, nil
+		}
+		errs = append(errs, err)
+	}
+	if e.source != "" {
+		data, err := readOffline(ctx, e.source)
+		if err == nil {
+			err = parse(data)
+		}
+		if err == nil {
+			return "offline", nil
+		}
+		errs = append(errs, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if latest && e.stale() {
+		if err = sidecar(); err == nil {
+			return label, nil
+		}
+		errs = append(errs, err)
+	}
+	return "", errors.Join(errs...)
+}
+
+// readOffline reconstructs a trajectory as export-offline does, from a private
+// copy of the database.
+func readOffline(ctx context.Context, path string) ([]byte, error) {
+	var snapshot *completeness.Snapshot
+	var err error
+	if filepath.Ext(path) == ".pb" {
+		snapshot, err = completeness.ReadOfflineSnapshot(ctx, path)
+	} else {
+		snapshot, err = readDatabase(ctx, path)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s offline: %w", filepath.Base(path), err)
+	}
+	return snapshot.OfflineJSON()
+}
+
+func readDatabase(ctx context.Context, path string) (*completeness.Snapshot, error) {
+	image, outcome := vcache.QuietImage(path, time.Now(), vcache.PrivateSnapshotMax)
+	if outcome == vcache.Private {
+		snapshot, err := completeness.ReadPrivateSyncSnapshot(ctx, image)
+		if !errors.Is(err, completeness.ErrPrivateOpen) {
+			return snapshot, err
+		}
+	}
+	// The database is in use, large, or not in WAL format.
+	dir, err := os.MkdirTemp("", "agy-reader-mcp-") // mode 0700
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	// SQLite keeps the log beside the real file, not beside a link to it.
+	if path, err = filepath.EvalSymlinks(path); err != nil {
+		return nil, err
+	}
+	copied := filepath.Join(dir, "session.db")
+	for range 3 {
+		before, ok := vcache.SourceFingerprint(path)
+		if !ok {
+			return nil, errors.New("cannot read the session file")
+		}
+		if before.Journal.Size > 0 {
+			return nil, errors.New("the session file has an unfinished transaction; try again later")
+		}
+		for _, suffix := range []string{"", "-wal"} {
+			if err := copyFile(ctx, path+suffix, copied+suffix); err != nil && (suffix == "" || !errors.Is(err, fs.ErrNotExist)) {
+				return nil, err
+			}
+		}
+		if after, ok := vcache.SourceFingerprint(path); ok && after == before {
+			return completeness.ReadOfflineSnapshot(ctx, copied)
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return nil, errors.New("the session file kept changing while it was copied; try again later")
+}
+
+func copyFile(ctx context.Context, from, to string) error {
+	_ = os.Remove(to)
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, in)
+	return errors.Join(err, out.Close(), ctx.Err())
+}
+
+// summarize returns e's summary, reading the session only when its files
+// changed since the last call. Nothing is kept on disk.
+func (s *Store) summarize(ctx context.Context, e entry) cachedSummary {
+	s.mu.Lock()
+	c, ok := s.summaries[e.key()]
+	s.mu.Unlock()
+	if ok && c.sidecar == e.sidecarStamp && c.source == e.sourceStamp {
+		return c
+	}
+	c = cachedSummary{}
+	from, err := s.load(ctx, e, false, func(data []byte) (err error) {
+		c, err = parseSummary(data)
+		return err
+	})
+	c.err = err
+	c.sidecar, c.source = e.sidecarStamp, e.sourceStamp
+	c.latest = c.updated
+	if from == "stale-sidecar" || c.latest.IsZero() {
+		c.latest = e.modTime()
+	}
+	c.summary.ID, c.summary.Surface, c.summary.Source = e.id, string(e.surface), from
+	if c.updated.IsZero() {
+		c.updated = e.modTime()
+		c.summary.Updated = formatTime(c.updated)
+	}
+	// Repairing a file's permissions does not change its stamp.
+	if ctx.Err() == nil && !errors.Is(err, fs.ErrPermission) {
+		s.mu.Lock()
+		s.summaries[e.key()] = c
+		s.mu.Unlock()
+	}
+	return c
+}
+
+// isObject rejects JSON such as null, which decodes as an empty session.
+func isObject(data []byte) bool {
+	return bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte("{"))
+}
+
+// checkSidecar reports whether e's sidecar, already read as data, decodes as a
+// session. Each version of a file is checked once.
+func (s *Store) checkSidecar(e entry, data []byte) error {
+	s.mu.Lock()
+	known := s.valid[e.sidecar] == e.sidecarStamp
+	s.mu.Unlock()
+	if known {
+		return nil
+	}
+	if !isObject(data) {
+		return errNotObject
+	}
+	var doc struct {
+		Steps stepList[struct{}] `json:"steps"` // checked without copying them
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.valid[e.sidecar] = e.sidecarStamp
+	s.mu.Unlock()
+	return nil
+}
+
+type summaryDoc struct {
+	Metadata struct {
+		CreatedAt            string `json:"createdAt"`
+		ParentConversationID any    `json:"parentConversationId"`
+		Workspaces           []struct {
+			Folder string `json:"workspaceFolderAbsoluteUri"`
+		} `json:"workspaces"`
+		WorkspaceURIs []string `json:"workspaceUris"`
+		SubagentSpec  struct {
+			InitialPrompt string `json:"initialPrompt"`
+		} `json:"subagentSpec"`
+	} `json:"metadata"`
+	AgyReader struct {
+		Parent string `json:"parentCascadeId"`
+	} `json:"agyReader"`
+	GeneratorMetadata []struct {
+		ChatModel struct {
+			Model            any `json:"model"`
+			ModelDisplayName any `json:"modelDisplayName"`
+			ResponseModel    any `json:"responseModel"`
+			Usage            struct {
+				Model any `json:"model"`
+			} `json:"usage"`
+		} `json:"chatModel"`
+	} `json:"generatorMetadata"`
+	Steps stepList[summaryStep] `json:"steps"`
+}
+
+type summaryStep struct {
+	Metadata struct {
+		CreatedAt string `json:"createdAt"`
+	} `json:"metadata"`
+	UserInput struct {
+		UserResponse string `json:"userResponse"`
+	} `json:"userInput"`
+}
+
+// stepList decodes a list of steps. A field of an unexpected type costs only
+// that field, but steps that are no list at all mean a damaged copy, which must
+// not pass for an empty session.
+type stepList[T any] []T
+
+func (l *stepList[T]) UnmarshalJSON(data []byte) error {
+	var typeErr *json.UnmarshalTypeError
+	if data[0] != '[' {
+		return errors.New("steps is not a list")
+	}
+	if err := json.Unmarshal(data, (*[]T)(l)); err != nil && !errors.As(err, &typeErr) {
+		return err
+	}
+	return nil
+}
+
+func parseSummary(data []byte) (cachedSummary, error) {
+	var doc summaryDoc
+	var c cachedSummary
+	if !isObject(data) {
+		return c, errNotObject
+	}
+	// A field of an unexpected type costs that field, not the session.
+	var typeErr *json.UnmarshalTypeError
+	if err := json.Unmarshal(data, &doc); err != nil && !errors.As(err, &typeErr) {
+		return c, err
+	}
+	sum := &c.summary
+	sum.Steps = len(doc.Steps)
+	sum.ParentID = doc.AgyReader.Parent
+	if id, ok := doc.Metadata.ParentConversationID.(string); ok && sum.ParentID == "" {
+		sum.ParentID = id
+	}
+	for _, w := range doc.Metadata.Workspaces {
+		addUnique(&sum.Workspaces, redactText(filePath(w.Folder)))
+	}
+	for _, uri := range doc.Metadata.WorkspaceURIs {
+		addUnique(&sum.Workspaces, redactText(filePath(uri)))
+	}
+	for _, g := range doc.GeneratorMetadata {
+		for _, name := range []any{g.ChatModel.ModelDisplayName, g.ChatModel.ResponseModel, g.ChatModel.Model, g.ChatModel.Usage.Model} {
+			if text, ok := name.(string); ok && text != "" {
+				addUnique(&sum.Models, text)
+				break
+			}
+		}
+	}
+	c.created, _ = time.Parse(time.RFC3339Nano, doc.Metadata.CreatedAt)
+	for _, step := range doc.Steps {
+		if sum.Title == "" {
+			sum.Title = title(step.UserInput.UserResponse)
+		}
+		at, err := time.Parse(time.RFC3339Nano, step.Metadata.CreatedAt)
+		if err != nil {
+			continue
+		}
+		if c.created.IsZero() || at.Before(c.created) {
+			c.created = at
+		}
+		if at.After(c.updated) {
+			c.updated = at
+		}
+	}
+	if sum.Title == "" {
+		sum.Title = title(doc.Metadata.SubagentSpec.InitialPrompt)
+	}
+	sum.Created, sum.Updated = formatTime(c.created), formatTime(c.updated)
+	return c, nil
+}
+
+// title is the start of a message on one line. The whole message is redacted
+// before it is cut, since a cut can hide the quote that ends a secret.
+func title(message string) string {
+	return cut(strings.Join(strings.Fields(redactText(message)), " "), 160)
+}
+
+func filePath(uri string) string {
+	if u, err := url.Parse(uri); err == nil && u.Scheme == "file" && u.Path != "" {
+		return u.Path
+	}
+	return uri
+}
+
+func addUnique(list *[]string, v string) {
+	if v != "" && !slices.Contains(*list, v) {
+		*list = append(*list, v)
+	}
+}
+
+func formatTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// cut shortens s to at most n runes.
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
+}
+
+// filter selects sessions. Zero fields match everything.
+type filter struct {
+	since, until     time.Time
+	workspace, model string
+}
+
+func (f filter) match(c cachedSummary) bool {
+	if !f.since.IsZero() && c.latest.Before(f.since) {
+		return false
+	}
+	created := c.created
+	if created.IsZero() {
+		created = c.updated
+	}
+	if !f.until.IsZero() && !created.Before(f.until) {
+		return false
+	}
+	return containsFold(c.summary.Workspaces, f.workspace) && containsFold(c.summary.Models, f.model)
+}
+
+func containsFold(values []string, want string) bool {
+	if want == "" {
+		return true
+	}
+	want = strings.ToLower(want)
+	return slices.ContainsFunc(values, func(v string) bool { return strings.Contains(strings.ToLower(v), want) })
+}
+
+// candidates drops entries whose files are older than the range, which needs no
+// reading: a session's last step is never newer than its files.
+func (f filter) candidates(entries []entry) []entry {
+	if f.since.IsZero() {
+		return entries
+	}
+	return slices.DeleteFunc(entries, func(e entry) bool { return e.modTime().Before(f.since) })
+}
+
+// forEach runs fn over n items on every core, stopping early when ctx ends.
+func forEach(ctx context.Context, n int, fn func(int)) error {
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for range min(n, runtime.GOMAXPROCS(0)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				fn(i)
+			}
+		}()
+	}
+	for i := range n {
+		if ctx.Err() != nil {
+			break
+		}
+		next <- i
+	}
+	close(next)
+	wg.Wait()
+	return ctx.Err()
+}

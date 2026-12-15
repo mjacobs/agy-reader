@@ -1,0 +1,153 @@
+# MCP server: notes for Matt
+
+Written on branch `mcp-server`, on top of the agy 1.5.31 work, for a fast-forward onto local
+`main`. Nothing is pushed and no PR is open.
+
+## What works
+
+`agy-reader-mcp` is a read-only MCP server over stdin and stdout. Agents can list, search and
+read your saved sessions from the CLI, IDE and T3 Code stores. The README has setup steps for
+Claude Code and opencode.
+
+It is a separate binary (`cmd/agy-reader-mcp`, with the code in `internal/mcp`) because a
+subcommand would have meant editing `internal/cli/cli.go`. No existing Go file changed.
+
+| Tool | Arguments |
+| --- | --- |
+| `list_sessions` | `since`, `until`, `workspace`, `model`, `limit`, `offset` |
+| `search_sessions` | `query`, the same filters, `matches_per_session`, `limit`, `offset` |
+| `get_session` | `session_id`, `start_step`, `step_offset`, `max_steps`, `max_chars` |
+| `get_tool_calls` | `session_id`, `name`, `include_results`, `max_chars`, `limit`, `offset` |
+
+- Sidecars come first. If one is missing or damaged, the session file is read with the
+  `export-offline` code. `get_session` and `get_tool_calls` also do this when a sidecar is
+  older than its session file. Listing and search use the older copy and say so, because
+  decoding a session file can take seconds.
+- About 600 conversations survive only as sidecars, because agy deleted the originals. They are
+  listed and searched too.
+- Session directories stay untouched. SQLite can create files beside a database even when it
+  opens it read-only, so databases are read from memory or from a private temporary copy. A
+  test compares every file before and after all four tools run.
+- When two stores hold the same session id, the first one with the session file wins.
+- There is no search index on disk, since that would be a second copy of private transcripts.
+
+## Redaction
+
+Hidden: known token formats, long opaque keys with a vendor prefix, private keys, auth and cookie
+headers, passwords in URLs, values of secret-sounding names, and every `NAME=value` with an
+upper-case name. Output is withheld for commands such as `env`, `printenv X` and `gh auth token`,
+and contents are withheld for files such as `.env` and `id_ed25519`. Redaction runs before paging
+and before a search match counts, so a page break can't expose half a token and a search can't
+confirm a guess.
+
+Limits:
+
+- It works by pattern. A secret with no recognizable form, in ordinary prose, gets through.
+- When a command prints a variable with `echo`, `printf`, `print`, `<<<` or a here-document, its whole
+  output is hidden unless the server can tell that the command set the variable first, as in
+  `n=1; echo $n`. It reads only simple shell syntax and hides the output of anything else, such as a
+  script with a `case` or a function. On 8,441 real tool calls this hid 13 more outputs than
+  guessing did. A variable printed some other way, such as by a program the command runs, can still
+  show. `NAME=value` lines are hidden either way.
+- An unquoted secret of several words is hidden in full only when its name starts the line, as in
+  YAML. In the middle of a line, only its first word is.
+- If `printenv X` runs in the background and a later step reports its output, that bare value
+  is not recognized.
+- It hides some harmless text, such as `GOOS=linux`, and all the output of a command that
+  echoes an environment variable.
+
+## Test results
+
+Every Linux CI step passed again after the rebase: gofmt, `go vet`, build, `go test -race ./...`
+(17 packages), the proto printer and both Python helper runs (215 tests each). golangci-lint
+passed too, with 2.16.0 where CI pins 2.5.0. A macOS `go vet` passed; the macOS tests were not run.
+`agy-check` isn't installed on this machine, so I ran the CI steps instead.
+
+One run had a failure outside this work: `TestRunWatchLoopStalledACPDaemonBoundedAndCancelable` in
+`internal/watcher` missed its 5-second limit while the machine was busy. It passed three reruns in a
+row. I committed 68c1e70 before noticing that failure; every other commit followed a passing run.
+
+The new code has 36 tests and a benchmark, using made-up sessions and fake credentials built at
+run time. They cover 92% of `internal/mcp`.
+
+Checked against your real sessions, with nothing from them committed:
+
+- **Read-only:** a system call trace of the server covered all four tools and 40 sessions. It
+  showed more than 3,000 file opens in the stores, all for reading, no changes there and no network sockets.
+  Temporary copies of databases in use were deleted.
+- **Redaction:** I ran gitleaks over the server's output for several random samples of 250 or
+  400 sessions. An early run found a real-looking API key that got through. I
+  added general rules and a test for that case, and later scans no longer found it. The last
+  scan, 250 sessions and 91 MB on the rebased code, left only hashes, public-key fingerprints
+  and one RSA public key.
+- **Speed:** with about 1,900 sessions, the first listing took 0.7 to 2.2 seconds and later ones
+  less than 0.2. A search of all 3.7 GB took about 1.5 seconds.
+- **Clients:** opencode 2.5.1 connected to the server. Claude Code accepted the `claude mcp add`
+  command, but I did not see it connect: it skips the check in a folder you haven't trusted.
+  I used throwaway configs, so your own client settings are unchanged.
+
+## Code review
+
+Wu's automatic review (OpenAI, since Claude wrote this) read each commit. I fixed all 16 findings
+from the first two rounds and, from the rounds after that, all but one that could expose a hidden
+value. These are left, all rare:
+
+- **Can expose a value:** `env -vu TERM`, with the flags combined, is not recognized as printing the
+  environment. If a value it prints contains a space, the part after the space can show.
+- If two stores hold the same session, and the copy with a session file can't be read, a good
+  sidecar in the other store is not used.
+- A linked database can be reported as newer than its sidecar when it isn't. The text returned is
+  still right. The proper fix is in `internal/discovery`, which should use the times of the linked
+  file; I left that package alone.
+- If a step also records commands the agent considered but did not run, and one of those names a
+  secrets file, the output of the command that did run is hidden too.
+- Some harmless output is hidden because a command looks as if it prints the environment, such as
+  `grep env < settings.txt` or `grep -F 'env(' app.py`. When it isn't clear what a command prints, the server hides the output.
+- Some code that sets a secret-sounding name is hidden, such as `token = parts[i+1]`.
+- If a step doesn't say which call it ran, every earlier call that has no step shows as `UNKNOWN`,
+  even one from an earlier turn that certainly never ran.
+- If you restore a database under a session name that already has an equally new or newer sidecar,
+  the server returns the sidecar's text, which may be from the old conversation.
+- Search orders sessions by file time, so a copied or restored old session can rank too high.
+- A numeric argument with a secret-sounding name, such as `maxToken`, is hidden in a way that leaves
+  the arguments text invalid as JSON.
+- Search misses text that appears only in the saved matches of agy's built-in file search, because the
+  transcript text leaves those matches out.
+- `get_tool_calls` shows `call_mcp_tool`, without arguments, for a saved MCP call whose details are
+  only inside its result. Filtering by the real tool name misses it.
+- `get_session` doesn't show why a turn was canceled or timed out; `agy-reader` does.
+- A sidecar that holds only `{}` and is newer than its session file makes the session look empty.
+- Search can miss a word that agy saved in two pieces of one reply.
+- If a parent link is repaired while the server runs, listings can show the old parent until a restart.
+- `since` goes by when the last step started, so it can leave out a session whose last command started
+  before that time and finished after it.
+- `get_tool_calls` doesn't give the file path for some failed file reads.
+- If a step changes between two page requests, the second page can skip a few characters.
+- If you take away read access to a sidecar while the server runs, listings still show its title.
+- A T3 Code store created while the server runs is not seen until a restart.
+- If a session can't be read because the disk is full, listings leave it out until the server restarts.
+
+Nine reviews of the branch found 47 different issues. Thirty are fixed. Twenty-five of those exposed
+secrets: cookie values, YAML values, unquoted passwords, authorization headers, signed links and,
+most often, environment variables printed by a command. Because the reviews kept finding new shell
+code that got past the checks for that last group, the server now hides such output by default.
+Sixteen are in the list above. The other, that one-step pages come back empty, was wrong; a test now
+covers it. Reviews kept finding new ways to write a secret, so expect that others remain.
+
+The reviews did not file their findings as wu issues, so they still show as open there.
+
+## Waiting on you
+
+1. **Packaging.** `make install` and the release archives build only `agy-reader`. If you want
+   `agy-reader-mcp` in them, the Makefile needs a small change.
+2. **Changelog.** I left `CHANGELOG.md` alone to avoid a conflict. Suggested entry under Added:
+   "`agy-reader-mcp`, a read-only MCP server, lets agents list, search and read saved sessions.
+   It hides values that look like secrets. See the README."
+3. **New dependency.** The server uses the official Go MCP SDK, v1.8.0. Only the new binary links
+   it, but `go.mod` gains it and seven indirect modules.
+4. **A key in your session history.** The key that the scan found is stored as plain text in a saved
+   transcript. It came from a file with `api_key` in its name. Consider replacing that key.
+5. **One damaged sidecar.** A conversation from July 2026 has invalid JSON and no session file left
+   to rebuild it from. The server skips it with a warning that gives its id.
+
+The daemon and protocol code need no change.

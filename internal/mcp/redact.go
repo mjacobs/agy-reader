@@ -1,0 +1,913 @@
+package mcp
+
+import (
+	"bytes"
+	"encoding/json"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// Redaction errs toward hiding too much. Transcripts hold command output and
+// file contents, and the reader is usually a model whose context may be logged
+// elsewhere, so a value that only looks like a secret is worth losing.
+//
+// It works in two layers. redactStep walks a step's JSON, where field names
+// say what a value is and a command or path says what its output holds.
+// redactText then runs over every string the server returns, whatever produced
+// it. Both must run before text is cut to a page or matched against a search:
+// half a token no longer looks like one, and a search that matched hidden text
+// would confirm guesses about it.
+
+const (
+	redacted = "[REDACTED]"
+	withheld = "[REDACTED: output withheld, it may hold environment variables or secrets]"
+)
+
+// quotedRun is a quoted value on one line, closed or not. cookiePart is a piece
+// of a cookie header that may hold one.
+const (
+	quotedRun  = `(?:\\?"[^"\r\n]*"?|\\?'[^'\r\n]*'?)`
+	cookiePart = `=` + quotedRun + `|[^\r\n"']`
+)
+
+// authParam is one name=value of an authorization header.
+const authParam = `[a-z][a-z0-9_\-]*[ \t]*=[ \t]*(?:` + quotedRun + `|[^\s"',\\]+)`
+
+// sensitiveWord ends the name of a setting that holds a secret. Plurals such
+// as "tokens" are left out: they count things.
+const sensitiveWord = `(?:password|passwd|passphrase|passcode|secret|token|jwt|api[_\-. ]?key|apikey|access[_\-. ]?key(?:[_\-. ]?id)?|secret[_\-. ]?key|private[_\-. ]?key|signing[_\-. ]?key|encryption[_\-. ]?key|master[_\-. ]?key|auth[_\-. ]?key|session[_\-. ]?key|skey|service[_\-. ]?key|credentials?|cookie|connection[_\-. ]?string)`
+
+// quotedOrBare matches a double-quoted, single-quoted or JSON-escaped quoted
+// value, or a bare run. An unterminated quote falls through to the bare run.
+const quotedOrBare = `(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.|'')*'|\\"(?:[^"\\]|\\[^"])*\\"|[^\s"'` + "`" + `,;)}\]]+)`
+
+var (
+	sensitiveNameRe = regexp.MustCompile(`(?i)` + sensitiveWord + `$`)
+
+	// An unterminated block is hidden to the end of the text.
+	privateKeyRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\z)`)
+
+	// Values recognizable by their own shape, wherever they appear.
+	tokenRe = regexp.MustCompile(strings.Join([]string{
+		`\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}(?:\.[A-Za-z0-9_\-]*)*`, // JWT
+		`\b(?:sk|rk|pk)[_\-](?:live|test|ant|proj|or|svcacct|admin)[A-Za-z0-9_\-]{12,}`,
+		`\bsk-[A-Za-z0-9_\-]{16,}`,
+		`\bgh[pousr]_[A-Za-z0-9]{16,}`,
+		`\bgithub_pat_[A-Za-z0-9_]{16,}`,
+		`\bgl(?:pat|dt|rt|cbt|ptt|soat)-[A-Za-z0-9_\-.]{16,}`,
+		`\bxox[a-z]-[A-Za-z0-9\-]{10,}`,
+		`\bxapp-[A-Za-z0-9\-]{10,}`,
+		`\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\b`,
+		`\bAIza[A-Za-z0-9_\-]{30,}`,
+		`\bya29\.[A-Za-z0-9_\-]{16,}`,
+		`\bGOCSPX-[A-Za-z0-9_\-]{16,}`,
+		`\b1//0[A-Za-z0-9_\-]{20,}`,
+		`\bnpm_[A-Za-z0-9]{20,}`,
+		`\bpypi-[A-Za-z0-9_\-]{20,}`,
+		`\bhf_[A-Za-z0-9]{20,}`,
+		`\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}`,
+		`\bwhsec_[A-Za-z0-9+/=]{16,}`,
+		`\bhv[sbr]\.[A-Za-z0-9_\-]{16,}`,
+		`\bdo[opr]_v1_[a-f0-9]{32,}`,
+		`\btskey-[A-Za-z0-9\-]{12,}`,
+		`\bglsa_[A-Za-z0-9_]{20,}`,
+		`\bshp(?:at|ca|pa|ss)_[a-fA-F0-9]{20,}`,
+		`\blin_api_[A-Za-z0-9]{20,}`,
+		`\bAGE-SECRET-KEY-1[A-Z0-9]{20,}`,
+		`\b[0-9]{8,10}:AA[A-Za-z0-9_\-]{30,}`, // Telegram bot
+		`https://hooks\.slack\.com/(?:services|workflows)/[A-Za-z0-9/_\-]+`,
+		`https://(?:canary\.|ptb\.)?discord(?:app)?\.com/api/webhooks/[0-9]+/[A-Za-z0-9_\-]+`,
+	}, "|"))
+
+	// A vendor prefix and a long opaque run, for services not listed above.
+	opaqueRe = regexp.MustCompile(`\b([A-Za-z][A-Za-z0-9]{1,11}_(?:[A-Za-z0-9]{1,11}_){0,2})([A-Za-z0-9]{32,})\b`)
+	// "the token is abc123...", with no sign between name and value.
+	proseRe = regexp.MustCompile(`(?i)(\b(?:token|api[ _\-]?key|secret|password|passphrase)(?:\s+(?:is|was))?[\s:"'` + "`" + `*]+)([A-Za-z0-9_\-+/=.]{16,})`)
+
+	// Some services issue UUIDs as API keys.
+	uuidKeyRe = regexp.MustCompile(`(?i)(\bkey(?:\s+(?:is|was))?[\s:="'` + "`" + `*]+)([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\b`)
+
+	// Cookie headers run to the end of the line or the quote around them. The
+	// whole value, or the part after an equals sign, may have quotes of its own.
+	cookieRe = regexp.MustCompile(`(?i)\b((?:set-)?cookie\s*:\s*)(?:` + quotedRun + `(?:` + cookiePart + `)*|(?:` + cookiePart + `)+)`)
+	authRe   = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\\?["']?\s*[:=]\s*\\?["']?)(?:(?:basic|bearer|token|digest|apikey|negotiate|ntlm)\s+|[a-z][a-z0-9\-]*[ \t]+)?[^\s"',\\]+`)
+	// Digest, AWS and similar schemes: a list of name=value after the scheme.
+	authParamsRe = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\\?["']?\s*[:=]\s*\\?["']?)(?:[a-z][a-z0-9\-]*[ \t]+)?` + authParam + `(?:[ \t]*,?[ \t]*` + authParam + `)*`)
+	bearerRe     = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9_\-.~+/]{12,}=*`)
+
+	// scheme://user:password@host, and a bare token in the user position.
+	urlPasswordRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@"'<>]*):[^\s/@"'<>]+@`)
+	urlTokenRe    = regexp.MustCompile(`(https?://)[A-Za-z0-9_\-]{16,}@`)
+	urlQueryRe    = regexp.MustCompile(`(?i)([?&](?:key|sig|signature|auth|code|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature)=)[^\s&"'<>#\\]+`)
+
+	// name = value, "name": "value", name => value.
+	assignmentRe = regexp.MustCompile(`(?i)([A-Za-z0-9_.\-]*` + sensitiveWord + `\\?["'` + "`" + `]?\s*(?::=|=>|=|:)\s*)(` + quotedOrBare + `)`)
+	// --password value, also continued after a backslash.
+	secretFlagRe = regexp.MustCompile(`(?i)(--?[a-z0-9\-]*` + sensitiveWord + `(?:[ \t]*\\\n\s*|[ \t]+))(` + quotedOrBare + `)`)
+	curlUserRe   = regexp.MustCompile(`(\bcurl\b[^\n]*?\s(?:-u|--user)[\s=]*)(` + quotedOrBare + `)`)
+	sshpassRe    = regexp.MustCompile(`(\bsshpass\s+-p\s*)(` + quotedOrBare + `)`)
+
+	// A shell or dotenv assignment to an upper-case name. Its value is an
+	// environment variable whether or not the name sounds secret.
+	envAssignRe = regexp.MustCompile(`\b([A-Z_][A-Z0-9_]+=)(` + quotedOrBare + `)`)
+	// The same inside one quoted list item, as docker inspect prints it.
+	envItemRe = regexp.MustCompile(`(\\?["'][A-Za-z_][A-Za-z0-9_]*=)[^"'\\\n]+`)
+	// A whole line that is an assignment, behind a diff, quote or grep prefix.
+	envLineRe = regexp.MustCompile(`^([\s+\->|]*(?:[^\s=]*\d+[:\-]\s*)?(?:export\s+|declare\s+-\w+\s+|set\s+)?[A-Za-z_][A-Za-z0-9_]*=)(.+)$`)
+
+	// "env": {...} and "env": [...] in JSON text, escaped or not.
+	envObjectRe = regexp.MustCompile(`(?i)(\\?["'](?:env|environ|environment|environment_?variables|env_?vars?)\\?["']\s*:\s*)(?:\{[^{}]*\}|\[[^\[\]]*\])`)
+	// env: or environment: opening a YAML block.
+	envBlockRe = regexp.MustCompile(`(?i)^([\s+\-|>]*(?:\d+:\s)?\s*)(?:- )?["']?(?:env|environment|environment_?variables|env_?vars?)["']?:\s*$`)
+	yamlPairRe = regexp.MustCompile(`^([\s+\-|>]*(?:\d+:\s)?\s*(?:- )?["']?[A-Za-z0-9_.\-]+["']?\s*[:=]\s*)(\S.*)$`)
+
+	// A secret whose value is a YAML block on the lines below it.
+	secretBlockRe = regexp.MustCompile(`(?i)^\s*(?:- +)*["']?[A-Za-z0-9_.\-]*` + sensitiveWord + `["']?\s*:\s*(?:[!&]\S+\s+)*[|>][+\-0-9]*\s*(?:#.*)?$`)
+	// A secret name at the start of a line, and an unquoted value to its end.
+	secretLineRe = regexp.MustCompile(`(?i)^(\s*(?:- +)*(?:export\s+)?["']?[A-Za-z0-9_.\-]*` + sensitiveWord + `["']?[ \t]*(:(?:[ \t]+|\r?$)|=[ \t]*))(|[^\s"'` + "`" + `|>].*)$`)
+	bareRe       = regexp.MustCompile(`^[^\s"'` + "`" + `,;)}\]]+`)
+	yamlNameRe   = regexp.MustCompile(`^(?:- |["']|[A-Za-z0-9_.\-]+\s*:(?:\s|$))`)
+	// What a file viewer or a diff puts before a line.
+	gutterRe = regexp.MustCompile(`^(?:\s*\d+[:|\t]\s?|[+\-])`)
+
+	envKeyRe = regexp.MustCompile(`(?i)^(?:env|environ|environment|environment_?variables|env_?vars?)$`)
+)
+
+// placeholderRe matches a variable, a template field, a format verb, a masked
+// value or a <description>.
+var placeholderRe = regexp.MustCompile(`^(?:\$[A-Za-z_][A-Za-z0-9_]*|\$?\{[^{}]*\}|\$?\{\{.*\}\}|\$\([^()]*\)|<[^<>]*>|%[sdvqw]|%\([a-z_]+\)s|%[A-Za-z_]+%|\*+)$`)
+
+// isPlaceholder judges a quoted value. The shell expands no bare $name between
+// single quotes, so there it is a literal.
+func isPlaceholder(value string) bool {
+	v := strings.Trim(value, "\"'\\")
+	if value[0] == '\'' && strings.HasPrefix(v, "$") && isWord(v[1:]) {
+		return false
+	}
+	return placeholderRe.MatchString(v)
+}
+
+// notSecret reports a matched value that is a reference, a placeholder or a
+// piece of code rather than a secret. Keeping these leaves code readable.
+func notSecret(value string) bool {
+	v := strings.Trim(value, "\"'\\")
+	if v == "" || strings.HasPrefix(v, "[REDACTED") {
+		return true
+	}
+	if v != value { // quoted: a literal, unless all of it is a placeholder
+		return isPlaceholder(value)
+	}
+	switch v[0] {
+	case '$', '<', '{', '=', '*':
+		return true
+	case '%':
+		return placeholderRe.MatchString(v)
+	}
+	switch strings.ToLower(v) {
+	case "true", "false", "null", "nil", "none", "undefined", "string", "str", "bytes", "bool", "int", "number", "any", "optional", "required":
+		return true
+	}
+	if strings.ContainsAny(v, "([") {
+		return isExpression(v)
+	}
+	// cfg.Token, self.password: a selector, not a literal.
+	return strings.Contains(v, ".") && !strings.ContainsAny(v, "0123456789/+=@-")
+}
+
+// maySetSecret is a cheap test that a line can match secretLineRe: the name
+// before its first sign ends like one of the sensitive words.
+func maySetSecret(line string) bool {
+	i := strings.IndexAny(line, ":=")
+	if i < 0 {
+		return false
+	}
+	name := strings.TrimRight(line[:i], "\"' \t")
+	return name != "" && strings.IndexByte("dDeEgGlLnNsStTyY", name[len(name)-1]) >= 0 && sensitiveNameRe.MatchString(name[max(0, len(name)-24):])
+}
+
+// exprRe matches the start of a call, an index expression or a generic type,
+// up to the first quote or closing bracket.
+var exprRe = regexp.MustCompile(`^[&!*]*([A-Za-z_][A-Za-z0-9_.]*)?[(\[](.*)$`)
+
+// isExpression reports a bare value with a bracket that reads as code. A
+// password can hold a bracket too: one part of it then mixes letters and digits,
+// or is not a name at all.
+func isExpression(v string) bool {
+	m := exprRe.FindStringSubmatch(v)
+	if m == nil {
+		return false
+	}
+	for _, part := range strings.FieldsFunc(m[1]+" "+m[2], func(r rune) bool { return strings.ContainsRune(" .([&*", r) }) {
+		if !isWord(part) || !notOpaque(part) {
+			return false
+		}
+	}
+	return true
+}
+
+// typeRe matches a type such as list[str], and plainIndexRe two plain words, the
+// second in brackets.
+var (
+	typeRe       = regexp.MustCompile(`^(?:list|dict|tuple|set|type|map|chan)\[`)
+	commentRe    = regexp.MustCompile(`[ \t]#`)
+	plainIndexRe = regexp.MustCompile(`^[a-z]+[(\[][A-Za-z]+[)\]]?\S*$`)
+)
+
+// secretPhrase reports an unquoted value that is a secret to the end of its
+// line. A first word such as "string" is a type unless more words follow it.
+func secretPhrase(value string) bool {
+	word := bareRe.FindString(value)
+	if word == "" {
+		return false
+	}
+	if !notSecret(word) {
+		return true
+	}
+	rest := strings.TrimLeft(value[len(word):], " \t")
+	return isWord(word) && rest != "" && isNameByte(rest[0])
+}
+
+// yamlSecret reports a value after a colon that could be code but, filling its
+// line as it does in a settings file, is more likely a password.
+func yamlSecret(value string) bool {
+	if at := commentRe.FindStringIndex(value); at != nil {
+		value = value[:at[0]]
+	}
+	value = strings.TrimSpace(value)
+	return plainIndexRe.MatchString(value) && !typeRe.MatchString(value) && !strings.HasSuffix(value, ",")
+}
+
+func isWord(s string) bool {
+	for i := range len(s) {
+		if !isNameByte(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// notOpaque keeps words, paths and numbers: a generated token mixes digits
+// and letters.
+func notOpaque(v string) bool {
+	return !strings.ContainsAny(v, "0123456789") || !strings.ContainsAny(strings.ToLower(v), "abcdefghijklmnopqrstuvwxyz")
+}
+
+func replaceValue(re *regexp.Regexp, s string, keep func(string) bool) string {
+	return re.ReplaceAllStringFunc(s, func(m string) string {
+		g := re.FindStringSubmatch(m)
+		if g == nil || keep(g[2]) {
+			return m
+		}
+		return g[1] + redacted
+	})
+}
+
+// Groups of patterns, so that text runs only those it can match.
+const (
+	groupToken = 1 << iota
+	groupHeader
+	groupURL
+	groupEnvObject
+	groupEnvAssign
+	groupName
+	groupCommand
+	allGroups = 1<<iota - 1
+)
+
+// triggers are lower-case literals, at least one of which is in any text a
+// group's patterns match. Go's regexp engine manages about a megabyte a second
+// on these patterns; looking for literals first makes long output affordable.
+var triggers = []struct {
+	group    int
+	literals []string
+}{
+	{groupToken, []string{
+		"eyj", "sk-", "sk_", "rk-", "rk_", "pk-", "pk_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_",
+		"glpat-", "gldt-", "glrt-", "glcbt-", "glptt-", "glsoat-", "xox", "xapp-", "akia", "asia", "abia", "acca",
+		"aiza", "ya29.", "gocspx-", "1//0", "npm_", "pypi-", "hf_", "sg.", "whsec_", "hvs.", "hvb.", "hvr.",
+		"doo_v1_", "dop_v1_", "dor_v1_", "tskey-", "glsa_", "shpat_", "shpca_", "shppa_", "shpss_", "lin_api_",
+		"age-secret-key-", ":aa", "hooks.slack.com", "/api/webhooks/",
+	}},
+	{groupHeader, []string{"cookie", "authorization", "bearer"}},
+	{groupURL, []string{"://", "key=", "sig=", "signature=", "auth=", "code=", "credential=", "token="}},
+	{groupEnvObject, []string{"env\"", "env'", "env\\", "environ", "envvar", "env_var"}},
+	{groupName, []string{"pass", "secret", "token", "jwt", "key", "credential", "cookie", "connection"}},
+	{groupCommand, []string{"curl", "sshpass"}},
+}
+
+func groupsIn(line string) int {
+	groups := 0
+	lower := strings.ToLower(line)
+	for _, t := range triggers {
+		if groups&t.group != 0 {
+			continue
+		}
+		for _, literal := range t.literals {
+			if strings.Contains(lower, literal) {
+				groups |= t.group
+				break
+			}
+		}
+	}
+	if groups&groupToken == 0 && hasOpaqueRun(line) {
+		groups |= groupToken
+	}
+	// NAME= or "name=
+	for rest, base := line, 0; ; {
+		i := strings.IndexByte(rest, '=')
+		if i < 0 {
+			return groups
+		}
+		start := base + i
+		upper := true
+		for start > 0 && isNameByte(line[start-1]) {
+			start--
+			upper = upper && (line[start] < 'a' || line[start] > 'z')
+		}
+		if start < base+i && (upper || (start > 0 && (line[start-1] == '"' || line[start-1] == '\''))) {
+			return groups | groupEnvAssign
+		}
+		// "lowerUPPER=" holds no word boundary, so no pattern matches there.
+		base += i + 1
+		rest = line[base:]
+	}
+}
+
+// hasOpaqueRun reports an underscore followed by 32 letters and digits.
+func hasOpaqueRun(line string) bool {
+	run, after := 0, false
+	for i := range len(line) {
+		switch c := line[i]; {
+		case c == '_':
+			run, after = 0, true
+		case isNameByte(c):
+			if run++; after && run >= 32 {
+				return true
+			}
+		default:
+			run, after = 0, false
+		}
+	}
+	return false
+}
+
+func isNameByte(c byte) bool {
+	return c == '_' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
+}
+
+// maxSpan is how many lines a quoted value or an env object may cover.
+const maxSpan = 400
+
+// redactText hides secrets and environment variables in free text. It is
+// idempotent, so text may pass through it at more than one layer.
+func redactText(s string) string {
+	if s == "" {
+		return s
+	}
+	if strings.Contains(s, "PRIVATE KEY") {
+		s = privateKeyRe.ReplaceAllString(s, redacted)
+	}
+	s = redactLines(s)
+	var b strings.Builder
+	b.Grow(len(s))
+	for s != "" {
+		line := firstLine(s)
+		groups := groupsIn(line)
+		if groups == 0 {
+			b.WriteString(line)
+			s = s[len(line):]
+			continue
+		}
+		// A value can continue on later lines: take lines until the quotes
+		// and brackets this one opens are closed.
+		chunk := line
+		for n := 1; n < maxSpan && len(chunk) < len(s) && openEnded(chunk, groups); n++ {
+			more := firstLine(s[len(chunk):])
+			groups |= groupsIn(more)
+			chunk = s[:len(chunk)+len(more)]
+		}
+		b.WriteString(applyPatterns(chunk, groups))
+		s = s[len(chunk):]
+	}
+	return b.String()
+}
+
+// firstLine returns the first line of s with its line end.
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i+1]
+	}
+	return s
+}
+
+func openEnded(chunk string, groups int) bool {
+	if groups&groupEnvObject != 0 &&
+		(strings.Count(chunk, "{") > strings.Count(chunk, "}") || strings.Count(chunk, "[") > strings.Count(chunk, "]")) {
+		return true
+	}
+	// The value is on the next line, after "name:" or "--name \\".
+	if t := strings.TrimRight(chunk, " \t\r\n"); t != "" && strings.IndexByte("=:>\\", t[len(t)-1]) >= 0 {
+		return true
+	}
+	return strings.Count(chunk, `"`)%2 == 1 || strings.Count(chunk, "'")%2 == 1
+}
+
+func applyPatterns(s string, groups int) string {
+	if groups&groupToken != 0 {
+		s = tokenRe.ReplaceAllString(s, redacted)
+		s = replaceValue(opaqueRe, s, notOpaque)
+	}
+	if groups&groupHeader != 0 {
+		s = cookieRe.ReplaceAllString(s, "${1}"+redacted)
+		s = authParamsRe.ReplaceAllString(s, "${1}"+redacted)
+		s = authRe.ReplaceAllString(s, "${1}"+redacted)
+		s = bearerRe.ReplaceAllString(s, "${1}"+redacted)
+	}
+	if groups&groupURL != 0 {
+		s = urlPasswordRe.ReplaceAllString(s, "${1}:"+redacted+"@")
+		s = urlTokenRe.ReplaceAllString(s, "${1}"+redacted+"@")
+		s = urlQueryRe.ReplaceAllString(s, "${1}"+redacted)
+	}
+	if groups&groupEnvObject != 0 {
+		s = envObjectRe.ReplaceAllString(s, "${1}\""+redacted+"\"")
+	}
+	if groups&groupEnvAssign != 0 {
+		s = envItemRe.ReplaceAllString(s, "${1}"+redacted)
+		s = replaceValue(envAssignRe, s, notEnvValue)
+	}
+	if groups&groupName != 0 {
+		s = replaceValue(assignmentRe, s, notSecret)
+		s = replaceValue(secretFlagRe, s, notSecret)
+		s = replaceValue(proseRe, s, notOpaque)
+		s = uuidKeyRe.ReplaceAllString(s, "${1}"+redacted)
+	}
+	if groups&groupCommand != 0 {
+		s = replaceValue(curlUserRe, s, notSecret)
+		s = replaceValue(sshpassRe, s, notSecret)
+	}
+	return s
+}
+
+// notEnvValue keeps only references and empty or already hidden values. Unlike
+// a sensitive name, NAME=value needs no judgement about the value.
+func notEnvValue(value string) bool {
+	v := strings.Trim(value, "\"'\\")
+	if v == "" || strings.HasPrefix(v, "[REDACTED") {
+		return true
+	}
+	if v != value && value[0] == '\'' {
+		return isPlaceholder(value)
+	}
+	return v[0] == '$' || v[0] == '='
+}
+
+// redactLines handles the two layouts that only show across lines: a run of
+// assignments, where values may contain spaces (the output of env, a dotenv
+// file), and YAML, where an env block or a value can cover several lines.
+func redactLines(s string) string {
+	if !strings.ContainsAny(s, "=:") {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	for i := 0; i < len(lines); {
+		end := i
+		for end < len(lines) && envLineRe.MatchString(lines[end]) {
+			end++
+		}
+		if end-i >= 3 {
+			for ; i < end; i++ {
+				lines[i] = replaceValue(envLineRe, lines[i], func(v string) bool { return strings.HasPrefix(v, "[REDACTED") })
+			}
+			continue
+		}
+		i = max(end, i+1)
+	}
+	for i := 0; i < len(lines); i++ {
+		if !strings.ContainsAny(lines[i], "|>") || !secretBlockRe.MatchString(lines[i][len(gutterRe.FindString(lines[i])):]) {
+			continue
+		}
+		for key := column(lines[i], true); i+1 < len(lines) && continues(lines[i+1], key); i++ {
+			lines[i+1] = hideLine(lines[i+1])
+		}
+	}
+	for i := 0; i < len(lines); i++ {
+		gutter := ""
+		if c := lines[i]; c != "" && c[0] <= '9' { // only then can it have one
+			gutter = gutterRe.FindString(c)
+		}
+		if !maySetSecret(lines[i][len(gutter):]) {
+			continue
+		}
+		g := secretLineRe.FindStringSubmatch(lines[i][len(gutter):])
+		if g == nil {
+			continue
+		}
+		key, more := column(lines[i], true), g[2][0] == ':'
+		if g[3] == "" { // the value may start on the next line
+			if !more || i+1 == len(lines) || !continues(lines[i+1], key) {
+				continue
+			}
+			next := strings.TrimSpace(lines[i+1][len(gutterRe.FindString(lines[i+1])):])
+			if yamlNameRe.MatchString(next) || (!secretPhrase(next) && !yamlSecret(next)) {
+				continue
+			}
+		} else if secretPhrase(g[3]) || (more && yamlSecret(g[3])) {
+			lines[i] = gutter + g[1] + redacted
+		} else {
+			continue
+		}
+		for ; more && i+1 < len(lines) && continues(lines[i+1], key); i++ {
+			lines[i+1] = hideLine(lines[i+1])
+		}
+	}
+	for i := 0; i < len(lines); i++ {
+		g := envBlockRe.FindStringSubmatch(lines[i])
+		if g == nil {
+			continue
+		}
+		indent := len(g[1])
+		key := -1 // the column of the last name that has a value
+		for i+1 < len(lines) {
+			next := lines[i+1]
+			rest := strings.TrimLeft(next, " \t+-|>0123456789:")
+			deeper := len(next)-len(strings.TrimLeft(next, " \t+|>")) > indent
+			item := strings.HasPrefix(strings.TrimLeft(next, " \t"), "- ")
+			if rest != "" && !deeper && !item {
+				break
+			}
+			i++
+			if key >= 0 && continues(next, key) {
+				lines[i] = hideLine(next)
+				continue
+			}
+			key = -1
+			if yamlPairRe.MatchString(next) {
+				key = column(next, true)
+			}
+			lines[i] = replaceValue(yamlPairRe, next, notEnvValue)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// column is where a line's text starts, not counting its gutter. With key, list
+// dashes before the text are skipped too.
+func column(line string, key bool) int {
+	line = line[len(gutterRe.FindString(line)):]
+	text := strings.TrimLeft(line, " \t")
+	for key && strings.HasPrefix(text, "- ") {
+		text = strings.TrimLeft(text[1:], " \t")
+	}
+	return len(line) - len(text)
+}
+
+// continues reports a line that belongs to the YAML value of a name at column
+// key: a blank line, or one that is indented further.
+func continues(line string, key int) bool {
+	return strings.TrimSpace(line[len(gutterRe.FindString(line)):]) == "" || column(line, false) > key
+}
+
+func hideLine(line string) string {
+	start := len(gutterRe.FindString(line)) + column(line, false)
+	if strings.TrimSpace(line[start:]) == "" {
+		return line
+	}
+	return line[:start] + redacted
+}
+
+var (
+	// Commands whose output is the environment. envPrints handles env itself.
+	envDumpRe = regexp.MustCompile(`(?m)(?:^|[\s;&|("'` + "`" + `/])printenv\b` +
+		`|(?:^|[;&|({]\s*)(?:set|export|export\s+-p|declare\s+-[a-z]*[xp][a-z]*|typeset\s+-x|compgen\s+-[ve])\s*(?:$|[|;&>)])` +
+		`|/proc/[^/\s]+/environ\b|\bshow-environment\b|\bps\s+[a-z]*e[a-z]*ww|\bdocker\s+(?:compose\s+)?(?:inspect|config)\b`)
+	// Scripts that can print it.
+	envScriptRe = regexp.MustCompile(`(?s)\b(?:python[0-9.]*|node|bun|deno|ruby|perl|php)\b.*(?:os\.environ|os\.getenv|process\.env|Deno\.env|\bENV\b|%ENV|getenv)`)
+	// Commands whose output is a secret.
+	secretCommandRe = regexp.MustCompile(`\b(?:gh\s+auth\s+(?:token|status\s+.*-t)|gcloud\s+auth\s+(?:application-default\s+)?print-|aws\s+(?:configure\s+(?:get|export)|sts\s+(?:assume|get-session)|secretsmanager\s+get|ssm\s+get-param|ecr\s+get-login)|az\s+account\s+get-access-token|infisical\s+(?:secrets|export|run)|secrets\s+(?:get|show|run|sync|export)|(?:bw|rbw)\s+(?:get|list|export|unlock)|op\s+(?:read|item\s+get)|pass\s+show|secret-tool\s+(?:lookup|search)|security\s+find-(?:generic|internet)-password|vault\s+(?:kv\s+get|read)|kubectl\s+(?:get|describe)\s+secrets?|sops\s+(?:-d|--decrypt|decrypt)|age\s+(?:-d|--decrypt)|gpg\s+.*(?:-d\b|--decrypt|--export-secret)|openssl\s+rand|docker\s+secret)`)
+	// Files that exist to hold secrets or environment variables.
+	secretFileRe = regexp.MustCompile(`(?i)(?:^|[/\s"'=:@<])(?:\.env(?:rc|\.[a-z0-9_.\-]+)?|[a-z0-9_.\-]+\.env|\.secrets?|\.netrc|_netrc|\.pgpass|\.npmrc|\.pypirc|\.git-credentials|\.htpasswd|\.my\.cnf|\.vault-token|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|credentials(?:\.(?:json|ya?ml|toml|db))?|secrets?\.(?:json|ya?ml|toml|env|txt)|[a-z0-9_.\-]*(?:api[_\-]?key|password|credential|private[_\-]?key)[a-z0-9_.\-]*\.(?:txt|json|ya?ml|csv|toml)|auth\.json|hosts\.yml|service[_\-]?account[a-z0-9_\-]*\.json|kubeconfig|[a-z0-9_.\-]+\.(?:pem|key|p12|pfx|jks|keystore|kdbx|age))(?:$|[\s"'` + "`" + `;|&)>?#])|/\.(?:aws|kube)/config\b|/\.docker/config\.json\b`)
+)
+
+// programRe matches a plain program name or path. A file descriptor, a variable
+// or text with spaces is not one.
+var programRe = regexp.MustCompile(`^[A-Za-z_./~][A-Za-z0-9_./~+\-]*$`)
+
+// envPrints reports words that run env without a program, which makes it print
+// the environment. Other words may come first, as in "ssh host env". Only a word
+// that is certainly a program clears the command; anything unclear counts as
+// printing.
+func envPrints(words []string) bool {
+	for i, word := range words {
+		if word != "env" && !strings.HasSuffix(word, "/bin/env") {
+			continue
+		}
+		program := false
+		for rest := words[i+1:]; len(rest) > 0 && !program; rest = rest[1:] {
+			switch word := rest[0]; word {
+			case "-u", "--unset", "-C", "--chdir":
+				rest = rest[min(1, len(rest)-1):] // skip the option's value
+			default:
+				program = programRe.MatchString(word)
+			}
+		}
+		if !program {
+			return true
+		}
+	}
+	return false
+}
+
+// shellCommands splits shell text into commands and those into words. It knows
+// quotes, escapes, comments and operators, which is enough to find a program's
+// arguments. A quoted word that holds a command itself, as after "bash -c", is
+// split as well.
+func shellCommands(text string, depth int) [][]string {
+	var commands [][]string
+	var words []string
+	var word strings.Builder
+	var nested []string
+	inWord, quoted := false, false
+	endWord := func() {
+		if inWord {
+			if quoted && strings.ContainsAny(word.String(), " \t\n;|&()<>`") {
+				nested = append(nested, word.String())
+			}
+			words = append(words, word.String())
+		}
+		word.Reset()
+		inWord, quoted = false, false
+	}
+	endCommand := func() {
+		endWord()
+		if len(words) > 0 {
+			commands = append(commands, words)
+		}
+		words = nil
+	}
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; c {
+		case ' ', '\t', '\r':
+			endWord()
+		case '\n', ';', '&', '|', '(', ')', '<', '>', '`':
+			endCommand()
+		case '#':
+			if inWord {
+				word.WriteByte(c)
+				continue
+			}
+			if end := strings.IndexByte(text[i:], '\n'); end >= 0 {
+				i += end - 1
+			} else {
+				i = len(text)
+			}
+		case '\\':
+			if i++; i < len(text) && text[i] != '\n' {
+				inWord = true
+				word.WriteByte(text[i])
+			}
+		case '"', '\'':
+			inWord, quoted = true, true
+			for i++; i < len(text) && text[i] != c; i++ {
+				if c == '"' && text[i] == '\\' && i+1 < len(text) {
+					i++
+				}
+				word.WriteByte(text[i])
+			}
+		default:
+			inWord = true
+			word.WriteByte(c)
+		}
+	}
+	endCommand()
+	if depth < 3 {
+		for _, inner := range nested {
+			commands = append(commands, shellCommands(inner, depth+1)...)
+		}
+	}
+	return commands
+}
+
+// revealingCommand reports a command whose output cannot be filtered by shape:
+// "printenv X" prints a bare value with nothing around it to recognize.
+func revealingCommand(command string) bool {
+	if command == "" {
+		return false
+	}
+	if slices.ContainsFunc(shellCommands(command, 0), envPrints) || envDumpRe.MatchString(command) || envScriptRe.MatchString(command) || secretCommandRe.MatchString(command) {
+		return true
+	}
+	// JavaScript's process.env is spelled like a dotenv file.
+	if secretFileRe.MatchString(strings.NewReplacer("process.env", "", "meta.env", "").Replace(command)) {
+		return true
+	}
+	return printsInherited(command)
+}
+
+// A revealing step hides every string except the fields that say what it did.
+// Payloads differ by tool and by agy release, so an unknown field counts as
+// output.
+func namesAction(key string) bool {
+	k := strings.ToLower(key)
+	switch k {
+	case "type", "status", "createdat", "source", "id", "name", "originalname", "toolname", "servername", "cwd", "cmd", "query", "pattern":
+		return true
+	}
+	for _, suffix := range []string{"commandline", "command", "path", "uri", "directory", "file"} {
+		if strings.HasSuffix(k, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// withheldKeys hold output or file contents. In a revealing step each is
+// replaced whole, and none of them can mark a step as revealing.
+var withheldKeys = map[string]bool{
+	"combinedoutput": true, "output": true, "stdout": true, "stderr": true, "full": true,
+	"content": true, "codecontent": true, "rawcontent": true, "contents": true, "filecontent": true,
+	"actionresult": true, "result": true, "results": true, "response": true, "matchperline": true,
+	"replacementcontent": true, "targetcontent": true, "replacementchunks": true, "unifieddiff": true, "diff": true,
+	"error": true, "steprenderinfo": true, "payload": true,
+}
+
+// redactStep redacts one step object. The result has the same shape, so it
+// still decodes as a daemon.Step.
+func redactStep(raw json.RawMessage) (json.RawMessage, error) {
+	v, err := decodeJSON(raw)
+	if err != nil {
+		return nil, err
+	}
+	step, ok := v.(map[string]any)
+	if !ok {
+		return nil, errNotObject
+	}
+	return json.Marshal(redactValue(step, revealingStep(step)))
+}
+
+func decodeJSON(raw []byte) (any, error) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var v any
+	err := d.Decode(&v)
+	return v, err
+}
+
+// revealingStep reports a step that ran a revealing command or touched a
+// secrets file. A planner step proposes many calls, so its calls are judged one
+// by one in redactValue instead.
+func revealingStep(step map[string]any) bool {
+	for key, v := range step {
+		if key == "plannerResponse" {
+			continue
+		}
+		if revealingField(key, v) {
+			return true
+		}
+	}
+	return false
+}
+
+// revealingArgs looks for a revealing command or a secrets path among the
+// fields that name what a tool acts on.
+func revealingArgs(v any) bool { return revealingField("", v) }
+
+// revealingField judges the value of one field. A list is judged by the name of
+// the field that holds it, as in "paths": [...].
+func revealingField(key string, v any) bool {
+	k := strings.ToLower(key)
+	isCommand := strings.Contains(k, "command") || k == "cmd" || k == "script" || k == "argv"
+	switch t := v.(type) {
+	case map[string]any:
+		for name, child := range t {
+			if !withheldKeys[strings.ToLower(name)] && revealingField(name, child) {
+				return true
+			}
+		}
+	case []any:
+		var words []string
+		for _, child := range t {
+			// "command": ["env", "A=b", "make"] is one command in words, while
+			// "commands" lists whole ones.
+			word, isWord := child.(string)
+			if isWord {
+				words = append(words, word)
+			}
+			if isWord && isCommand && !strings.HasSuffix(k, "s") {
+				continue
+			}
+			if revealingField(key, child) {
+				return true
+			}
+		}
+		return isCommand && (envPrints(words) || revealingCommand(strings.Join(words, " ")))
+	case string:
+		switch {
+		case k == "argumentsjson":
+			parsed, err := decodeJSON([]byte(t))
+			return err == nil && revealingArgs(parsed)
+		case isCommand:
+			return revealingCommand(t)
+		case strings.Contains(k, "path"), strings.Contains(k, "file"), strings.Contains(k, "uri"), strings.Contains(k, "directory"):
+			return secretFileRe.MatchString(t)
+		}
+	}
+	return false
+}
+
+func redactValue(v any, hide bool) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for key, child := range t {
+			switch {
+			case envKeyRe.MatchString(key):
+				out[redactText(key)] = blank(child, redacted)
+			case sensitiveNameRe.MatchString(key) && !isScalarFlag(child):
+				out[redactText(key)] = blank(child, redacted)
+			case hide && withheldKeys[strings.ToLower(key)]:
+				out[redactText(key)] = blank(child, withheld)
+			case strings.EqualFold(key, "argumentsJson"):
+				out[key] = redactArguments(child, hide)
+			default:
+				if text, ok := child.(string); ok && hide && text != "" && !namesAction(key) {
+					out[redactText(key)] = withheld
+					continue
+				}
+				out[redactText(key)] = redactValue(child, hide)
+			}
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, child := range t {
+			if _, ok := child.(string); ok && hide {
+				child = withheld
+			}
+			out[i] = redactValue(child, hide)
+		}
+		return out
+	case string:
+		return redactText(t)
+	}
+	return v
+}
+
+// redactArguments redacts a tool call's arguments, which are JSON in a string.
+func redactArguments(v any, hide bool) any {
+	s, ok := v.(string)
+	if !ok {
+		return redactValue(v, hide)
+	}
+	parsed, err := decodeJSON([]byte(s))
+	if err != nil {
+		if hide {
+			return withheld
+		}
+		return redactText(s)
+	}
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(redactValue(parsed, hide || revealingArgs(parsed))) != nil {
+		return redacted
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// isScalarFlag keeps counters and switches such as "maxToken": 4096.
+func isScalarFlag(v any) bool {
+	switch v.(type) {
+	case bool, json.Number, nil:
+		return true
+	}
+	return false
+}
+
+// blank replaces every string under v and empties lists, keeping objects so
+// the typed decoders still accept the payload.
+func blank(v any, marker string) any {
+	switch t := v.(type) {
+	case map[string]any:
+		if marker == redacted { // the names in an env object are dropped too
+			return map[string]any{redacted: redacted}
+		}
+		out := make(map[string]any, len(t))
+		for key, child := range t {
+			out[redactText(key)] = blank(child, marker)
+		}
+		return out
+	case []any:
+		return []any{}
+	case string:
+		if t == "" {
+			return t
+		}
+		return marker
+	case json.Number:
+		if marker == redacted {
+			return json.Number("0")
+		}
+	}
+	return v
+}

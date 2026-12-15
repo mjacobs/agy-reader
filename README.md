@@ -211,6 +211,65 @@ It lists calls that sent 100K or more input tokens without the prompt cache,
 which is where a broken cache shows up. It reads only the JSON copies, so run
 the watcher to keep them current. Details: [Token usage](docs/usage.md).
 
+### MCP server
+
+`agy-reader-mcp` lets Claude Code, opencode and other MCP clients search and
+read your saved sessions. It is a separate binary that talks over stdin and
+stdout. Build it from a checkout, with `~/.local/bin` on your `PATH`:
+
+```bash
+go build -o ~/.local/bin/agy-reader-mcp ./cmd/agy-reader-mcp
+```
+
+Add it to Claude Code for all your projects:
+
+```bash
+claude mcp add --scope user agy-reader -- agy-reader-mcp
+```
+
+Add it to opencode:
+
+```bash
+opencode mcp add --global agy-reader -- agy-reader-mcp
+```
+
+That command writes this to `~/.config/opencode/opencode.json`:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "agy-reader": {
+        "type": "local",
+        "command": ["agy-reader-mcp"]
+      }
+    }
+  }
+}
+```
+
+| Tool | What it returns |
+| --- | --- |
+| `list_sessions` | sessions by last activity, filtered by date, workspace and model |
+| `search_sessions` | sessions with a step that holds every word of a query, with snippets |
+| `get_session` | a transcript as Markdown, in pages |
+| `get_tool_calls` | a session's tool calls, with arguments, status and, on request, output |
+
+It covers the same stores as `agy-reader --list`; pass `--root` to pin others.
+It reads the watcher's JSON copies, and the session file itself when a copy is
+missing. `get_session` and `get_tool_calls` also read the session file when the
+copy is out of date; listing and search use the older copy and say so.
+
+The server is read-only. It never contacts Antigravity or writes to a session
+store. While a session file is in use, the server reads a private temporary
+copy and then deletes it.
+
+Values that look like passwords, keys or tokens, and the values of environment
+variables, are replaced with `[REDACTED]`. The output of commands such as `env`
+and the contents of files such as `.env` are withheld. This works by pattern, so
+it hides some harmless text and can miss a secret with no recognizable form.
+Everything else in a transcript goes to the client and the model it uses.
+
 ### Doctor
 
 When sessions are missing or a viewer shows stale transcripts, start here:
