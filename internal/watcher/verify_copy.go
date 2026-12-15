@@ -20,6 +20,7 @@ import (
 	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/session"
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 const verifierEnv = "AGY_READER_PAIR_VERIFIER"
@@ -151,7 +152,7 @@ func verifyCopy(ctx context.Context, config verifierConfig, source discovery.Ses
 }
 
 func backupConversation(ctx context.Context, source, destination string) error {
-	absolute, err := filepath.Abs(source)
+	absolute, err := storepath.Abs(source)
 	if err != nil {
 		return err
 	}

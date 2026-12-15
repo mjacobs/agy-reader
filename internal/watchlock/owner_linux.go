@@ -8,6 +8,8 @@ import (
 	"strconv"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 const rootSeals = unix.F_SEAL_SEAL | unix.F_SEAL_SHRINK | unix.F_SEAL_GROW | unix.F_SEAL_WRITE
@@ -16,7 +18,7 @@ const rootSeals = unix.F_SEAL_SEAL | unix.F_SEAL_SHRINK | unix.F_SEAL_GROW | uni
 // the returned descriptor stays open. Keeping this in memory leaves the
 // lock file and any symlink target untouched.
 func RecordRoot(lock *os.File, root string) (*os.File, error) {
-	path, err := filepath.Abs(root)
+	path, err := storepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}

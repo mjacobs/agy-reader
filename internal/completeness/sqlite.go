@@ -17,6 +17,8 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
+
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 var sourceTables = []struct {
@@ -68,7 +70,7 @@ func ReadSnapshot(ctx context.Context, path string) (*Snapshot, error) {
 // conversation preserved alongside its migrated database.
 func ReadOfflineSnapshot(ctx context.Context, path string) (*Snapshot, error) {
 	if filepath.Ext(path) == ".pb" {
-		absolute, err := filepath.Abs(path)
+		absolute, err := storepath.Abs(path)
 		if err != nil {
 			return nil, err
 		}
@@ -99,7 +101,7 @@ func openReadOnlySQLite(ctx context.Context, path string) (*sql.DB, *sql.Conn, e
 }
 
 func openReadOnlySQLiteWithOptions(ctx context.Context, path string, immutable bool) (*sql.DB, *sql.Conn, error) {
-	path, err := filepath.Abs(path)
+	path, err := storepath.Abs(path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -182,7 +184,7 @@ func shouldFallbackImmutableCascadeID(path string, err error) bool {
 	if !isCantOpenOrReadOnly(err) {
 		return false
 	}
-	absPath, absErr := filepath.Abs(path)
+	absPath, absErr := storepath.Abs(path)
 	if absErr != nil {
 		return false
 	}

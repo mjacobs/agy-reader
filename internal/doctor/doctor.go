@@ -24,6 +24,7 @@ import (
 	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/session"
+	"github.com/mjacobs/agy-reader/internal/storepath"
 	"github.com/mjacobs/agy-reader/internal/watchlock"
 )
 
@@ -422,9 +423,12 @@ func WatchCoversRoot(explicitRoots []string, envRoot, root string, defaultRoots 
 	return false
 }
 
+// sameRootPath compares two roots, either of which may come from another
+// process's command line or environment. A relative one is compared by its
+// spelling only, since that process may run in another directory.
 func sameRootPath(a, b string) bool {
-	ca := filepath.Clean(a)
-	cb := filepath.Clean(b)
+	ca := cleanRootPath(a)
+	cb := cleanRootPath(b)
 	if ca == cb {
 		return true
 	}
@@ -434,6 +438,13 @@ func sameRootPath(a, b string) bool {
 	ra, errA := filepath.EvalSymlinks(ca)
 	rb, errB := filepath.EvalSymlinks(cb)
 	return errA == nil && errB == nil && ra == rb
+}
+
+func cleanRootPath(path string) string {
+	if filepath.IsAbs(path) {
+		path = storepath.Resolve(path)
+	}
+	return filepath.Clean(path)
 }
 
 // WatchProcCoverage decides one watch process's coverage of root from its
@@ -478,7 +489,7 @@ func ScanProcForWatch(root string) (running, known bool) {
 }
 
 func resolveLockPath(path string) (string, error) {
-	abs, err := filepath.Abs(path)
+	abs, err := storepath.Abs(path)
 	if err != nil {
 		return "", err
 	}
@@ -505,7 +516,7 @@ func scanProcForWatch(procDir string, self int, root string, readRoot pollingRoo
 	lockUnreadable := lockErr != nil && !errors.Is(lockErr, os.ErrNotExist)
 	absRoot := root
 	if !filepath.IsAbs(root) {
-		if abs, err := filepath.Abs(root); err == nil {
+		if abs, err := storepath.Abs(root); err == nil {
 			absRoot = abs
 		}
 	}

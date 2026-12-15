@@ -17,10 +17,10 @@ func ideProcessCSRFToken(root, base string, pid int) string {
 // Look up only the PID from the IDE startup log and require it to own the
 // logged HTTP listener before reading that credential.
 func ideCSRFTokenFromProc(proc, root, base string, pid int) string {
-	home, err := os.UserHomeDir()
+	ideRoot, err := defaultIDERoot()
 	// The daemon opens the default path even when it is a symlink to a
 	// moved store. Use the same spelling and alias checks as DetectSurface.
-	if err != nil || !isDefaultIDELocation(root, filepath.Join(home, DefaultIDERootSubpath)) {
+	if err != nil || !isDefaultIDELocation(root, ideRoot) {
 		return ""
 	}
 	if pid <= 0 {

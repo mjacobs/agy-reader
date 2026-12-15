@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 // DefaultIDERootSubpath is the user-relative location of the Antigravity IDE
@@ -48,16 +50,25 @@ const (
 // default IDE location. Everything else defaults to the CLI surface,
 // preserving the original behavior for custom CLI roots.
 func DetectSurface(root string) Surface {
+	root = storepath.Resolve(root)
 	if fileExists(filepath.Join(root, "cli.log")) || hasSharedServerFiles(root) {
 		return SurfaceCLI
 	}
 	if fileExists(filepath.Join(root, ideStateFile)) {
 		return SurfaceIDE
 	}
-	if home, err := os.UserHomeDir(); err == nil && isDefaultIDELocation(root, filepath.Join(home, DefaultIDERootSubpath)) {
+	if ideRoot, err := defaultIDERoot(); err == nil && isDefaultIDELocation(root, ideRoot) {
 		return SurfaceIDE
 	}
 	return SurfaceCLI
+}
+
+func defaultIDERoot() (string, error) {
+	home, err := homeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, DefaultIDERootSubpath), nil
 }
 
 // isDefaultIDELocation reports whether root is the default IDE store. Its
@@ -65,7 +76,10 @@ func DetectSurface(root string) Surface {
 // time, from its absolute spelling, the way the operating system resolves a
 // path: each symbolic link is followed where it is met, and a ".." in a link
 // target leaves the directory the walk has physically reached, not the one its
-// spelling names.
+// spelling names. storepath.Abs gives both root and the default path their
+// absolute spellings: a relative --root and a relative HOME start at the
+// physical working directory, whatever $PWD calls it, so the two sides agree
+// (agy-reader#8623, option 2).
 //
 // The walk tracks whether it is inside the store by way of the default IDE
 // entry (the "antigravity" entry of ~/.gemini):
@@ -105,12 +119,15 @@ func DetectSurface(root string) Surface {
 // --root that links to the real IDE store an IDE store, which is the same
 // layout (agy-reader#95cz, option 1; docs/surfaces.md).
 func isDefaultIDELocation(root, ideRoot string) bool {
-	if filepath.Clean(root) == ideRoot {
-		return true
-	}
-	abs, err := filepath.Abs(root)
+	abs, err := storepath.Abs(root)
 	if err != nil {
 		return false
+	}
+	if ideRoot, err = storepath.Abs(ideRoot); err != nil {
+		return false
+	}
+	if abs == ideRoot {
+		return true
 	}
 	w := &ideWalk{name: filepath.Base(ideRoot)}
 	parent, _, ok := w.lookup("", filepath.Dir(ideRoot))
@@ -255,7 +272,7 @@ func IDELogsDir() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve user config dir: %w", err)
 	}
-	return filepath.Join(cfg, "Antigravity", "logs"), nil
+	return filepath.Join(storepath.Resolve(cfg), "Antigravity", "logs"), nil
 }
 
 func discoverIDEConnection(root, logsDir string) (Connection, error) {

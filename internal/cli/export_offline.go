@@ -20,6 +20,7 @@ import (
 	"github.com/mjacobs/agy-reader/internal/completeness"
 	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/render"
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 const offlineMarkdownNotice = "> Offline SQLite reconstruction; not daemon-verified.\n\n"
@@ -63,6 +64,9 @@ func RunExportOffline(ctx context.Context, argv []string, stdout, stderr io.Writ
 	if !info.Mode().IsRegular() {
 		return errors.New("export-offline source must be a regular file")
 	}
+	// The session and the search for its children must use one folder. As text,
+	// the folder of "link/../session.db" is not the one the session is read from.
+	path = storepath.Resolve(path)
 	snapshot, err := completeness.ReadOfflineSnapshot(ctx, path)
 	if err != nil {
 		return fmt.Errorf("read offline source: %w", err)

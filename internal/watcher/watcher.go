@@ -20,6 +20,7 @@ import (
 	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/session"
+	"github.com/mjacobs/agy-reader/internal/storepath"
 	"github.com/mjacobs/agy-reader/internal/subagent"
 	"github.com/mjacobs/agy-reader/internal/vcache"
 	"github.com/mjacobs/agy-reader/internal/watchlock"
@@ -315,7 +316,7 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 		if ctx.Err() != nil {
 			break
 		}
-		key, err := filepath.Abs(root)
+		key, err := storepath.Abs(root)
 		if err != nil {
 			return err
 		}
@@ -361,6 +362,13 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 		for _, w := range watchers {
 			if ctx.Err() != nil {
 				return false, nil
+			}
+			// The path given for this root does not open, so there is nothing
+			// to sync or lock. Its idle state is unknown, so it does not end
+			// the watch either.
+			if storepath.Unopenable(w.Root) {
+				allIdleExpired = false
+				continue
 			}
 			if w.watchLock == nil {
 				lock, err := acquireWatchLock(w.Root)

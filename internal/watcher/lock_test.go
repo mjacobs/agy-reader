@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/mjacobs/agy-reader/internal/discovery"
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 // The helper is a separate process so the test exercises kernel ownership,
@@ -180,6 +182,31 @@ func TestRunLoopFailsWhenStoreCannotBeLocked(t *testing.T) {
 	}
 	if err := RunLoop(t.Context(), []string{root}, time.Second, 0); err == nil {
 		t.Fatal("watcher ran without acquiring its store lock")
+	}
+}
+
+// A root the operating system cannot open, here one through a file, is waited for
+// (agy-reader#a597). Read as text it is a store, which a watch used to sync.
+func TestRunLoopWaitsOnUnopenableRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows applies .. to the spelling of a path")
+	}
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	base := t.TempDir()
+	if err := os.WriteFile(filepath.Join(base, "file"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	root := storepath.Resolve(base + "/file/..")
+	if err := RunLoop(ctx, []string{root}, 10*time.Millisecond, 30*time.Millisecond); err != nil {
+		t.Errorf("RunLoop(%q): %v", root, err)
+	}
+	if ctx.Err() == nil {
+		t.Error("the watch ended on its own")
+	}
+	if _, err := os.Stat(filepath.Join(base, watchLockName)); err == nil {
+		t.Error("the watch locked the folder that holds the file")
 	}
 }
 

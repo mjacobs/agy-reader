@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 // agy embeds the language server. An explicit --csrf_token launch argument
@@ -32,7 +34,7 @@ func cliEndpointFromProc(proc, root, wantedURL string) (string, string) {
 func discoverCLIConnections(root string) []Connection { return cliEndpointsFromProc("/proc", root, "") }
 
 func cliEndpointsFromProc(proc, root, wantedURL string) []Connection {
-	root, err := filepath.Abs(root)
+	root, err := storepath.Abs(root)
 	if err != nil {
 		return nil
 	}

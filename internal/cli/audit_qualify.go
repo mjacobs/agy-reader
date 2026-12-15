@@ -16,6 +16,7 @@ import (
 	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/session"
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 func RunAuditQualify(args []string) error {
@@ -39,7 +40,7 @@ func RunAuditQualifyTo(args []string, out io.Writer) error {
 			return fmt.Errorf("audit-qualify: invalid conversation ID %q", id)
 		}
 	}
-	absRoot, err := filepath.Abs(*root)
+	absRoot, err := storepath.Abs(*root)
 	if err != nil {
 		return err
 	}

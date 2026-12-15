@@ -35,6 +35,21 @@
 
 ### Fixed
 
+- A `--root` or `ANTIGRAVITY_CLI_ROOT` with `..` after a link now reads the
+  store the operating system opens at that path. Before, `link/..` was
+  cancelled as text, so `--list` could report an empty store, or another
+  store's conversations (agy-reader#cysh). A path the operating system cannot
+  open, such as `missing/../store`, no longer reads another folder
+  (agy-reader#a597). `export-offline --with-children` finds the children of a
+  session named by such a path (agy-reader#aq1p).
+- A relative `--root` used after `cd` through a link now means the same folder
+  for finding the daemon as for reading conversations. Before, the daemon
+  lookup followed the spelling in `$PWD`, so `--root ..` in a T3 Code store
+  could select the IDE's daemon and leave the store unsynced (agy-reader#7pjq).
+- A relative `HOME`, such as `..` or `link/..`, now names the folder the
+  operating system opens, both for the default stores and for recognizing the
+  IDE store. Before, `--watch` could take a linked IDE store for a CLI store
+  and leave it unsynced (agy-reader#v3zs, #4ng2, #txa0x).
 - `--watch` no longer re-checks every unchanged conversation again and again
   for about a day after an upgrade that changes the verification rules. Such
   an upgrade rewrites every sidecar, and the watcher took its own writes for

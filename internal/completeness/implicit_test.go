@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/mjacobs/agy-reader/internal/testfixture"
@@ -53,5 +54,31 @@ func TestOfflineImplicitEnvelope(t *testing.T) {
 		if _, _, err := implicitTrajectory(bad); err == nil {
 			t.Fatal("accepted unsupported implicit envelope")
 		}
+	}
+}
+
+// A relative path is read from the physical working directory, also when the
+// shell entered it through a link (agy-reader#7pjq).
+func TestReadOfflineSnapshotFromLinkedWorkingDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows applies .. to the spelling of a path")
+	}
+	base := t.TempDir()
+	for _, dir := range []string{"store/conversations", "store/work", "launch"} {
+		if err := os.MkdirAll(filepath.Join(base, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := proto.Marshal(testfixture.Message(t, "gemini_coder.Trajectory", []byte(legacyFixture)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testfixture.LegacyBytes(t, filepath.Join(base, "store", "conversations", "chat.pb"), raw)
+	if err := os.Symlink(filepath.Join(base, "store", "work"), filepath.Join(base, "launch", "work")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	t.Chdir(filepath.Join(base, "launch", "work"))
+	if _, err := ReadOfflineSnapshot(t.Context(), "../conversations/chat.pb"); err != nil {
+		t.Fatal(err)
 	}
 }

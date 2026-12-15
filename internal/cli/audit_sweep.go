@@ -20,6 +20,7 @@ import (
 	"github.com/mjacobs/agy-reader/internal/doctor"
 	"github.com/mjacobs/agy-reader/internal/render"
 	"github.com/mjacobs/agy-reader/internal/session"
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 const SweepManifestVersion = 5
@@ -107,7 +108,7 @@ func RunAuditSweepTo(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 	}
-	absRoot, err := filepath.Abs(*root)
+	absRoot, err := storepath.Abs(*root)
 	if err != nil {
 		return err
 	}

@@ -175,21 +175,23 @@ func TestRunUsageRejectsMissingNamedRoot(t *testing.T) {
 	}
 }
 
-func TestRunUsageChecksTheCleanedRoot(t *testing.T) {
+// The check of a named root and the scan read the same folder, the one the
+// operating system opens (agy-reader#cysh).
+func TestRunUsageReadsTheFolderTheRootOpens(t *testing.T) {
 	base := t.TempDir()
 	store := usageRoot(t)
-	if err := os.Rename(store, filepath.Join(base, "store")); err != nil {
-		t.Fatal(err)
-	}
 	releases := filepath.Join(base, "deploy", "releases")
 	if err := os.MkdirAll(releases, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(store, filepath.Join(base, "deploy", "store")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(releases, filepath.Join(base, "current")); err != nil {
 		t.Fatal(err)
 	}
-	// Physically current/.. is base/deploy, which has no store; lexically it
-	// is base, which does.
+	// current/.. opens base/deploy, which has the store; as text it is base,
+	// which has none.
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", filepath.Join(base, "current")+"/../store")
 	var out, errOut bytes.Buffer
 	now := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)

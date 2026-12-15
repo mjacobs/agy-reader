@@ -15,6 +15,8 @@ import (
 	"strings"
 
 	"google.golang.org/protobuf/proto"
+
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 // LegacyProfile separates authenticated monolithic trajectories from SQLite
@@ -136,7 +138,7 @@ func ReadLegacyCascadeID(ctx context.Context, path string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	abs, err := filepath.Abs(path)
+	abs, err := storepath.Abs(path)
 	if err != nil {
 		return "", err
 	}

@@ -485,6 +485,49 @@ func TestExportOfflineWithChildrenNestsSubagentSwarmAndWorkflow(t *testing.T) {
 	}
 }
 
+// TestExportOfflineWithChildrenParentAfterLink is agy-reader#aq1p: the children
+// are searched for in the folder the session is read from, so an export through
+// "link/.." is the export of the session's own path, not one without children.
+func TestExportOfflineWithChildrenParentAfterLink(t *testing.T) {
+	p := newStorePaths(t)
+	const root = "11111111-1111-4111-8111-111111111111"
+	const child = "22222222-2222-4222-8222-222222222222"
+	p.mkdir("archive/live", "staging", "twin")
+	for id, data := range map[string]string{
+		root:  `{"cascadeId":"` + root + `","steps":[{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","status":"CORTEX_STEP_STATUS_DONE","invokeSubagent":{"results":[{"conversationId":"` + child + `"}]}}]}`,
+		child: `{"cascadeId":"` + child + `","steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"saved child"}}]}`,
+	} {
+		if err := testfixture.Source(t, p.at("archive/"+id+".db"), []byte(data)).Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.link(p.at("archive/live"), "staging/link")
+	// Here the session's own name exists beside the link, but no child does.
+	p.link(p.at("archive/live"), "twin/link")
+	p.link(p.at("archive/"+root+".db"), "twin/"+root+".db")
+	export := func(path string) string {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		if err := Run([]string{"export-offline", "--with-children", path}, &out, &stderr); err != nil || stderr.Len() != 0 {
+			t.Errorf("export %s: %v, warnings %q", path, err, stderr.String())
+		}
+		return out.String()
+	}
+	want := export(p.at("archive/" + root + ".db"))
+	if !strings.Contains(want, "saved child") {
+		t.Fatalf("the export has no child:\n%s", want)
+	}
+	for _, dir := range []string{"staging", "twin"} {
+		if got := export(p.at(dir + "/link/../" + root + ".db")); got != want {
+			t.Errorf("export through %s/link/.. differs:\n%s", dir, got)
+		}
+		t.Chdir(p.at(dir + "/link"))
+		if got := export("../" + root + ".db"); got != want {
+			t.Errorf("export of ../ from %s/link differs:\n%s", dir, got)
+		}
+	}
+}
+
 func TestExportOfflineWithChildrenMigratedSiblings(t *testing.T) {
 	dir := t.TempDir()
 	const root = "11111111-1111-4111-8111-111111111111"

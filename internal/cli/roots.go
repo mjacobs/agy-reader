@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/mjacobs/agy-reader/internal/discovery"
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 // RootsFlag collects repeated --root values in the order they appear.
@@ -68,7 +69,8 @@ func findSessionRootPolicy(roots []string, id string, skipUnreadable bool, warn 
 // ResolveRoots turns explicit --root values into the ordered list of session
 // roots this run operates on. Explicit roots win outright and suppress
 // discovery; duplicates collapse so a repeated --root is not listed or synced
-// twice. With no explicit roots, resolution falls back to ANTIGRAVITY_CLI_ROOT
+// twice. A ".." in a root is applied to the folder the name before it opens, as
+// the operating system does (see storepath). With no explicit roots, resolution falls back to ANTIGRAVITY_CLI_ROOT
 // or default-store discovery (see discovery.DefaultRoots).
 func ResolveRoots(explicit []string) ([]string, error) {
 	roots, _, err := ResolveRootsWithProblems(explicit)
@@ -83,7 +85,7 @@ func ResolveRoots(explicit []string) ([]string, error) {
 func ResolveRootsWithProblems(explicit []string) (roots, problems []string, err error) {
 	if len(explicit) == 0 {
 		if v := os.Getenv("ANTIGRAVITY_CLI_ROOT"); v != "" {
-			return []string{v}, nil, nil
+			return []string{storepath.Resolve(v)}, nil, nil
 		}
 		return discovery.DefaultStoreRootsAndProblems()
 	}
@@ -96,7 +98,7 @@ func resolveExplicitRoots(explicit []string) ([]string, error) {
 		seen := map[string]bool{}
 		roots := []string{}
 		for _, r := range explicit {
-			r = filepath.Clean(r)
+			r = filepath.Clean(storepath.Resolve(r))
 			if seen[r] {
 				continue
 			}

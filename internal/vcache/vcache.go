@@ -18,6 +18,7 @@ import (
 	"github.com/mjacobs/agy-reader/internal/completeness"
 	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/session"
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 const Version = 3
@@ -135,7 +136,7 @@ func New(root string) *Cache {
 }
 
 func Open(root, dir, boot string) *Cache {
-	root, err := filepath.Abs(root)
+	root, err := storepath.Abs(root)
 	c := &Cache{
 		root:      root,
 		boot:      boot,

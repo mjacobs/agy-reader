@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -65,6 +66,49 @@ func TestWatchCoversRoot(t *testing.T) {
 	}
 	if !WatchCoversRoot([]string{"/a"}, "/custom", "/a", defaults) {
 		t.Error("explicit --root wins over an env pin (run() ignores env when --root is passed)")
+	}
+}
+
+// A watcher's "link/.." names the folder that holds the link's target, which is
+// the store it polls (agy-reader#cysh).
+func TestWatchCoversRootParentAfterLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows applies .. to the spelling of a path")
+	}
+	base := t.TempDir()
+	store := filepath.Join(base, "archive")
+	if err := os.MkdirAll(filepath.Join(store, "live"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(store, "live"), filepath.Join(base, "link")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	watched := base + "/link/.."
+	if !WatchCoversRoot([]string{watched}, "", store, nil) {
+		t.Errorf("a watcher on %s should cover %s", watched, store)
+	}
+	if WatchCoversRoot([]string{watched}, "", base, nil) {
+		t.Errorf("a watcher on %s must not cover %s", watched, base)
+	}
+}
+
+// Another process's relative HOME starts in that process's directory. It must not
+// be followed from this one, where the same name can lead to this user's store.
+func TestWatchProcCoverageRelativeHome(t *testing.T) {
+	base := t.TempDir()
+	store := filepath.Join(base, "doctor-home", ".gemini", "antigravity-cli")
+	for _, dir := range []string{store, filepath.Join(base, "doctor-home", "child"), filepath.Join(base, "work")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(base, "doctor-home", "child"), filepath.Join(base, "work", "home-link")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	t.Chdir(filepath.Join(base, "work"))
+	environ := []byte("HOME=home-link/..\x00")
+	if covered, indeterminate := WatchProcCoverage(nil, environ, nil, store); covered || indeterminate {
+		t.Errorf("covered = %t, indeterminate = %t; want an unrelated watcher", covered, indeterminate)
 	}
 }
 

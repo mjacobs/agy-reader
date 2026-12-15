@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 func discoverCLIEndpoint(root, wantedURL string) (string, string) {
@@ -30,7 +32,7 @@ func darwinCLIConnections(root, wantedURL string) []Connection {
 	if err != nil {
 		return nil
 	}
-	root, err = filepath.Abs(root)
+	root, err = storepath.Abs(root)
 	if err != nil {
 		return nil
 	}

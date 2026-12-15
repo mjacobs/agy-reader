@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/mjacobs/agy-reader/internal/daemon"
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 // DefaultRootSubpath is the user-relative location of the CLI session tree.
@@ -56,13 +57,23 @@ type Session struct {
 	ModTime time.Time
 }
 
+// homeDir returns the user's home directory, spelled so that a store path can be
+// joined to it: HOME may be relative or hold a ".." after a link.
+func homeDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return storepath.Resolve(home), nil
+}
+
 // Root returns the configured root directory for CLI sessions. Honors
 // ANTIGRAVITY_CLI_ROOT if set, otherwise ~/.gemini/antigravity-cli.
 func Root() (string, error) {
 	if v := os.Getenv("ANTIGRAVITY_CLI_ROOT"); v != "" {
-		return v, nil
+		return storepath.Resolve(v), nil
 	}
-	home, err := os.UserHomeDir()
+	home, err := homeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve home: %w", err)
 	}
@@ -81,7 +92,7 @@ func Root() (string, error) {
 // red herring. With neither store on disk the CLI default is returned alone.
 func DefaultRoots() ([]string, error) {
 	if v := os.Getenv("ANTIGRAVITY_CLI_ROOT"); v != "" {
-		return []string{v}, nil
+		return []string{storepath.Resolve(v)}, nil
 	}
 	return DefaultStoreRoots()
 }
@@ -92,7 +103,7 @@ func DefaultRoots() ([]string, error) {
 // attributing a running `--watch`), where honoring this process's env pin
 // would give the wrong answer.
 func DefaultStoreRoots() ([]string, error) {
-	home, err := os.UserHomeDir()
+	home, err := homeDir()
 	if err != nil {
 		return nil, fmt.Errorf("resolve home: %w", err)
 	}
@@ -139,7 +150,7 @@ func DefaultStoreRootsUnder(home string) []string {
 // be listed, the stores inside it are missing from roots, and a caller should
 // say so. Both come from one read of each location, so they always agree.
 func DefaultStoreRootsAndProblems() (roots, problems []string, err error) {
-	home, err := os.UserHomeDir()
+	home, err := homeDir()
 	if err != nil {
 		return nil, nil, fmt.Errorf("resolve home: %w", err)
 	}
@@ -150,6 +161,11 @@ func DefaultStoreRootsAndProblems() (roots, problems []string, err error) {
 // DefaultStoreRootsAndProblemsUnder is DefaultStoreRootsAndProblems for an
 // explicit home.
 func DefaultStoreRootsAndProblemsUnder(home string) (roots, problems []string) {
+	// A relative home may be another process's, which starts it in a directory of
+	// its own. homeDir has already resolved this process's.
+	if filepath.IsAbs(home) {
+		home = storepath.Resolve(home)
+	}
 	acpRoots, problem := acpStoreRootsUnder(home)
 	if problem != "" {
 		problems = []string{problem}

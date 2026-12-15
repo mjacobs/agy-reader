@@ -63,13 +63,28 @@ another. A relative link continues from the folder it sits in, and an absolute
 link starts again at the root of the filesystem, so it leaves the store unless
 its target goes back through `~/.gemini/antigravity`. A store that
 `~/.gemini/antigravity` links to, such as the CLI store, stays the CLI store
-when it is reached by its own name. A `--root` itself is first cleaned as
-text, so a `..` that follows another name in it cancels that name by its
-spelling, not by the folder a link there opens (a leading `..` is left for the
-operating system to resolve): if
+when it is reached by its own name.
+
+**`..` in a root.** In a `--root` or `ANTIGRAVITY_CLI_ROOT`, a `..` leaves the
+folder that the name before it opens, as it does for the operating system: if
 `~/.gemini/antigravity/conversations` links to `~/archive/live`, then
-`--root ~/.gemini/antigravity/conversations/..` reads `~/.gemini/antigravity`,
-not `~/archive` (agy-reader#cysh). Pass the store's own path instead.
+`--root ~/.gemini/antigravity/conversations/..` reads `~/archive`. When the
+operating system cannot apply the `..`, because the name before it is missing, a
+file or a broken link, agy-reader opens nothing either, and shows that `..` as
+`.. (cannot be opened)`. The same holds for `HOME`. `--watch` keeps running on
+such a root, also past `--watch-idle-timeout`, but must be restarted once the
+path is repaired.
+
+**A relative root** starts at the folder the process is really in. After `cd`
+through a link, `$PWD` still spells the link, but `--root ..` is the folder that
+holds the link's target, for reading conversations and for finding the daemon.
+So from inside a moved IDE store, `--root .` names the store by its new place,
+not by the link at `~/.gemini/antigravity`. If that store has no
+`antigravity_state.pbtxt`, pass `--root ~/.gemini/antigravity` instead.
+
+A relative `HOME` is read by the same two rules, so a launcher that sets
+`HOME=..` gets the stores and the IDE log in the folder above its working
+directory.
 
 As with the CLI, the daemon only runs while the IDE is open; sidecars written
 earlier remain readable after it closes.

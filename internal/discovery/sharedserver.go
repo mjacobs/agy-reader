@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 // agy 1.5.25 added an experimental shared CLI server (`agy server start`,
@@ -59,7 +61,7 @@ func SharedServerConnection(root string) (conn Connection, ok bool, err error) {
 	if err != nil {
 		return Connection{}, false, nil
 	}
-	if resolved, err = filepath.Abs(resolved); err != nil {
+	if resolved, err = storepath.Abs(resolved); err != nil {
 		return Connection{}, false, nil
 	}
 	data, err := readSharedServerInfo(filepath.Join(resolved, sharedServerDir, sharedServerInfoName))
