@@ -21,6 +21,15 @@ daemon has been idle that long. A root is never idle after a single poll: when
 the interval is at least the timeout, it still gets a second poll before the
 process exits (agy-reader#kgvv).
 
+When a daemon response fails the same completeness comparison repeatedly,
+watch retries that conversation after 30 seconds, 2 minutes, 10 minutes,
+then hourly. The first poll after each deadline retries it. A change to the
+source fingerprint, sidecar, verification profile or daemon endpoint releases
+the hold on the next poll. A different failure or a successful fetch ends
+the streak. This state lasts for one watcher process. Other conversations
+keep their normal polling interval. Recognized early daemon copies and
+transcript capture failures keep their existing retry schedules.
+
 Only one watch process syncs a session root at a time. It holds an operating
 system lock on `<root>/.agy-reader-watch.lock` until it exits. An overlapping
 watcher logs once that it is waiting, continues syncing its other roots, and

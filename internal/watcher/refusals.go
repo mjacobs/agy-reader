@@ -14,7 +14,7 @@ import (
 	"github.com/mjacobs/agy-reader/internal/vcache"
 )
 
-// RefusalMemo remembers source-proven unknown refusals and short-lived RPC
+// RefusalMemo remembers source-proven unknown refusals and bounded RPC
 // mismatch backoffs, keyed by source path. An unsupported source is held until
 // its evidence changes; a stale daemon response is retried after a deadline.
 type RefusalMemo map[string]HeldRefusal
@@ -24,6 +24,8 @@ var refusalNow = time.Now
 
 const mismatchRetryDelay = 30 * time.Second
 const captureRetryDelay = 5 * time.Minute
+
+var mismatchDelays = [...]time.Duration{mismatchRetryDelay, 2 * time.Minute, 10 * time.Minute, time.Hour}
 
 // earlyCopyPollBudget is the time one poll may spend labelling early
 // transcript copies. Tests shorten it.
@@ -52,6 +54,10 @@ type HeldRefusal struct {
 	// StaleTotals are the record totals of a logged early transcript copy; a
 	// later totals refusal repeats it only with the same totals.
 	StaleTotals daemon.TranscriptTotalsError
+	// An expired mismatch survives until its next attempt. Only the same
+	// refusal on unchanged inputs advances the delay.
+	MismatchReason  string
+	MismatchAttempt int
 }
 
 type SidecarState struct {
@@ -166,7 +172,7 @@ func (m RefusalMemo) holdsWith(s discovery.Session, endpoint string, readDigest,
 			return false
 		}
 		if !refusalNow().Before(held.RetryAt) {
-			if !held.StaleCopyLogged {
+			if !held.StaleCopyLogged && held.MismatchAttempt == 0 {
 				delete(m, s.PBPath)
 			}
 			return false
@@ -249,22 +255,55 @@ func (m RefusalMemo) Hold(s discovery.Session, endpoint, digest string) {
 	}
 }
 
-// HoldMismatch bounds retries when the daemon serves stale in-memory content.
-// File, sidecar, endpoint and profile changes release it immediately. Even with
-// none of those changed, the same endpoint is retried after a short deadline.
-func (m RefusalMemo) HoldMismatch(s discovery.Session, endpoint string) {
-	m.holdUntilRetry(s, endpoint, mismatchRetryDelay)
+// takeMismatch consumes the previous attempt after holdsWith has checked
+// its inputs and deadline. Success or any other error then ends the streak.
+func (m RefusalMemo) takeMismatch(path string) HeldRefusal {
+	prev := m[path]
+	if prev.MismatchAttempt > 0 {
+		delete(m, path)
+		return prev
+	}
+	return HeldRefusal{}
+}
+
+func (m RefusalMemo) holdMismatch(s discovery.Session, endpoint, reason string, prev HeldRefusal) time.Duration {
+	held := retryInputs(s, endpoint)
+	if held.MtimeOnlyRetry {
+		delete(m, s.PBPath)
+		return 0
+	}
+	// Recheck the fingerprint and sidecar in case either changed during
+	// the fetch. Start with a short delay for the new inputs.
+	held.MismatchAttempt = 1
+	if prev.MismatchReason == reason && prev.SourceFiles == held.SourceFiles && prev.SidecarState.Equal(held.SidecarState) {
+		held.MismatchAttempt = min(prev.MismatchAttempt+1, len(mismatchDelays))
+	}
+	delay := mismatchDelays[held.MismatchAttempt-1]
+	held.MismatchReason = reason
+	held.RetryAt = refusalNow().Add(delay)
+	m[s.PBPath] = held
+	return delay
 }
 
 func (m RefusalMemo) holdUntilRetry(s discovery.Session, endpoint string, delay time.Duration) {
 	if m == nil {
 		return
 	}
-	files, ok := vcache.SourceFingerprint(s.PBPath)
-	if !ok && delay != captureRetryDelay {
+	held := retryInputs(s, endpoint)
+	if held.MtimeOnlyRetry && delay != captureRetryDelay {
+		delete(m, s.PBPath)
 		return
 	}
-	m[s.PBPath] = HeldRefusal{MtimeOnlyRetry: !ok, Endpoint: endpoint, Profile: completeness.ProfileForPath(s.PBPath), SourceModTime: s.ModTime, SidecarState: StatSidecar(s.SidecarPath), SourceFiles: files, RetryAt: refusalNow().Add(delay)}
+	held.RetryAt = refusalNow().Add(delay)
+	m[s.PBPath] = held
+}
+
+func retryInputs(s discovery.Session, endpoint string) HeldRefusal {
+	files, ok := vcache.SourceFingerprint(s.PBPath)
+	return HeldRefusal{
+		MtimeOnlyRetry: !ok, Endpoint: endpoint, Profile: completeness.ProfileForPath(s.PBPath),
+		SourceModTime: s.ModTime, SidecarState: StatSidecar(s.SidecarPath), SourceFiles: files,
+	}
 }
 
 // HoldStaleCopy holds an earlier daemon copy for as long as the refusal it
@@ -327,9 +366,4 @@ func staleCopyRetryDelay(err error) time.Duration {
 		return captureRetryDelay
 	}
 	return mismatchRetryDelay
-}
-
-func mismatchedResponse(err error) bool {
-	var contentErr *session.CompletenessError
-	return errors.As(err, &contentErr) && contentErr.Result.State == completeness.Incomplete
 }
