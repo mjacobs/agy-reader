@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -54,13 +55,24 @@ type Watcher struct {
 	given      string
 	unopenable bool
 	// late is set once such a root has opened.
-	late            bool
-	watchLock       *os.File
+	late      bool
+	watchLock *os.File
+	// lockedStore is the folder that Root opened when it took watchLock.
+	lockedStore     os.FileInfo
 	watchRootRecord *os.File
+	// recordedRoot is the path in watchRootRecord.
+	recordedRoot    string
 	waitingForOwner bool
 	// standingBy is set while another root of this process syncs the store that
 	// this one opens.
-	standingBy     bool
+	standingBy bool
+	// repeat marks a root that led, at the start, to the same store as an earlier
+	// one. It syncs the store only while no other root of this process does, and
+	// otherwise has no effect on the watch.
+	repeat bool
+	// takenOver is set while this root, a repeat or one without the lock of its
+	// own, syncs a store in place of another root.
+	takenOver      bool
 	lockUnwritable bool
 	verifier       *copyVerifier
 	// slowCurrent lists current conversations whose check outlasted the
@@ -313,7 +325,7 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 	verifier := pairedVerifierConfig()
 	labels := WatchLogLabels(roots)
 	watchers := make([]*Watcher, 0, len(roots))
-	seen := map[string]bool{}
+	seen, names := map[string]bool{}, map[string]bool{}
 	defer func() {
 		for _, w := range watchers {
 			if w.watchRootRecord != nil {
@@ -336,13 +348,13 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 		if err != nil {
 			return err
 		}
+		if names[key] {
+			continue
+		}
+		names[key] = true
 		if resolved, err := filepath.EvalSymlinks(key); err == nil {
 			key = resolved
 		}
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
 		logger := log.New(os.Stderr, labels[i], log.LstdFlags)
 		w := &Watcher{
 			Ctx:         ctx,
@@ -352,8 +364,10 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 			Logger:      logger,
 			Interval:    interval,
 			IdleTimeout: idleTimeout,
+			repeat:      seen[key],
 		}
-		if !storepath.Unopenable(root) && !w.connect(verifier) {
+		seen[key] = true
+		if !w.repeat && !storepath.Unopenable(root) && !w.connect(verifier) {
 			break
 		}
 		watchers = append(watchers, w)
@@ -361,19 +375,33 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 
 	tickAll := func() (allIdleExpired bool, err error) {
 		allIdleExpired = true
+		// taken holds the stores that roots without a lock of their own sync, or
+		// wait for, in this poll.
+		var taken []os.FileInfo
+		take := func(w *Watcher) {
+			if store, err := os.Stat(w.Root); err == nil {
+				taken = append(taken, store)
+			}
+		}
 		for _, w := range watchers {
 			if ctx.Err() != nil {
 				return false, nil
 			}
+			if w.repeat {
+				continue
+			}
 			// While the path given for this root does not open, there is nothing
 			// to sync or lock. Its idle state is unknown, so it does not end
 			// the watch either.
-			if storepath.Unopenable(w.Root) && !(w.reopen() && w.connect(verifier)) {
+			if storepath.Unopenable(w.Root) && (!w.reopen() || !w.connect(verifier)) {
 				allIdleExpired = false
 				continue
 			}
 			if w.watchLock == nil {
 				lock, err := acquireWatchLock(w.Root)
+				if err != nil {
+					w.takenOver = false
+				}
 				// A root that opened later must not end a watch that has been
 				// syncing the other roots without it.
 				late := w.late && err != nil && !errors.Is(err, os.ErrNotExist)
@@ -398,36 +426,104 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 				if err != nil {
 					return false, fmt.Errorf("watch: lock store %s: %w", w.Root, err)
 				}
-				if lock == nil && syncedHere(watchers, w.Root) {
-					// This store is synced under another of its names, whose
-					// idle state decides for both. Waiting for the lock of this
-					// very process would keep it from ever ending.
-					if !w.standingBy {
-						w.Logger.Printf("watch: this store is already synced under another root; standing by")
-					}
-					w.standingBy = true
-					w.waitingForOwner = false
-					continue
-				}
-				w.standingBy = false
 				if lock == nil {
-					if !w.waitingForOwner {
-						w.Logger.Printf("watch: another watcher owns this store; waiting for it to exit")
-						w.waitingForOwner = true
+					switch holder := lockHolder(watchers, w.Root); {
+					case holder == nil:
+						w.standingBy = false
+						if !w.waitingForOwner {
+							w.Logger.Printf("watch: another watcher owns this store; waiting for it to exit")
+							w.waitingForOwner = true
+						}
+						take(w)
+						allIdleExpired = false
+						continue
+					case holder.repeat:
+						// Without the repeat, this root would have got the lock.
+						lock = holder.giveLock()
+					case syncedHere(w.Root, watchers, taken):
+						// This store is synced under another of its names, whose
+						// idle state decides for both. Waiting for the lock of this
+						// very process would keep it from ever ending.
+						if !w.standingBy {
+							w.Logger.Printf("watch: this store is already synced under another root; standing by")
+						}
+						w.standingBy = true
+						w.takenOver = false
+						w.waitingForOwner = false
+						continue
+					default:
+						// The root that locked the store no longer opens it.
+						if !w.takeOver(holder, verifier) {
+							return false, nil
+						}
+						take(w)
+						if !w.Tick() {
+							allIdleExpired = false
+						}
+						continue
 					}
-					allIdleExpired = false
-					continue
 				}
-				w.watchLock = lock
-				w.watchRootRecord, err = watchlock.RecordRoot(lock, w.Root)
-				if err != nil {
-					w.Logger.Printf("watch: cannot record lock ownership for doctor: %v", err)
-				}
+				w.standingBy, w.takenOver = false, false
+				w.holdLock(lock)
+				w.recordRoot(w.Root)
 				w.Logger.Printf("watch: acquired store lock; syncing enabled")
 				// The previous owner may have saved newer reuse entries while
 				// this process waited. Load them only after taking ownership.
 				w.Verification = vcache.New(w.Root)
+			} else if w.recordedRoot != w.Root && lockHolder(watchers, w.Root) == w {
+				w.recordRoot(w.Root)
 			}
+			if !w.Tick() {
+				allIdleExpired = false
+			}
+		}
+		// The other names of those stores. One helps only when its store opens and
+		// no root above syncs it, because that root cannot be opened, or closed, or
+		// now leads elsewhere (agy-reader#225d). Its own failures are no one's
+		// concern: the watch goes on, or ends, as it would without it.
+		for _, w := range watchers {
+			if ctx.Err() != nil {
+				return false, nil
+			}
+			if !w.repeat {
+				continue
+			}
+			if _, err := os.Stat(w.Root); err != nil || syncedHere(w.Root, watchers, taken) {
+				w.takenOver, w.waitingForOwner = false, false
+				continue
+			}
+			if w.watchLock != nil && lockHolder(watchers, w.Root) != w {
+				// Its path leads to another store now.
+				_ = w.giveLock().Close()
+			}
+			holder := w
+			if w.watchLock == nil {
+				lock, err := acquireWatchLock(w.Root)
+				if err != nil {
+					if !w.lockUnwritable && !errors.Is(err, os.ErrNotExist) {
+						w.Logger.Printf("watch: cannot write store lock for %s; retrying: %v", w.Root, err)
+						w.lockUnwritable = true
+					}
+					w.takenOver = false
+					continue
+				}
+				w.lockUnwritable = false
+				if lock != nil {
+					w.holdLock(lock)
+				} else if holder = lockHolder(watchers, w.Root); holder == nil {
+					if !w.waitingForOwner {
+						w.Logger.Printf("watch: another watcher owns this store; waiting for it to exit")
+					}
+					w.waitingForOwner, w.takenOver = true, false
+					take(w)
+					allIdleExpired = false
+					continue
+				}
+			}
+			if !w.takeOver(holder, verifier) {
+				return false, nil
+			}
+			take(w)
 			if !w.Tick() {
 				allIdleExpired = false
 			}
@@ -530,32 +626,100 @@ func (w *Watcher) reopen() bool {
 	return false
 }
 
-// syncedHere reports whether this process holds the lock of the store that root
-// opens and syncs the store under another of its names.
-func syncedHere(watchers []*Watcher, root string) bool {
-	if lockHolder(watchers, root) == nil {
+// holdLock makes w the holder of lock, the lock of the store its path opens.
+func (w *Watcher) holdLock(lock *os.File) {
+	w.watchLock = lock
+	w.lockedStore, _ = os.Stat(w.Root)
+}
+
+// recordRoot publishes root as the path polled under the lock that w holds.
+func (w *Watcher) recordRoot(root string) {
+	if w.watchRootRecord != nil {
+		_ = w.watchRootRecord.Close()
+	}
+	var err error
+	w.watchRootRecord, err = watchlock.RecordRoot(w.watchLock, root)
+	if err != nil {
+		w.Logger.Printf("watch: cannot record lock ownership for doctor: %v", err)
+	}
+	w.recordedRoot = root
+}
+
+// giveLock returns the lock that w holds, which w then no longer has.
+func (w *Watcher) giveLock() *os.File {
+	lock := w.watchLock
+	if w.watchRootRecord != nil {
+		_ = w.watchRootRecord.Close()
+	}
+	w.watchLock, w.lockedStore, w.watchRootRecord, w.recordedRoot = nil, nil, nil, ""
+	w.takenOver = false
+	return lock
+}
+
+// takeOver prepares w to sync the store that it opens under the lock of holder,
+// which keeps the lock for when its own path opens the store again. Nothing from
+// an earlier turn is kept: the daemon and the sidecars can have changed since. It
+// returns false if the watch was told to stop meanwhile.
+func (w *Watcher) takeOver(holder *Watcher, verifier verifierConfig) bool {
+	if holder.recordedRoot != w.Root {
+		holder.recordRoot(w.Root)
+	}
+	if w.takenOver {
+		return true
+	}
+	*w = Watcher{
+		Ctx:             w.Ctx,
+		Root:            w.Root,
+		given:           w.given,
+		late:            w.late,
+		repeat:          w.repeat,
+		takenOver:       true,
+		UrlPinned:       w.UrlPinned,
+		Logger:          w.Logger,
+		Interval:        w.Interval,
+		IdleTimeout:     w.IdleTimeout,
+		watchLock:       w.watchLock,
+		lockedStore:     w.lockedStore,
+		watchRootRecord: w.watchRootRecord,
+		recordedRoot:    w.recordedRoot,
+	}
+	if !w.connect(verifier) {
 		return false
 	}
+	w.Verification = vcache.New(w.Root)
+	w.Logger.Printf("watch: no other root opens this store now; syncing it here")
+	return true
+}
+
+// syncedHere reports whether this process syncs, or waits for, the store that root
+// opens under another of its names: one that has a lock and opens the store now,
+// or one of taken. A root that has a lock syncs whatever its path opens.
+func syncedHere(root string, watchers []*Watcher, taken []os.FileInfo) bool {
 	store, err := os.Stat(root)
 	if err != nil {
 		return false
 	}
 	for _, w := range watchers {
-		if w.watchLock == nil {
+		if w.watchLock == nil || w.repeat {
 			continue
 		}
 		if polled, err := os.Stat(w.Root); err == nil && os.SameFile(store, polled) {
 			return true
 		}
 	}
-	return false
+	return slices.ContainsFunc(taken, func(other os.FileInfo) bool { return os.SameFile(store, other) })
 }
 
 // lockHolder returns the watcher of this process that holds the lock of the store
-// that root opens, or nil. Only the lock file itself tells one store from another,
-// whatever the store's path or mount.
+// that root opens, or nil. Two stores can share a lock file through a link, and
+// then only one is synced, so the store has to be the one that was locked. A
+// repeat is named for either: it must not keep the lock from another root.
 func lockHolder(watchers []*Watcher, root string) *Watcher {
 	file, err := os.Stat(filepath.Join(root, watchLockName))
+	if err != nil {
+		return nil
+	}
+	store, err := os.Stat(root)
 	if err != nil {
 		return nil
 	}
@@ -563,7 +727,11 @@ func lockHolder(watchers []*Watcher, root string) *Watcher {
 		if w.watchLock == nil {
 			continue
 		}
-		if held, err := w.watchLock.Stat(); err == nil && os.SameFile(file, held) {
+		held, err := w.watchLock.Stat()
+		if err != nil || !os.SameFile(file, held) {
+			continue
+		}
+		if w.repeat || w.lockedStore != nil && os.SameFile(store, w.lockedStore) {
 			return w
 		}
 	}

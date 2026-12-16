@@ -40,6 +40,11 @@
   a message came from and where an attached image is stored, and the reader
   refused any conversation with either record. See
   [agy 1.5.32 compatibility](docs/compatibility/agy-1.5.32.md).
+- `--watch` syncs a T3 Code store that the default IDE path also leads to
+  through more links than the operating system follows. Before, the IDE path took
+  the store's place and failed on every poll, and the store's own path was never
+  tried. The same holds when two roots name one store and the one that syncs it
+  stops opening it (agy-reader#225d).
 - `--watch` on a path that cannot be opened yet, such as `missing/../store`, says
   so and starts syncing once the path opens. Before, it never did, and had to be
   restarted. A root that becomes a second name of a store the same watch already

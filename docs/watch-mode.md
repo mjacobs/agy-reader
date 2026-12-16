@@ -47,10 +47,13 @@ and is released even if the owner crashes. Leave the lock file in place.
 Watchers from before this locking support must be restarted with the updated
 binary to participate.
 
-Two roots can become names of one store while the watch runs, for example when a
-missing link appears. The root that syncs the store goes on, and the other stands
-by: it does not wait for the lock, and does not keep the process from ending as
-idle.
+Two roots can be names of one store, or become so while the watch runs, for
+example when a missing link appears. One of them syncs the store and the other
+stands by: it does not wait for the lock, and does not keep the process from
+ending as idle. They count as one store only while both can be opened. If the
+first root closes, comes to lead to another store, or is a default store that
+needs too many links to open, the other root syncs the store from the next poll
+on, until the first one opens it again.
 
 If a default store is read-only, the watcher reports its path, keeps syncing
 the writable stores, and retries the lock on each poll. A store selected with
