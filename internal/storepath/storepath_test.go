@@ -212,7 +212,11 @@ func TestResolveLinkBudget(t *testing.T) {
 // there. $PWD may spell the directory through a short link, whose own parent is
 // not the one "../x" means.
 func TestAbsFromVeryDeepWorkingDirectory(t *testing.T) {
-	skipOnWindows(t)
+	if runtime.GOOS != "linux" {
+		// The setup names 3,000 bytes of folders in one path, more than the 1,024
+		// macOS takes in a call, and the limit under test is Linux's.
+		t.Skip("the 4,096-byte working directory limit is Linux's")
+	}
 	base := physicalTemp(t)
 	mkdir(t, filepath.Join(base, "launch/x"))
 	t.Chdir(base) // and back, afterwards
