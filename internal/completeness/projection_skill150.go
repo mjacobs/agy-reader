@@ -17,7 +17,7 @@ const (
 	skillOriginal       skillRules = iota
 	skillLiteralNoBlank            // timestamped (agy-reader#yakm)
 	skillLiteralAny                // every read (desktop 2.39)
-	skillQuoted1530
+	skillQuoted1530                // quoted fields and trailing directives
 )
 
 func skillMetadata150(historical proto.Message) proto.Message {
@@ -79,8 +79,8 @@ func skillMetadata(historical proto.Message, rules skillRules) (proto.Message, s
 //
 // A read cut at the byte limit was observed only with a folded description,
 // with or without the two timestamp lines.
-// Complete timestamped reads also accept the single-line forms in
-// timestampedSkill1530.
+// Complete reads, with or without the timestamp lines, also accept the
+// single-line forms in singleLineSkill1530.
 // Block lines have no trailing white space, and a block neither starts nor
 // ends with a blank line. Any other order, key, form, indentation, escape or
 // chomping indicator returns false, so the comparison falls back to the
@@ -152,18 +152,20 @@ func skillFrontmatter(content string, rules skillRules) (map[string]string, skil
 	}
 	// Desktop retains a single-line argument hint in the read, while the
 	// presented skill metadata still carries only its name and description.
+	hinted := false
 	if !timestamped && !partial && len(body) == 3 {
 		if hint, hasHint := strings.CutPrefix(body[2], "argument-hint: "); hasHint {
 			if _, ok := flowSkillScalar150(hint); ok {
-				body = body[:2]
+				body, hinted = body[:2], true
 			}
 		}
 	}
 	if values, ok := plainSkillFields150(body); ok && !partial {
 		return values, used, true
 	}
-	if timestamped && !partial && rules >= skillQuoted1530 {
-		if values, ok := timestampedSkill1530(body); ok {
+	// No quoted form was captured together with an argument hint.
+	if !partial && !hinted && rules >= skillQuoted1530 {
+		if values, ok := singleLineSkill1530(body); ok {
 			return values, skillQuoted1530, true
 		}
 	}
@@ -322,10 +324,10 @@ func beforeLastPartialLine150(header string, n int) bool {
 	return ok && found && err == nil && strconv.Itoa(k) == last && n < k
 }
 
-// timestampedSkill1530 handles complete, timestamped reads with single-line
-// fields. Only the two observed trailing directives are allowed, in order.
+// singleLineSkill1530 handles complete reads with single-line fields. Only the
+// two observed trailing directives are allowed, in order.
 // They remain in the saved content and contribute no metadata.
-func timestampedSkill1530(body []string) (map[string]string, bool) {
+func singleLineSkill1530(body []string) (map[string]string, bool) {
 	name, named := strings.CutPrefix(body[0], "name: ")
 	desc, described := strings.CutPrefix(body[1], "description: ")
 	if !named || !described {

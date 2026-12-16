@@ -198,8 +198,9 @@ func TestFrontmatter150Refusals(t *testing.T) {
 	// edit leaves an otherwise well-formed read cut at the byte limit.
 	withBody := func(lines []string) []string { return append(lines, "[skill body]") }
 	cases := []refusal{
-		// Layouts never observed in the 499 saved responses: in the new forms
-		// the name must be plain and first, blocks indented by two spaces, a
+		// Layouts never observed in the 499 saved responses: in these forms
+		// the name must be first, and plain unless the description is
+		// double-quoted (TestSingleLineSkill1530), blocks indented by two spaces, a
 		// folded block at least two lines, a literal block with a blank line,
 		// and a read cut at the byte limit only with a folded description. Two
 		// plain fields in either order stay accepted as under skill150
@@ -209,7 +210,7 @@ func TestFrontmatter150Refusals(t *testing.T) {
 			out := append(append([]string{lines[0]}, lines[2:len(lines)-1]...), name, lines[len(lines)-1])
 			return out
 		}, false},
-		{"quoted name", quoted, func(lines []string) []string {
+		{"quoted name, folded", folded, func(lines []string) []string {
 			lines[1] = `name: "` + strings.TrimPrefix(lines[1], "name: ") + `"`
 			return lines
 		}, false},
@@ -237,8 +238,8 @@ func TestFrontmatter150Refusals(t *testing.T) {
 		{"literal with strip", frontmatter150Literal, replace(2, ": |", ": |-"), false},
 		{"literal with keep", frontmatter150Literal, replace(2, ": |", ": |+"), false},
 		{"explicit indentation", folded, replace(2, ": >-", ": >2-"), false},
-		{"single-quoted", quoted, func(lines []string) []string {
-			lines[2] = "description: '" + strings.Trim(strings.TrimPrefix(lines[2], "description: "), `"`) + "'"
+		{"undoubled apostrophe in single quotes", quoted, func(lines []string) []string {
+			lines[2] = "description: 'it's " + strings.Trim(strings.TrimPrefix(lines[2], "description: "), `"`) + "'"
 			return lines
 		}, false},
 		{"escape in quotes", quoted, replace(2, `description: "`, `description: "\t`), false},

@@ -207,8 +207,8 @@ import (
 // question and browser payloads (agy-reader#dmpx). It qualifies answered,
 // skipped, cancelled and waiting questions, built-in browser calls, BMP and
 // MP4 reads, and literal skill descriptions read without timestamps.
-// skillquoted1530 derives metadata for timestamped skill reads with quoted
-// fields or trailing allowed-tools and hidden directives.
+// skillquoted1530 derives metadata for complete skill reads with quoted fields
+// or trailing allowed-tools and hidden directives.
 // VerifierRevision names verifier rule changes that refuse more without
 // changing Profile, which would invalidate every saved attestation. Caches of
 // successful checks (the watch verification cache) must include it so that a

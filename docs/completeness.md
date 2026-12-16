@@ -494,7 +494,8 @@ description before the name, a quoted or block name, other indentation, a one-li
 literal block without a blank line, a cut read with any description but a
 folded one, escapes, inner or single quotes, other chomping or indentation
 indicators, a third key, and a read that does not start at line one derive
-nothing, so the comparison needs the presentation without metadata. Across the 499 saved
+nothing, so the comparison needs the presentation without metadata. The later
+`skillquoted1530` forms are the exceptions, described in their own section. Across the 499 saved
 ordinary responses, the rule agrees with every one of the 23 numbered skill
 reads from line one and derives nothing where agy showed nothing. Offline
 export still omits skill metadata, as under `skill150`.
@@ -1534,8 +1535,9 @@ rules. Other errors, statuses and wrapper fields fail closed.
 Empty file reads may carry two valid RFC3339 timestamp lines before exactly
 `File is empty`; all zero-count and zero-range guards remain. Timestamped
 folded `>-` skill descriptions use the saved numbered frontmatter. Both keep
-the entire original text; other timestamped non-plain skill layouts remain
-unqualified.
+the entire original text. Later sections add timestamped literal descriptions
+and the `skillquoted1530` forms; other timestamped non-plain skill layouts
+remain unqualified.
 
 Multi-worker rendering uses the returned parallel names/ID arrays, with unique
 nonempty IDs, matching requested count, and ordered `<name>-1`, `<name>-2`, etc.
@@ -2416,12 +2418,15 @@ Any other provider, document field, payload field, argument, history or
 result text stays refused. Offline export reconstructs the same steps from
 SQLite. Existing sidecars need verification under the new profile.
 
-### Timestamped skill reads in agy 1.5.30
+### Quoted skill fields and tool restrictions in agy 1.5.30 and 1.5.31
 
 The `skillquoted1530` profile derives `viewFile.skillMetadata` from complete,
-numbered reads starting at line one. Eight saved CLI conversations reproduced
-eleven missing metadata records in isolated agy 1.5.30 processes. The saved
-name and description were sufficient to reproduce all eleven.
+numbered reads starting at line one, with or without the two timestamp lines.
+Eight saved CLI conversations with timestamped reads reproduced eleven missing
+metadata records in isolated agy 1.5.30 processes. The saved name and
+description were sufficient to reproduce all eleven. agy 1.5.31 saved reads of
+synthetic skills without timestamp lines, and its daemon showed metadata for
+the same forms.
 
 The additional forms have the name first. A double-quoted description can
 follow a plain or double-quoted name. A single-quoted description after a
@@ -2430,3 +2435,10 @@ may also be followed by a single plain `allowed-tools` value and `hidden: true`,
 in that order. The directives stay in the read result. Offline export uses
 the new rules. Verification still tries the older whole-trajectory projections
 when the daemon omits metadata for these reads.
+
+The agy 1.5.31 daemon parses more frontmatter than the reader accepts. For the
+same synthetic reads it also showed metadata for a description before the
+name, a quoted name with a plain description, two single-quoted fields, escapes
+in double quotes, a `license` key, only one of `allowed-tools` and `hidden`,
+the two in the other order, and the two after a quoted description. The reader
+derives nothing for these, so a conversation with such a read stays unverified.

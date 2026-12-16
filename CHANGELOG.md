@@ -35,6 +35,16 @@
 
 ### Fixed
 
+- Conversations that read a skill file with a quoted name or description, or
+  with `allowed-tools` and `hidden: true` after a plain description, now sync.
+  agy shows that skill's name and description, and the reader refused the whole
+  conversation because it did not expect them. Some other skill headers are
+  still refused; see
+  [the supported forms](docs/completeness.md#quoted-skill-fields-and-tool-restrictions-in-agy-1530-and-1531).
+- `--watch` no longer fetches an unchanged conversation every 30 seconds while
+  agy's answer keeps failing the same check. It waits 30 seconds, 2 minutes,
+  10 minutes and then an hour between tries, and tries on the next poll when
+  the conversation, its sidecar or the daemon's address changes.
 - A `--root` or `ANTIGRAVITY_CLI_ROOT` with `..` after a link now reads the
   store the operating system opens at that path. Before, `link/..` was
   cancelled as text, so `--list` could report an empty store, or another
