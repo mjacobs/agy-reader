@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -241,6 +242,31 @@ func TestUnopenablePath(t *testing.T) {
 	if err := Run([]string{"--list"}, &out, &msg); !errors.Is(err, syscall.ENOTDIR) {
 		t.Errorf("--list through a file: %v, want %v", err, syscall.ENOTDIR)
 	}
+}
+
+// TestWatchRoots is agy-reader#2es1: watch gets the path of a root it cannot open
+// yet as it was given, and every other root as the other commands do.
+func TestWatchRoots(t *testing.T) {
+	p := newStorePaths(t)
+	t.Setenv("HOME", p.at("home"))
+	p.mkdir("store")
+	open, closed := p.at("store/../store/"), p.at("missing/../store")
+	check := func(what string, explicit, want []string) {
+		t.Helper()
+		found, err := ResolveRoots(explicit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := watchRoots(explicit, found); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", what, got, want)
+		}
+	}
+	check("--root", []string{open, closed, p.at("store"), closed}, []string{p.at("store"), closed})
+	check("default roots", nil, []string{p.at("home/" + discovery.DefaultRootSubpath)})
+	t.Setenv("ANTIGRAVITY_CLI_ROOT", closed)
+	check("ANTIGRAVITY_CLI_ROOT", nil, []string{closed})
+	t.Setenv("ANTIGRAVITY_CLI_ROOT", open)
+	check("ANTIGRAVITY_CLI_ROOT", nil, []string{p.at("store")})
 }
 
 // TestListRootBeyondLinkLimit is agy-reader#hb6q: the root needs 41 links, which

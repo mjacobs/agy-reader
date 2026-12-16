@@ -40,6 +40,10 @@
   a message came from and where an attached image is stored, and the reader
   refused any conversation with either record. See
   [agy 1.5.32 compatibility](docs/compatibility/agy-1.5.32.md).
+- `--watch` on a path that cannot be opened yet, such as `missing/../store`, says
+  so and starts syncing once the path opens. Before, it never did, and had to be
+  restarted. A root that becomes a second name of a store the same watch already
+  syncs no longer keeps the watch from ending when idle (agy-reader#2es1).
 - `export-offline` given only the filename of a background session, from a
   folder entered through a link named `implicit`, exports its steps and
   workspace scope again, as it does with the full path (agy-reader#qvzk).

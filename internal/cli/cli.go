@@ -120,7 +120,7 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 
 	if watchFlag {
 		warnDefaultRootProblems(stderr, problems)
-		return watcher.Run(roots, watchIntervalFlag, watchIdleTimeoutFlag, !explicitRoots)
+		return watcher.Run(watchRoots(rootFlags, roots), watchIntervalFlag, watchIdleTimeoutFlag, !explicitRoots)
 	}
 	if listFlag {
 		warnDefaultRootProblems(stderr, problems)

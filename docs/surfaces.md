@@ -74,9 +74,10 @@ file or a broken link, agy-reader opens nothing either, and shows that `..` as
 `.. (cannot be opened)`. A root that needs more than Linux's 40 links, or is
 longer than it accepts, is not opened either, even when each part of it would
 open on its own; that `..` then also names the limit. The same holds for `HOME`.
-`--watch` keeps running on
-such a root, also past `--watch-idle-timeout`, but must be restarted once the
-path is repaired.
+`--watch` logs that it cannot open such a root and keeps running, also past
+`--watch-idle-timeout`. It tries the path again on every poll, and syncs the store
+once the path opens. Only an unopenable `HOME` still needs a restart after it is
+repaired.
 
 **A relative root** starts at the folder the process is really in. After `cd`
 through a link, `$PWD` still spells the link, but `--root ..` is the folder that

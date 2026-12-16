@@ -47,6 +47,11 @@ and is released even if the owner crashes. Leave the lock file in place.
 Watchers from before this locking support must be restarted with the updated
 binary to participate.
 
+Two roots can become names of one store while the watch runs, for example when a
+missing link appears. The root that syncs the store goes on, and the other stands
+by: it does not wait for the lock, and does not keep the process from ending as
+idle.
+
 If a default store is read-only, the watcher reports its path, keeps syncing
 the writable stores, and retries the lock on each poll. A store selected with
 `--root` or `ANTIGRAVITY_CLI_ROOT` must allow the watcher to open its lock

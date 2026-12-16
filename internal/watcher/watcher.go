@@ -49,11 +49,20 @@ type Watcher struct {
 	Held                   RefusalMemo
 	Verification           *vcache.Cache
 	VerificationSaveFailed bool
-	watchLock              *os.File
-	watchRootRecord        *os.File
-	waitingForOwner        bool
-	lockUnwritable         bool
-	verifier               *copyVerifier
+	// given is the path this root was named by. It is resolved again until the
+	// operating system can open it; Root is what it resolved to.
+	given      string
+	unopenable bool
+	// late is set once such a root has opened.
+	late            bool
+	watchLock       *os.File
+	watchRootRecord *os.File
+	waitingForOwner bool
+	// standingBy is set while another root of this process syncs the store that
+	// this one opens.
+	standingBy     bool
+	lockUnwritable bool
+	verifier       *copyVerifier
 	// slowCurrent lists current conversations whose check outlasted the
 	// check deadline (agy-reader#3xjr, #grsx option 2).
 	slowCurrent slowCurrent
@@ -261,6 +270,9 @@ func (w *Watcher) UpdateIdle(idle bool) (idleExpired bool) {
 // Run polls every session root each interval, fetching trajectories for
 // any conversations/ .pb whose sidecar is missing or older than the source's
 // ModTime.
+//
+// A root that the operating system cannot open has to be passed as it was given,
+// not resolved (see storepath.Resolve), so that it can be resolved again later.
 func Run(roots []string, interval, idleTimeout time.Duration, retryUnwritable bool) error {
 	if interval <= 0 {
 		return fmt.Errorf("--watch-interval must be positive, got %s", interval)
@@ -316,6 +328,10 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 		if ctx.Err() != nil {
 			break
 		}
+		given := root
+		if closed := storepath.Resolve(root); storepath.Unopenable(closed) {
+			root = closed
+		}
 		key, err := storepath.Abs(root)
 		if err != nil {
 			return err
@@ -328,31 +344,17 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 		}
 		seen[key] = true
 		logger := log.New(os.Stderr, labels[i], log.LstdFlags)
-		conn := discovery.Connection{}
-		if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_DAEMON_URL")); v != "" {
-			conn.BaseURL = v
-		} else if discovered, err := discoverDaemonConnection(ctx, root); err == nil {
-			conn = discovered
-		} else if ctx.Err() == nil {
-			logger.Printf("watch: daemon not running yet; starting with auto-discovery pending: %v", err)
-		}
-		if ctx.Err() != nil {
-			break
-		}
-		logger.Printf("watch: root=%s daemon=%s interval=%s idle-timeout=%s", root, conn.BaseURL, interval, idleTimeout)
-
 		w := &Watcher{
 			Ctx:         ctx,
 			Root:        root,
-			BaseURL:     conn.BaseURL,
-			Client:      session.NewDaemonClient(root, conn),
+			given:       given,
 			UrlPinned:   pinned,
 			Logger:      logger,
 			Interval:    interval,
 			IdleTimeout: idleTimeout,
 		}
-		if pinned && len(verifier.Command) > 0 && discovery.DetectSurface(root) == discovery.SurfaceCLI {
-			w.verifier = &copyVerifier{config: verifier, lastAttempt: make(map[string]time.Time)}
+		if !storepath.Unopenable(root) && !w.connect(verifier) {
+			break
 		}
 		watchers = append(watchers, w)
 	}
@@ -363,16 +365,19 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 			if ctx.Err() != nil {
 				return false, nil
 			}
-			// The path given for this root does not open, so there is nothing
+			// While the path given for this root does not open, there is nothing
 			// to sync or lock. Its idle state is unknown, so it does not end
 			// the watch either.
-			if storepath.Unopenable(w.Root) {
+			if storepath.Unopenable(w.Root) && !(w.reopen() && w.connect(verifier)) {
 				allIdleExpired = false
 				continue
 			}
 			if w.watchLock == nil {
 				lock, err := acquireWatchLock(w.Root)
-				if retryUnwritable && retryableDefaultLockError(w.Root, err) {
+				// A root that opened later must not end a watch that has been
+				// syncing the other roots without it.
+				late := w.late && err != nil && !errors.Is(err, os.ErrNotExist)
+				if late || retryUnwritable && retryableDefaultLockError(w.Root, err) {
 					if !w.lockUnwritable {
 						w.Logger.Printf("watch: cannot write store lock for %s; retrying: %v", w.Root, err)
 					}
@@ -393,6 +398,18 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 				if err != nil {
 					return false, fmt.Errorf("watch: lock store %s: %w", w.Root, err)
 				}
+				if lock == nil && syncedHere(watchers, w.Root) {
+					// This store is synced under another of its names, whose
+					// idle state decides for both. Waiting for the lock of this
+					// very process would keep it from ever ending.
+					if !w.standingBy {
+						w.Logger.Printf("watch: this store is already synced under another root; standing by")
+					}
+					w.standingBy = true
+					w.waitingForOwner = false
+					continue
+				}
+				w.standingBy = false
 				if lock == nil {
 					if !w.waitingForOwner {
 						w.Logger.Printf("watch: another watcher owns this store; waiting for it to exit")
@@ -460,6 +477,97 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 			}
 		}
 	}
+}
+
+// connect finds the daemon of a root before its first poll. It returns false if
+// the watch was told to stop meanwhile.
+func (w *Watcher) connect(verifier verifierConfig) bool {
+	conn := discovery.Connection{}
+	if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_DAEMON_URL")); v != "" {
+		conn.BaseURL = v
+	} else if discovered, err := discoverDaemonConnection(w.Ctx, w.Root); err == nil {
+		conn = discovered
+	} else if w.Ctx.Err() == nil {
+		w.Logger.Printf("watch: daemon not running yet; starting with auto-discovery pending: %v", err)
+	}
+	if w.Ctx.Err() != nil {
+		return false
+	}
+	w.Logger.Printf("watch: root=%s daemon=%s interval=%s idle-timeout=%s", w.Root, conn.BaseURL, w.Interval, w.IdleTimeout)
+	w.BaseURL = conn.BaseURL
+	w.Client = session.NewDaemonClient(w.Root, conn)
+	if w.UrlPinned && len(verifier.Command) > 0 && discovery.DetectSurface(w.Root) == discovery.SurfaceCLI {
+		w.verifier = &copyVerifier{config: verifier, lastAttempt: make(map[string]time.Time)}
+	}
+	return true
+}
+
+// reopen resolves the path given for a root that could not be opened, as the
+// operating system would open it now, and reports whether it can. Once it can,
+// Root stays what it resolved to, as for a root that opens at the start. While it
+// cannot, the log says so once (agy-reader#2es1).
+func (w *Watcher) reopen() bool {
+	root := filepath.Clean(storepath.Resolve(w.given))
+	if !storepath.Unopenable(root) {
+		w.Root = root
+		w.late = true
+		return true
+	}
+	if w.unopenable {
+		return false
+	}
+	if storepath.Unopenable(w.given) {
+		w.unopenable = true
+		w.Logger.Printf("watch: cannot open %s; restart the watch once the path is repaired", w.given)
+	} else if _, err := os.Stat(w.given); err != nil {
+		w.unopenable = true
+		var pe *os.PathError
+		if errors.As(err, &pe) {
+			err = pe.Err
+		}
+		w.Logger.Printf("watch: cannot open %s: %v; syncing starts once it opens (retrying every %s)", w.given, err, w.Interval)
+	}
+	return false
+}
+
+// syncedHere reports whether this process holds the lock of the store that root
+// opens and syncs the store under another of its names.
+func syncedHere(watchers []*Watcher, root string) bool {
+	if lockHolder(watchers, root) == nil {
+		return false
+	}
+	store, err := os.Stat(root)
+	if err != nil {
+		return false
+	}
+	for _, w := range watchers {
+		if w.watchLock == nil {
+			continue
+		}
+		if polled, err := os.Stat(w.Root); err == nil && os.SameFile(store, polled) {
+			return true
+		}
+	}
+	return false
+}
+
+// lockHolder returns the watcher of this process that holds the lock of the store
+// that root opens, or nil. Only the lock file itself tells one store from another,
+// whatever the store's path or mount.
+func lockHolder(watchers []*Watcher, root string) *Watcher {
+	file, err := os.Stat(filepath.Join(root, watchLockName))
+	if err != nil {
+		return nil
+	}
+	for _, w := range watchers {
+		if w.watchLock == nil {
+			continue
+		}
+		if held, err := w.watchLock.Stat(); err == nil && os.SameFile(file, held) {
+			return w
+		}
+	}
+	return nil
 }
 
 // A read-only store can still have a live daemon. Only the idle timeout

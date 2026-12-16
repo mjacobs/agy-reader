@@ -93,6 +93,35 @@ func ResolveRootsWithProblems(explicit []string) (roots, problems []string, err 
 	return roots, nil, err
 }
 
+// watchRoots is ResolveRoots for watch, which needs the path of a root that the
+// operating system cannot open as it was given, to notice when it opens
+// (agy-reader#2es1). found, the default roots, is the result when neither --root nor
+// ANTIGRAVITY_CLI_ROOT is set: the stores under a HOME that cannot be opened are
+// looked for only once.
+func watchRoots(explicit, found []string) []string {
+	if len(explicit) == 0 {
+		v := os.Getenv("ANTIGRAVITY_CLI_ROOT")
+		if v == "" {
+			return found
+		}
+		explicit = []string{v}
+	}
+	seen := map[string]bool{}
+	roots := []string{}
+	for _, path := range explicit {
+		root := filepath.Clean(storepath.Resolve(path))
+		if seen[root] {
+			continue
+		}
+		seen[root] = true
+		if storepath.Unopenable(root) {
+			root = path
+		}
+		roots = append(roots, root)
+	}
+	return roots
+}
+
 func resolveExplicitRoots(explicit []string) ([]string, error) {
 	if len(explicit) > 0 {
 		seen := map[string]bool{}
