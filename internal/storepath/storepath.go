@@ -143,12 +143,18 @@ func Abs(path string) (string, error) {
 		// wd has no links, so a leading ".." cancels its last name correctly.
 		return filepath.Join(wd, path), nil
 	}
-	// The system call cannot return a path over its length limit. os.Getwd can,
-	// but prefers the spelling in $PWD, so ".." is resolved against it.
+	// The system call cannot return a path over its length limit. os.Getwd can.
 	if wd, err = os.Getwd(); err != nil {
 		return "", err
 	}
-	return filepath.Clean(Resolve(wd + string(filepath.Separator) + path)), nil
+	if _, err := os.Stat(wd); err != nil {
+		// Too long to look up, so os.Getwd did not take it from $PWD but built
+		// it from the names of the folders. It has no links either, and the
+		// leading ".." can shorten it to a path that opens.
+		return filepath.Join(wd, path), nil
+	}
+	// $PWD can spell the folder through links, so ".." is resolved against it.
+	return follow(wd + string(filepath.Separator) + path), nil
 }
 
 func hasParent(path string) bool {

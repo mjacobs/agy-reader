@@ -298,6 +298,9 @@ func TestAbsFromVeryDeepWorkingDirectory(t *testing.T) {
 			}
 			info, err := os.Stat(got)
 			if err != nil {
+				if Unopenable(got) {
+					t.Errorf("PWD=%s: Abs(%q) = %q, but the path opens", pwd, path, got)
+				}
 				continue // too long to open by any absolute path
 			}
 			if want, err := os.Stat(path); err != nil || !os.SameFile(info, want) {

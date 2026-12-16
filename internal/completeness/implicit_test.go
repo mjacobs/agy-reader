@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/mjacobs/agy-reader/internal/testfixture"
@@ -80,5 +82,53 @@ func TestReadOfflineSnapshotFromLinkedWorkingDirectory(t *testing.T) {
 	t.Chdir(filepath.Join(base, "launch", "work"))
 	if _, err := ReadOfflineSnapshot(t.Context(), "../conversations/chat.pb"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestReadOfflineSnapshotFromVeryDeepWorkingDirectory is agy-reader#fxkz: no
+// absolute path opens the working directory, but "../" from it leads back to a
+// short path that opens the session.
+func TestReadOfflineSnapshotFromVeryDeepWorkingDirectory(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the 4,096-byte working directory limit is Linux's")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := proto.Marshal(testfixture.Message(t, "gemini_coder.Trajectory", []byte(legacyFixture)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testfixture.LegacyBytes(t, filepath.Join(base, "chat.pb"), raw)
+	const depth = 21
+	name := strings.Repeat("d", 200)
+	t.Chdir(base) // and back, afterwards
+	for range depth {
+		if err := os.Mkdir(name, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := syscall.Getwd(); err == nil {
+		t.Skip("this host returns a working directory of 4,200 bytes")
+	}
+	half := strings.Repeat(name+"/", 10)
+	for link, target := range map[string]string{"half": half, "work": "half/" + half + name} {
+		if err := os.Symlink(target, filepath.Join(base, link)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	path := strings.Repeat("../", depth) + "chat.pb"
+	for _, pwd := range []string{"", base + strings.Repeat("/"+name, depth), filepath.Join(base, "work")} {
+		t.Setenv("PWD", pwd)
+		if pwd == "" {
+			os.Unsetenv("PWD")
+		}
+		if _, err := ReadOfflineSnapshot(t.Context(), path); err != nil {
+			t.Errorf("$PWD of %d bytes: %v", len(pwd), err)
+		}
 	}
 }

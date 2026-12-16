@@ -35,6 +35,9 @@
 
 ### Fixed
 
+- `export-offline` run from a folder whose own path is longer than 4,096 bytes
+  reads a session that `../` leads back to, instead of failing with "file name
+  too long" (agy-reader#fxkz).
 - A `--root` or `ANTIGRAVITY_CLI_ROOT` with `..` that needs more links than the
   operating system follows in one path is refused again. Before, `--list` could
   show the conversations of the folder behind it, because each part of the path
