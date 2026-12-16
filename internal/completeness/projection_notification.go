@@ -61,9 +61,11 @@ func notificationCommandWait(step, generic protoreflect.Message, approved bool) 
 	if !ok || !meta.Has(meta.Descriptor().Fields().ByName("completed_at")) {
 		return 0, false
 	}
-	// An explicit IsDaemon false qualifies only beside BypassSandbox, as on
-	// the uncompleted task, and only once the command finishes.
-	if args.foreground && (!args.bypass || status != "CORTEX_STEP_STATUS_DONE") {
+	background := step.Has(step.Descriptor().Fields().ByName("task_details"))
+	// An explicit IsDaemon false qualifies only once the command finishes:
+	// beside BypassSandbox, as on the uncompleted task, or, from agy 1.5.32, on
+	// a sandboxed command that went to the background without an approval.
+	if args.foreground && (status != "CORTEX_STEP_STATUS_DONE" || !args.bypass && (!background || approved)) {
 		return 0, false
 	}
 	const pending = "CORTEX_STEP_STATUS_PENDING"
@@ -84,7 +86,6 @@ func notificationCommandWait(step, generic protoreflect.Message, approved bool) 
 	} else if !onlyFields(step, fieldSet("type", "status", "metadata", "generic", "task_details")) || !historicalTransitions(step, pending, "CORTEX_STEP_STATUS_RUNNING", status) {
 		return 0, false
 	}
-	background := step.Has(step.Descriptor().Fields().ByName("task_details"))
 	if background && !notificationBackgroundTask(step) {
 		return 0, false
 	}

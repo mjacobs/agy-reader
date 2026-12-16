@@ -43,9 +43,33 @@ func TestMarkdownMessageAttachments(t *testing.T) {
 	}
 }
 
+// agy 1.5.32 repeats an attachment's location in sourceUri. Show it only when
+// it adds something, including when it is the only location saved.
+func TestMarkdownAttachmentSourceFile(t *testing.T) {
+	for _, tc := range []struct {
+		name, media string
+		shown       bool
+	}{
+		{"same as uri", `{"uri":"/fixture/a.png","sourceUri":"/fixture/a.png"}`, false},
+		{"differs from uri", `{"uri":"/fixture/copy.png","sourceUri":"/fixture/a.png"}`, true},
+		{"only location", `{"sourceUri":"/fixture/a.png"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := renderString(t, decodeTrajectory(t, `{"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"media":[`+tc.media+`]}}]}`))
+			if strings.Contains(out, "**Source File:** ") != tc.shown || !strings.Contains(out, "/fixture/a.png") {
+				t.Errorf("unexpected source file line in:\n%s", out)
+			}
+			if strings.Contains(out, "No stored attachment reference") {
+				t.Errorf("stored attachment reported missing in:\n%s", out)
+			}
+		})
+	}
+}
+
 func TestMarkdownMessageAttachmentsEscapeMetadata(t *testing.T) {
 	media := []daemon.Media{
 		{DisplayName: "`\n# injected", Description: "<script>bad</script>", URI: "javascript:alert(1)"},
+		{SourceURI: "javascript:alert(2)"},
 		{URI: "file:///fixture/a](javascript:alert(1)).png"},
 		{URI: " data:image/png;base64,SElEREVO "},
 	}
@@ -59,7 +83,7 @@ func TestMarkdownMessageAttachmentsEscapeMetadata(t *testing.T) {
 			t.Errorf("unsafe metadata %q in:\n%s", forbidden, out)
 		}
 	}
-	for _, want := range []string{"`javascript:alert(1)`", "file:///fixture/a%5D%28javascript:alert%281%29%29.png", "data URI"} {
+	for _, want := range []string{"`javascript:alert(1)`", "`javascript:alert(2)`", "file:///fixture/a%5D%28javascript:alert%281%29%29.png", "data URI"} {
 		if strings.Count(out, want) != 2 {
 			t.Errorf("missing safe rendering for both message types: %q in:\n%s", want, out)
 		}

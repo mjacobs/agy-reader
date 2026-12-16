@@ -9,14 +9,16 @@ from test_generate_parentmsgs1410 import REPO, descriptor_pb2
 if descriptor_pb2 is not None:
     import agy_proto_snapshot as snapshots
     import generate_media1524 as generator
+    import generate_sources1532
 
 
 @unittest.skipIf(descriptor_pb2 is None, "google.protobuf is not installed")
 class Media1524(unittest.TestCase):
     def test_declarations_match_the_release(self):
-        production = snapshots.load_set(REPO / "internal/completeness/schema.pb.gz")
+        # The 1.5.32 overlay also extends Media, so compare against the schema before it.
+        production = generate_sources1532.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz"))
         current = snapshots.schema_model(production)
-        stripped = generator.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz"))
+        stripped = generator.strip(generate_sources1532.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz")))
         previous = snapshots.schema_model(stripped)
         native = snapshots.schema_model(snapshots.load_set(generator.SNAPSHOT))
 

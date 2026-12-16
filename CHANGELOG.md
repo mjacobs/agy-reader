@@ -35,6 +35,11 @@
 
 ### Fixed
 
+- Conversations written by agy 1.5.32 sync and export again when they use a
+  subagent, a background command or an attached image. agy now saves which step
+  a message came from and where an attached image is stored, and the reader
+  refused any conversation with either record. See
+  [agy 1.5.32 compatibility](docs/compatibility/agy-1.5.32.md).
 - `export-offline` run from a folder whose own path is longer than 4,096 bytes
   reads a session that `../` leads back to, instead of failing with "file name
   too long" (agy-reader#fxkz).

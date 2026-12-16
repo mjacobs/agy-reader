@@ -64,6 +64,9 @@ func renderMedia(buf *bytes.Buffer, m daemon.Media) {
 	if m.URI != "" {
 		fmt.Fprintf(buf, "- **Stored Media:** %s\n", checkpointMediaReference(m.URI))
 	}
+	if m.SourceURI != "" && m.SourceURI != m.URI {
+		fmt.Fprintf(buf, "- **Source File:** %s\n", checkpointMediaReference(m.SourceURI))
+	}
 	if m.Blobref != nil && m.Blobref.BlobID != "" {
 		fmt.Fprintf(buf, "- **Blob ID:** %s (reference only)\n", inlineCode(m.Blobref.BlobID))
 	}
@@ -79,7 +82,7 @@ func renderMedia(buf *bytes.Buffer, m daemon.Media) {
 	if m.Thumbnail != "" {
 		fmt.Fprintf(buf, "- **Thumbnail:** embedded, not shown (%d base64 characters)\n", len(m.Thumbnail))
 	}
-	if m.URI == "" && (m.Blobref == nil || m.Blobref.BlobID == "") {
+	if m.URI == "" && m.SourceURI == "" && (m.Blobref == nil || m.Blobref.BlobID == "") {
 		buf.WriteString("- *No stored attachment reference.*\n")
 	}
 }

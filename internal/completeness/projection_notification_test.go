@@ -17,16 +17,19 @@ func TestNotificationCommand(t *testing.T) {
 		background bool
 		bypass     bool
 		exitCode   int
+		foreground bool // an explicit IsDaemon false
 	}{
 		// Historical transcripts captured before 1.5.17.
-		{"DONE", 180, 10000, true, false, 0},
-		{"CANCELED", 120, 10000, true, false, 0},
-		{"DONE", 120, 10000, true, true, 0},
-		{"INVALID", 1800, 5000, false, true, 0},
+		{"DONE", 180, 10000, true, false, 0, false},
+		{"CANCELED", 120, 10000, true, false, 0, false},
+		{"DONE", 120, 10000, true, true, 0, false},
+		{"INVALID", 1800, 5000, false, true, 0, false},
 		// The 1.5.17 exercise completed one foreground and two background commands.
-		{"DONE", 4, 1000, false, false, 0},
-		{"DONE", 3, 500, true, false, 0},
-		{"DONE", 2, 500, true, false, 3},
+		{"DONE", 4, 1000, false, false, 0, false},
+		{"DONE", 3, 500, true, false, 0, false},
+		{"DONE", 2, 500, true, false, 3, false},
+		// The 1.5.32 exercise repeated the background form with IsDaemon false.
+		{"DONE", 60, 500, true, false, 0, true},
 	} {
 		t.Run(tc.status+strconv.Itoa(tc.timeout), func(t *testing.T) {
 			const cmd = "echo fixture"
@@ -38,6 +41,9 @@ func TestNotificationCommand(t *testing.T) {
 			called := map[string]any{"CommandLine": cmd, "WaitMsBeforeAsync": tc.wait, "NotificationTimeoutSeconds": tc.timeout, "toolSummary": "Fixture"}
 			if tc.bypass {
 				called["BypassSandbox"] = true
+			}
+			if tc.foreground {
+				called["IsDaemon"] = false
 			}
 			args := map[string]string{}
 			for k, v := range called {
@@ -152,6 +158,15 @@ func TestNotificationCommand(t *testing.T) {
 					partial = trajectory(stored)
 					require1216(t, snapshot1216(t, partial), partial, presentation, Unknown)
 					task["movedToBackgroundAt"] = stamp
+				}
+				if tc.foreground {
+					// Only the sandboxed background form was observed.
+					background := stored["taskDetails"]
+					delete(stored, "taskDetails")
+					delete(shown, "taskDetails")
+					partial = trajectory(stored)
+					require1216(t, snapshot1216(t, partial), partial, trajectory(shown), Unknown)
+					stored["taskDetails"], shown["taskDetails"] = background, background
 				}
 			}
 			shown["status"] = "CORTEX_STEP_STATUS_PENDING"
