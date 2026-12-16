@@ -71,7 +71,10 @@ folder that the name before it opens, as it does for the operating system: if
 `--root ~/.gemini/antigravity/conversations/..` reads `~/archive`. When the
 operating system cannot apply the `..`, because the name before it is missing, a
 file or a broken link, agy-reader opens nothing either, and shows that `..` as
-`.. (cannot be opened)`. The same holds for `HOME`. `--watch` keeps running on
+`.. (cannot be opened)`. A root that needs more than Linux's 40 links, or is
+longer than it accepts, is not opened either, even when each part of it would
+open on its own; that `..` then also names the limit. The same holds for `HOME`.
+`--watch` keeps running on
 such a root, also past `--watch-idle-timeout`, but must be restarted once the
 path is repaired.
 

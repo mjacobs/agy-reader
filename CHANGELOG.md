@@ -35,6 +35,10 @@
 
 ### Fixed
 
+- A `--root` or `ANTIGRAVITY_CLI_ROOT` with `..` that needs more links than the
+  operating system follows in one path is refused again. Before, `--list` could
+  show the conversations of the folder behind it, because each part of the path
+  was checked on its own (agy-reader#hb6q).
 - Conversations that read a skill file with a quoted name or description, or
   with `allowed-tools` and `hidden: true` after a plain description, now sync.
   agy shows that skill's name and description, and the reader refused the whole

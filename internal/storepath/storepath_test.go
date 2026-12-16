@@ -207,6 +207,58 @@ func TestResolveLinkBudget(t *testing.T) {
 	}
 }
 
+// TestResolveLinkBudgetIsForTheWholePath is agy-reader#hb6q: hop40/.. and jump/..
+// each open on their own, but the path through both needs 41 links. Nor may the
+// rest of the path open when the last link is not followed by a "..".
+func TestResolveLinkBudgetIsForTheWholePath(t *testing.T) {
+	skipOnWindows(t)
+	base := physicalTemp(t)
+	mkdir(t, filepath.Join(base, "launch/live"))
+	mkdir(t, filepath.Join(base, "archive/live"))
+	launch := filepath.Join(base, "launch")
+	symlink(t, "live", filepath.Join(launch, "hop01"))
+	for i := 2; i <= maxLinks; i++ {
+		symlink(t, fmt.Sprintf("hop%02d", i-1), filepath.Join(launch, fmt.Sprintf("hop%02d", i)))
+	}
+	symlink(t, filepath.Join(base, "archive/live"), filepath.Join(launch, "jump"))
+	if _, err := os.Stat(launch + "/hop39/../jump/.."); err != nil {
+		t.Skipf("this host does not open 40 links: %v", err)
+	}
+	t.Chdir(launch)
+	for _, prefix := range []string{"", launch + "/"} {
+		if got, want := Resolve(prefix+"hop39/../jump/.."), filepath.Join(base, "archive"); got != want {
+			t.Errorf("40 links: %q, want %q", got, want)
+		}
+		for _, path := range []string{"hop40/../jump/..", "hop40/../jump", "hop40/../jump/missing"} {
+			path = prefix + path
+			if _, err := os.Stat(path); !errors.Is(err, syscall.ELOOP) {
+				t.Skipf("this host does not refuse 41 links: %v", err)
+			}
+			got := Resolve(path)
+			if !Unopenable(got) || !errors.Is(LimitError(got), syscall.ELOOP) {
+				t.Errorf("Resolve(%q) = %q, want a path that does not open for its links", path, got)
+			}
+			if _, err := os.Stat(got); err == nil {
+				t.Errorf("Resolve(%q) = %q, which opens", path, got)
+			}
+			if again := Resolve(got); again != got {
+				t.Errorf("Resolve(%q) = %q, want it unchanged", got, again)
+			}
+		}
+	}
+	// A path that fails the same way without the ".." keeps its names.
+	symlink(t, "loop", filepath.Join(base, "loop"))
+	if got := Resolve("../loop"); got != "../loop" {
+		t.Errorf("Resolve(../loop) = %q, want it unchanged", got)
+	}
+	long := base + strings.Repeat("/launch/..", 1000)
+	if _, err := os.Stat(long); errors.Is(err, syscall.ENAMETOOLONG) {
+		if got := Resolve(long); !errors.Is(LimitError(got), syscall.ENAMETOOLONG) {
+			t.Errorf("a path too long to open resolved to %q", got)
+		}
+	}
+}
+
 // TestAbsFromVeryDeepWorkingDirectory pins that a working directory whose path
 // is too long for the system call is no error: a watch on a relative root starts
 // there. $PWD may spell the directory through a short link, whose own parent is

@@ -412,6 +412,9 @@ func ListProblem(err error) error {
 
 func listSessions(root string, buckets []string, readInternalID bool) ([]Session, error) {
 	if _, err := os.Stat(root); err != nil {
+		if limit := storepath.LimitError(root); limit != nil {
+			err = limit
+		}
 		if errors.Is(err, fs.ErrNotExist) {
 			return []Session{}, nil
 		}

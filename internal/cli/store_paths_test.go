@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -239,6 +240,35 @@ func TestUnopenablePath(t *testing.T) {
 	var out, msg bytes.Buffer
 	if err := Run([]string{"--list"}, &out, &msg); !errors.Is(err, syscall.ENOTDIR) {
 		t.Errorf("--list through a file: %v, want %v", err, syscall.ENOTDIR)
+	}
+}
+
+// TestListRootBeyondLinkLimit is agy-reader#hb6q: the root needs 41 links, which
+// Linux refuses, although each ".." in it opens on its own.
+func TestListRootBeyondLinkLimit(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the limit of 40 links is Linux's")
+	}
+	p := newStorePaths(t)
+	p.store("archive", otherStoreID)
+	p.mkdir("archive/live", "launch/live")
+	p.link("live", "launch/hop01")
+	for i := 2; i <= 40; i++ {
+		p.link(fmt.Sprintf("hop%02d", i-1), fmt.Sprintf("launch/hop%02d", i))
+	}
+	p.link(p.at("archive/live"), "launch/jump")
+	t.Setenv("HOME", p.at("home"))
+	list := func(root string) (string, error) {
+		t.Setenv("ANTIGRAVITY_CLI_ROOT", root)
+		var out, msg bytes.Buffer
+		err := Run([]string{"--list"}, &out, &msg)
+		return out.String(), err
+	}
+	if got, err := list(p.at("launch/hop39/../jump/..")); err != nil || !strings.Contains(got, otherStoreID) {
+		t.Errorf("a root of 40 links lists %q (%v), want the archive", got, err)
+	}
+	if got, err := list(p.at("launch/hop40/../jump/..")); got != "" || !errors.Is(err, syscall.ELOOP) {
+		t.Errorf("a root of 41 links lists %q (%v), want %v", got, err, syscall.ELOOP)
 	}
 }
 

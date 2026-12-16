@@ -11,6 +11,7 @@
 package storepath
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,6 +29,15 @@ const maxLinks = 40
 // cleaned or joined, and a lookup stops at the same element, with the same error,
 // as a lookup of the path as given.
 const unopenable = ".. (cannot be opened)"
+
+// The operating system also limits a whole lookup: the links it follows and the
+// length of the path. Each name in such a path can open on its own, so these
+// stand for the last ".." of one, and LimitError tells the failure from a missing
+// folder.
+const (
+	tooManyLinks = ".. (cannot be opened: too many symbolic links)"
+	tooLong      = ".. (cannot be opened: path too long)"
+)
 
 // Resolve returns a spelling of path that is safe to clean and join as text: a
 // ".." stays only at the start of a relative path. The result opens the folder
@@ -48,6 +58,17 @@ func Resolve(path string) string {
 	if text := filepath.Clean(path); sameFolder(path, text) {
 		return text
 	}
+	dir := follow(path)
+	// follow looks up one prefix at a time, in fewer links than the path needs.
+	// The result must not open what the path as given is over a limit for.
+	if limit := limitOf(path); limit != "" && limitOf(dir) != limit {
+		return stopAtLastParent(path, limit)
+	}
+	return dir
+}
+
+// follow applies each ".." of path to the folder before it.
+func follow(path string) string {
 	r := resolver{}
 	dir := ""
 	if filepath.IsAbs(path) {
@@ -59,10 +80,55 @@ func Resolve(path string) string {
 	return dir
 }
 
+// limitOf returns the element that stands for the limit a lookup of path
+// exceeds, or "" when it exceeds none.
+func limitOf(path string) string {
+	_, err := os.Stat(path)
+	switch {
+	case errors.Is(err, syscall.ELOOP):
+		return tooManyLinks
+	case errors.Is(err, syscall.ENAMETOOLONG):
+		return tooLong
+	}
+	return ""
+}
+
+// stopAtLastParent returns path with its last ".." replaced by limit.
+func stopAtLastParent(path, limit string) string {
+	names := elements(path)
+	last := len(names) - 1
+	for names[last] != ".." {
+		last--
+	}
+	separator := string(filepath.Separator)
+	before := strings.Join(names[:last], separator)
+	if filepath.IsAbs(path) {
+		before = separator + before
+	}
+	return filepath.Join(follow(before), limit, strings.Join(names[last+1:], separator))
+}
+
 // Unopenable reports whether path is the result of resolving a path that the
 // operating system could not open.
 func Unopenable(path string) bool {
-	return slices.Contains(elements(path), unopenable)
+	return slices.ContainsFunc(elements(path), func(name string) bool {
+		return name == unopenable || name == tooManyLinks || name == tooLong
+	})
+}
+
+// LimitError returns the error of looking up the path that resolved to path, if
+// the operating system refuses it for its number of links or its length. The
+// resolved path itself only looks missing. It is nil for any other path.
+func LimitError(path string) error {
+	for _, name := range elements(path) {
+		switch name {
+		case tooManyLinks:
+			return &os.PathError{Op: "stat", Path: path, Err: syscall.ELOOP}
+		case tooLong:
+			return &os.PathError{Op: "stat", Path: path, Err: syscall.ENAMETOOLONG}
+		}
+	}
+	return nil
 }
 
 // Abs returns the absolute, cleaned form of Resolve(path). A relative path
