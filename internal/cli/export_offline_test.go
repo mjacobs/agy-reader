@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -585,6 +586,71 @@ func TestExportOfflineWithChildrenImplicitSiblings(t *testing.T) {
 	}
 	if warnings.Len() != 0 || !strings.Contains(out.String(), "implicit child") {
 		t.Errorf("expected nested implicit child and no warnings, got %s and %s", out.String(), warnings.String())
+	}
+}
+
+// TestExportOfflineFromLinkedImplicitFolder is agy-reader#qvzk: "implicit" is a
+// link to a moved folder, the shell entered it by that name, and the session is
+// given by its filename alone. Only that session is read as a background session,
+// and only if it is one.
+func TestExportOfflineFromLinkedImplicitFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not report the working directory through $PWD")
+	}
+	const root = "11111111-1111-4111-8111-111111111111"
+	const child = "22222222-2222-4222-8222-222222222222"
+	p := newStorePaths(t)
+	p.mkdir("archive", "store", "elsewhere/implicit")
+	p.link(p.at("archive"), "store/implicit")
+	archive, link := p.at("archive"), p.at("store/implicit")
+	writeLegacySource(t, filepath.Join(archive, "activity.pb"), "background", true, time.Now())
+	writeLegacySource(t, filepath.Join(archive, "chat.pb"), "regular", false, time.Now())
+	writeOfflineSessions(t, archive, map[string][]byte{root + ".db": offlineRootSession(root, child)})
+	testfixture.LegacySource(t, filepath.Join(archive, child+".pb"), offlineChildSession(t, child, "OLDER_CHILD", "", ""))
+	if err := os.WriteFile(filepath.Join(archive, "damaged.pb"), []byte("not a session"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	export := func(args ...string) (string, string, error) {
+		var out, msg bytes.Buffer
+		err := Run(append([]string{"export-offline"}, args...), &out, &msg)
+		return out.String(), msg.String(), err
+	}
+	must := func(args ...string) string {
+		t.Helper()
+		out, msg, err := export(args...)
+		if err != nil || msg != "" {
+			t.Fatalf("export-offline %q: %v, warnings %q", args, err, msg)
+		}
+		return out
+	}
+	background := must("--format=json", filepath.Join(link, "activity.pb"))
+	if !strings.Contains(background, "restored") {
+		t.Fatalf("the full path loses the workspace scope: %s", background)
+	}
+	regular := must("--format=json", filepath.Join(archive, "chat.pb"))
+
+	t.Chdir(link)
+	for _, path := range []string{"activity.pb", "./activity.pb"} {
+		if got, _, err := export("--format=json", path); got != background {
+			t.Errorf("%s exports %q (%v), want %q", path, got, err, background)
+		}
+	}
+	// A regular conversation in the same folder, and the older children of one.
+	if got := must("--format=json", "chat.pb"); got != regular {
+		t.Errorf("chat.pb exports %s, want %s", got, regular)
+	}
+	if got, msg, err := export("--with-children", root+".db"); err != nil || !strings.Contains(got, "OLDER_CHILD") {
+		t.Errorf("the older child is missing (%v, warnings %q):\n%s", err, msg, got)
+	}
+	if _, _, err := export("damaged.pb"); err == nil || strings.Contains(err.Error(), "implicit") {
+		t.Errorf("a file of neither format: %v, want the error of a regular one", err)
+	}
+
+	// A $PWD that names another folder says nothing about this one.
+	t.Chdir(archive)
+	t.Setenv("PWD", p.at("elsewhere/implicit"))
+	if got, _, err := export("--format=json", "activity.pb"); err == nil {
+		t.Errorf("activity.pb was read by a $PWD of another folder: %s", got)
 	}
 }
 

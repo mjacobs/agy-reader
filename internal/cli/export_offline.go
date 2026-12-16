@@ -67,7 +67,7 @@ func RunExportOffline(ctx context.Context, argv []string, stdout, stderr io.Writ
 	// The session and the search for its children must use one folder. As text,
 	// the folder of "link/../session.db" is not the one the session is read from.
 	path = storepath.Resolve(path)
-	snapshot, err := completeness.ReadOfflineSnapshot(ctx, path)
+	snapshot, err := completeness.ReadSelectedOfflineSnapshot(ctx, path)
 	if err != nil {
 		return fmt.Errorf("read offline source: %w", err)
 	}

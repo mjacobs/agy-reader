@@ -79,6 +79,36 @@ func ReadOfflineSnapshot(ctx context.Context, path string) (*Snapshot, error) {
 	return readBoundedSnapshot(ctx, path)
 }
 
+// ReadSelectedOfflineSnapshot is ReadOfflineSnapshot for the one file a user
+// asked to export. A background session is recognized by the name of its folder,
+// "implicit", and a bare filename leaves that name out. When the shell entered
+// the folder through a link of that name, the file is tried as a background
+// session first, and read as any other file when it is not one
+// (agy-reader#qvzk).
+func ReadSelectedOfflineSnapshot(ctx context.Context, path string) (*Snapshot, error) {
+	if filepath.Ext(path) == ".pb" && inLinkedImplicit(path) {
+		absolute, err := storepath.Abs(path)
+		if err != nil {
+			return nil, err
+		}
+		if s, err := readLegacyFile(ctx, absolute, true); !IsUnsupported(err) {
+			return s, err
+		}
+	}
+	return ReadOfflineSnapshot(ctx, path)
+}
+
+// inLinkedImplicit reports whether path is a bare filename and $PWD names the
+// working directory as a folder "implicit".
+func inLinkedImplicit(path string) bool {
+	if filepath.Dir(path) != "." {
+		return false
+	}
+	// os.Getwd returns $PWD only when it names the working directory.
+	wd, err := os.Getwd()
+	return err == nil && filepath.Base(wd) == "implicit"
+}
+
 // ReadSyncSnapshot permits a transcript-only snapshot when executor metadata
 // would exhaust the source budget.
 func ReadSyncSnapshot(ctx context.Context, path string) (*Snapshot, error) {
