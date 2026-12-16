@@ -144,7 +144,7 @@ func compareProjection(projected proto.Message, raw []byte) Result {
 		return Result{Unknown, err.Error()}
 	}
 	if !proto.Equal(projected, incoming) {
-		return Result{Incomplete, "daemon presentation differs from supported source projection"}
+		return Result{Incomplete, PresentationDiffers}
 	}
 	return Result{Verified, ""}
 }

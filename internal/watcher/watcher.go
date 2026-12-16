@@ -829,11 +829,21 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		if ctx.Err() != nil {
 			return
 		}
+		early := false
 		if held.holdsWith(s, client.BaseURL, heldReader, liveReader) {
-			skipped++
-			continue
+			doubted := (priorAuthBlocked || len(pending) > 0) && !tickAuthenticated
+			if !doubted || !held.mismatchDue(s.PBPath) {
+				skipped++
+				continue
+			}
+			early = true
 		}
 		previousMismatch := held.takeMismatch(s.PBPath)
+		if early {
+			// This try checks the credential. It repeats the current delay
+			// instead of moving on to the next one.
+			previousMismatch.MismatchAttempt--
+		}
 		// preflight is the refusal of an unchanged stale conversation's
 		// LoadTrajectory while the credential is rejected (agy-reader#mcfe).
 		var preflight error
@@ -1145,7 +1155,7 @@ func captureRefusal(ctx context.Context, client *daemon.Client, s discovery.Sess
 	after, err := completeness.ReadSyncSnapshot(ctx, s.PBPath)
 	var shape *completeness.UnknownShape
 	if refusal.BeforeRPC && (t.CascadeID != refusal.CaptureID || len(t.Steps) != refusal.CaptureSteps) {
-		return session.Unverified(completeness.Incomplete, "daemon presentation identity or step count differs from source")
+		return session.Unverified(completeness.Incomplete, completeness.PresentationStepsDiffer)
 	}
 	sameShape := errors.As(err, &shape) && shape.CascadeID == refusal.CaptureID && shape.StepCount == refusal.CaptureSteps && shape.Error() == refusal.Result.Reason && refusal.BeforeRPC
 	if !sameShape && (err != nil || after.Digest != refusal.SourceDigest) {

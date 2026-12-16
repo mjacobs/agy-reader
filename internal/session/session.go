@@ -127,6 +127,9 @@ func fetchOnce(ctx context.Context, client *daemon.Client, s discovery.Session) 
 	}
 	attestation, result, sourceProven := before.Verify(raw.RawJSON, presentation.RawJSON)
 	if result.State != completeness.Verified {
+		if result.Reason == completeness.PresentationDiffers && (presentation.CascadeID != id || len(presentation.Steps) != before.StepCount) {
+			result.Reason = completeness.PresentationStepsDiffer
+		}
 		refusal := &CompletenessError{Result: result}
 		if sourceProven {
 			refusal.SourceDigest = before.Digest
@@ -134,7 +137,7 @@ func fetchOnce(ctx context.Context, client *daemon.Client, s discovery.Session) 
 				refusal.CaptureID = id
 				refusal.Presentation = presentation
 			} else {
-				return nil, Unverified(completeness.Incomplete, "daemon presentation identity or step count differs from source")
+				return nil, Unverified(completeness.Incomplete, completeness.PresentationStepsDiffer)
 			}
 		}
 		return nil, refusal

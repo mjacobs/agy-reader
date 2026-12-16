@@ -266,6 +266,20 @@ func (m RefusalMemo) takeMismatch(path string) HeldRefusal {
 	return HeldRefusal{}
 }
 
+// mismatchDue reports whether a held mismatch was last tried at least
+// mismatchRetryDelay ago. While the credential is in question the watcher
+// retries it then instead of waiting out a longer delay: only a served
+// trajectory shows that the daemon still accepts the credential, and a
+// rejection that nothing answers can end the watch (agy-reader#dgr8).
+func (m RefusalMemo) mismatchDue(path string) bool {
+	held := m[path]
+	if held.MismatchAttempt == 0 {
+		return false
+	}
+	tried := held.RetryAt.Add(-mismatchDelays[held.MismatchAttempt-1])
+	return !refusalNow().Before(tried.Add(mismatchRetryDelay))
+}
+
 func (m RefusalMemo) holdMismatch(s discovery.Session, endpoint, reason string, prev HeldRefusal) time.Duration {
 	held := retryInputs(s, endpoint)
 	if held.MtimeOnlyRetry {
@@ -273,9 +287,12 @@ func (m RefusalMemo) holdMismatch(s discovery.Session, endpoint, reason string, 
 		return 0
 	}
 	// Recheck the fingerprint and sidecar in case either changed during
-	// the fetch. Start with a short delay for the new inputs.
+	// the fetch. Start with a short delay for the new inputs. Only a
+	// presentation the reader cannot derive waits longer: any other mismatch,
+	// such as a daemon that is catching up or a locked database, can pass
+	// without a file changing (agy-reader#qndv).
 	held.MismatchAttempt = 1
-	if prev.MismatchReason == reason && prev.SourceFiles == held.SourceFiles && prev.SidecarState.Equal(held.SidecarState) {
+	if reason == completeness.PresentationDiffers && prev.MismatchReason == reason && prev.SourceFiles == held.SourceFiles && prev.SidecarState.Equal(held.SidecarState) {
 		held.MismatchAttempt = min(prev.MismatchAttempt+1, len(mismatchDelays))
 	}
 	delay := mismatchDelays[held.MismatchAttempt-1]

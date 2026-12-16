@@ -38,7 +38,7 @@ func compareProjections147(source, historical proto.Message, raw []byte) Result 
 	}
 	current, err := commandWaits147(source, historical)
 	if err != nil {
-		return Result{Incomplete, "daemon presentation differs from supported source projection"}
+		return Result{Incomplete, PresentationDiffers}
 	}
 	r = compareProjection(current, raw)
 	if r.State == Incomplete {

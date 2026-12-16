@@ -15,6 +15,16 @@ import (
 // asking the same one again every few seconds.
 const StaleDaemonCopy = "daemon serves an earlier copy of the saved trajectory"
 
+// PresentationDiffers names a daemon presentation whose content no rule of this
+// profile derives from the source, although the full response matched it. The
+// same daemon usually repeats it until the reader or the conversation changes.
+const PresentationDiffers = "daemon presentation differs from supported source projection"
+
+// PresentationStepsDiffer names a daemon presentation of another conversation
+// or with another number of steps than the source. A daemon that is catching up
+// answers this way, so a retry can succeed without any file changing.
+const PresentationStepsDiffer = "daemon presentation identity or step count differs from source"
+
 const canceledStepStatus = "CORTEX_STEP_STATUS_CANCELED"
 
 // staleCopyVaries lists the top-level Trajectory fields an earlier copy may

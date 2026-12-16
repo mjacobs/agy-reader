@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +17,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 
+	"github.com/mjacobs/agy-reader/internal/completeness"
 	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/session"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
@@ -63,7 +66,8 @@ func TestMismatchBackoffReleasesOnChanges(t *testing.T) {
 	for _, kind := range []string{"source", "endpoint", "sidecar", "profile"} {
 		t.Run(kind, func(t *testing.T) {
 			root, s, db := completeFixture(t)
-			d := newPayloadDaemon(t, completePayload("stale"))
+			d := newPayloadDaemon(t, completePayload("current"))
+			d.serve(completePayload("current"), completePayload("wrong presentation"))
 			w := heldWatcher(t, root, d.URL, new(bytes.Buffer))
 			w.Tick()
 			now = now.Add(mismatchRetryDelay)
@@ -463,5 +467,135 @@ func TestRepeatedPresentationMismatchBackoff(t *testing.T) {
 	w.Tick()
 	if _, held := w.Held[s.PBPath]; held || session.Completeness(s).State != "verified" {
 		t.Fatalf("recovery failed: %s", logs.String())
+	}
+}
+
+// A daemon that is catching up is retried every 30 seconds however often it
+// answers wrong, and the transcript is saved soon after it answers right
+// (agy-reader#qndv).
+func TestMismatchThatCanPassKeepsShortRetry(t *testing.T) {
+	now := time.Now()
+	old := refusalNow
+	refusalNow = func() time.Time { return now }
+	t.Cleanup(func() { refusalNow = old })
+	for _, tc := range []struct {
+		name          string
+		source        func(*testing.T) (string, discovery.Session)
+		full, current []byte
+	}{
+		{"unknown field", func(t *testing.T) (string, discovery.Session) {
+			root := t.TempDir()
+			return root, unknownFieldSource(t, root)
+		}, earlierCopyPayload(), completePayload("current")},
+		{"unsupported projection", func(t *testing.T) (string, discovery.Session) {
+			root, s, _ := unsupportedProjectionFixture(t)
+			return root, s
+		}, unsupportedProjectionPayload("first"), unsupportedProjectionPayload("first")},
+		{"supported source", func(t *testing.T) (string, discovery.Session) {
+			root, s, _ := completeFixture(t)
+			return root, s
+		}, completePayload("current"), completePayload("current")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, s := tc.source(t)
+			d := newPayloadDaemon(t, earlierCopyPayload())
+			d.serve(tc.full, earlierCopyPayload())
+			var logs bytes.Buffer
+			w := heldWatcher(t, root, d.URL, &logs)
+			for try := 1; try <= 5; try++ {
+				before := d.calls.Load()
+				w.Tick()
+				if d.calls.Load() == before {
+					t.Fatalf("try %d was held: %s", try, logs.String())
+				}
+				if delay := w.Held[s.PBPath].RetryAt.Sub(now); delay != mismatchRetryDelay {
+					t.Fatalf("try %d delayed %v: %s", try, delay, logs.String())
+				}
+				now = now.Add(mismatchRetryDelay)
+			}
+			d.serve(tc.current, tc.current)
+			w.Tick()
+			if _, err := os.Stat(s.SidecarPath); err != nil {
+				t.Fatalf("transcript not saved after the daemon caught up: %v\n%s", err, logs.String())
+			}
+		})
+	}
+}
+
+// Only a presentation the reader cannot derive earns a longer delay.
+func TestOnlyPresentationMismatchLengthensDelay(t *testing.T) {
+	_, s, _ := completeFixture(t)
+	for reason, want := range map[string]time.Duration{
+		completeness.PresentationDiffers:        time.Hour,
+		completeness.PresentationStepsDiffer:    mismatchRetryDelay,
+		completeness.PersistedRPCMismatch:       mismatchRetryDelay,
+		"persisted source changed during fetch": mismatchRetryDelay,
+	} {
+		m := RefusalMemo{}
+		var delay time.Duration
+		for range mismatchDelays {
+			delay = m.holdMismatch(s, "endpoint", reason, m.takeMismatch(s.PBPath))
+		}
+		if delay != want {
+			t.Errorf("%s: delay %v after %d tries, want %v", reason, delay, len(mismatchDelays), want)
+		}
+	}
+}
+
+// One conversation is on a long mismatch hold when the daemon starts refusing
+// another. The held one is still served, which shows the credential works, so
+// the watch must not count the refusal toward its idle timeout
+// (agy-reader#dgr8).
+func TestLongMismatchHoldStillProvesCredential(t *testing.T) {
+	isolateTestHome(t)
+	now := time.Now()
+	old := refusalNow
+	refusalNow = func() time.Time { return now }
+	t.Cleanup(func() { refusalNow = old })
+	root, s, _ := completeFixture(t)
+	d := newPayloadDaemon(t, completePayload("current"))
+	d.serve(completePayload("current"), completePayload("wrong presentation"))
+	target, err := url.Parse(d.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forward := httputil.NewSingleHostReverseProxy(target)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if bytes.Contains(body, []byte("denied")) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		forward.ServeHTTP(w, r)
+	}))
+	t.Cleanup(front.Close)
+	var logs bytes.Buffer
+	w := heldWatcher(t, root, front.URL, &logs)
+	w.Interval, w.IdleTimeout = time.Minute, 2*time.Minute
+	for _, delay := range mismatchDelays[:3] {
+		w.Tick()
+		if got := w.Held[s.PBPath].RetryAt.Sub(now); got != delay {
+			t.Fatalf("delay %v, want %v: %s", got, delay, logs.String())
+		}
+		if delay != mismatchDelays[2] {
+			now = now.Add(delay)
+		}
+	}
+	seedPB(t, root, "conversations", "denied", time.Now().Add(time.Minute))
+	for poll := 1; poll <= 5; poll++ {
+		now = now.Add(time.Minute)
+		if w.Tick() {
+			t.Fatalf("poll %d: watch went idle while the daemon accepts the credential\n%s", poll, logs.String())
+		}
+	}
+	if got := w.Held[s.PBPath].MismatchAttempt; got != 3 {
+		t.Fatalf("credential checks moved the retry delay to step %d\n%s", got, logs.String())
+	}
+	if !strings.Contains(logs.String(), "refuses only this one") {
+		t.Fatalf("refusal not judged to be about one conversation\n%s", logs.String())
+	}
+	if w.AuthBlocked || w.ConsecutiveFailures != 0 {
+		t.Fatalf("blocked=%v failures=%d\n%s", w.AuthBlocked, w.ConsecutiveFailures, logs.String())
 	}
 }
