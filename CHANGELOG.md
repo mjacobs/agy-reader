@@ -35,6 +35,9 @@
 
 ### Fixed
 
+- `usage` with a `HOME` that Linux refuses to open (more than 40 links) warns that it
+  cannot search for stores there and fails when nothing was read. Before, it exited 0
+  with zero sidecars and no message (agy-reader#tn6j).
 - Conversations written by agy 1.5.32 sync and export again when they use a
   subagent, a background command or an attached image. agy now saves which step
   a message came from and where an attached image is stored, and the reader

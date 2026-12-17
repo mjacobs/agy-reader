@@ -369,3 +369,41 @@ func TestRootThroughMovedStore(t *testing.T) {
 	// Reached by its new place, it is a store of its own, as before.
 	checkStore(t, p.at("moved/antigravity"), ideStoreID, discovery.SurfaceCLI, "")
 }
+
+// TestUsageHomeBeyondLinkLimit is agy-reader#tn6j: HOME needs 41 links, which Linux
+// refuses, although each ".." in it opens on its own. The report must say so, not
+// show zero calls as if the store had no activity. A usable HOME reads the same store.
+func TestUsageHomeBeyondLinkLimit(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the limit of 40 links is Linux's")
+	}
+	p := newStorePaths(t)
+	p.mkdir("archive/live", "launch/live")
+	p.mkdir("archive/.gemini/antigravity-cli/conversations")
+	sidecar := filepath.Join(p.at("archive/.gemini/antigravity-cli/conversations"), "11111111-2222-3333-4444-555555555555.trajectory.json")
+	if err := os.WriteFile(sidecar, []byte(usageFixture), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p.link("live", "launch/hop01")
+	for i := 2; i <= 40; i++ {
+		p.link(fmt.Sprintf("hop%02d", i-1), fmt.Sprintf("launch/hop%02d", i))
+	}
+	p.link(p.at("archive/live"), "launch/jump")
+	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
+	usageWithHome := func(home string) (string, string, error) {
+		t.Setenv("HOME", home)
+		var out, msg bytes.Buffer
+		err := Run([]string{"usage", "--since=1970-01-01", "--format=json"}, &out, &msg)
+		return out.String(), msg.String(), err
+	}
+	if got, msg, err := usageWithHome(p.at("archive")); err != nil || !strings.Contains(got, `"sidecars": 1`) {
+		t.Fatalf("a usable HOME reports %q (%v, %q), want 1 sidecar", got, err, msg)
+	}
+	got, msg, err := usageWithHome(p.at("launch/hop40/../jump/.."))
+	if err == nil || strings.Contains(got, `"sidecars"`) {
+		t.Fatalf("a HOME of 41 links reports %q (%q), want a failure", got, msg)
+	}
+	if !strings.Contains(err.Error()+msg, "too many levels of symbolic links") {
+		t.Errorf("the failure %v (%q) does not name the link limit", err, msg)
+	}
+}

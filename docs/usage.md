@@ -61,7 +61,9 @@ token counts and the model (`chatModel.modelDisplayName` when present).
   listed is also skipped with a warning; a root named with `--root` or
   `ANTIGRAVITY_CLI_ROOT` must exist and be readable, or the command fails. If anything
   was skipped and no sidecar was read at all, the command fails rather than
-  report zero calls.
+  report zero calls. A `HOME` that Linux refuses to open (more than 40 links, or a
+  path over its length limit) counts the same way: the command warns that it cannot
+  search for stores there, and fails if no sidecar was read.
 
 ## Limits
 

@@ -163,12 +163,22 @@ func DefaultStoreRootsAndProblems() (roots, problems []string, err error) {
 func DefaultStoreRootsAndProblemsUnder(home string) (roots, problems []string) {
 	// A relative home may be another process's, which starts it in a directory of
 	// its own. homeDir has already resolved this process's.
+	given := home
 	if filepath.IsAbs(home) {
 		home = storepath.Resolve(home)
 	}
 	acpRoots, problem := acpStoreRootsUnder(home)
 	if problem != "" {
 		problems = []string{problem}
+	}
+	// A home that Linux refuses for its links or its length resolves to a path
+	// that only looks missing, so no store would be found and none reported. Say
+	// why, so a caller does not read the empty result as a store with no activity.
+	if limit := storepath.LimitError(home); limit != nil {
+		var pe *os.PathError
+		if errors.As(limit, &pe) {
+			problems = append(problems, fmt.Sprintf("%s: %v", given, pe.Err))
+		}
 	}
 	cli := filepath.Join(home, DefaultRootSubpath)
 	roots = []string{}
