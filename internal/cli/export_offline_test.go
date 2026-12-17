@@ -512,7 +512,8 @@ func TestExportOfflineWithChildrenParentAfterLink(t *testing.T) {
 		if err := Run([]string{"export-offline", "--with-children", path}, &out, &stderr); err != nil || stderr.Len() != 0 {
 			t.Errorf("export %s: %v, warnings %q", path, err, stderr.String())
 		}
-		return out.String()
+		// The export carries the time in whole seconds: compare without it.
+		return string(withoutGeneratedOn(t, out.Bytes()))
 	}
 	want := export(p.at("archive/" + root + ".db"))
 	if !strings.Contains(want, "saved child") {

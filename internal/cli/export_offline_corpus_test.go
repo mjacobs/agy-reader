@@ -16,6 +16,20 @@ import (
 	"github.com/mjacobs/agy-reader/internal/render"
 )
 
+var generatedOnLine = regexp.MustCompile(`(?m)^- \*\*Generated on:\*\* .*\n`)
+
+// withoutGeneratedOn removes the "Generated on" line of a Markdown export, which
+// carries the time in whole seconds and so differs between two exports made a
+// second apart (agy-reader#8hjy). The line must be there exactly once, so that
+// the pattern cannot silently match nothing, or more than the header.
+func withoutGeneratedOn(t *testing.T, markdown []byte) []byte {
+	t.Helper()
+	if n := len(generatedOnLine.FindAll(markdown, -1)); n != 1 {
+		t.Fatalf("the export has %d \"Generated on\" lines, want exactly 1:\n%s", n, markdown)
+	}
+	return generatedOnLine.ReplaceAll(markdown, nil)
+}
+
 // Opt-in comparison against independently captured daemon exports. No discovery
 // or RPC is performed. The supplied manifest binds each response to its source.
 func TestExportOfflineCorpus(t *testing.T) {
@@ -113,9 +127,8 @@ func TestExportOfflineCorpus(t *testing.T) {
 			if err = Run([]string{"export-offline", path}, &out, io.Discard); err != nil {
 				t.Fatal(err)
 			}
-			generated := regexp.MustCompile(`(?m)^- \*\*Generated on:\*\* .*\n`)
 			actual := bytes.TrimPrefix(out.Bytes(), []byte(offlineMarkdownNotice))
-			if !bytes.Equal(generated.ReplaceAll(actual, nil), generated.ReplaceAll(md.Bytes(), nil)) {
+			if !bytes.Equal(withoutGeneratedOn(t, actual), withoutGeneratedOn(t, md.Bytes())) {
 				t.Error("Markdown differs from daemon export")
 			}
 			checked++
