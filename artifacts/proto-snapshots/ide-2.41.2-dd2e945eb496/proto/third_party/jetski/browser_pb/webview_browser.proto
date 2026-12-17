@@ -1,0 +1,15 @@
+syntax = "proto3";
+
+package exa.browser_pb;
+
+option go_package = "google3/third_party/jetski/browser_pb/webview_browser_go_proto";
+
+message WebviewBrowser {
+  string url = 1;
+
+  string blocked_url = 2;
+
+  string protected_auth_origin = 3;
+
+  repeated string visited_urls = 4;
+}
