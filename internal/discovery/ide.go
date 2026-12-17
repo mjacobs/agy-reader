@@ -142,8 +142,11 @@ func isDefaultIDELocation(root, ideRoot string) bool {
 	}
 	w.parent = parent
 	// Not lookup: the links the parent took stay counted for the entry.
-	store, _, ok := w.walk(parent, w.name, false)
+	store, _, ok := w.walk(parent, w.name, stateOut)
 	if !ok {
+		return false
+	}
+	if w.storeInfo, err = ideStat(store); err != nil {
 		return false
 	}
 	end, inside, ok := w.lookup("", abs)
@@ -174,8 +177,26 @@ type ideWalk struct {
 	parentInfo os.FileInfo
 	name       string
 	entryInfo  os.FileInfo
-	links      int
+	// storeInfo is the directory the entry opens, once it is known.
+	storeInfo os.FileInfo
+	links     int
 }
+
+// ideState is where a walk stands in relation to the IDE store.
+type ideState int
+
+const (
+	// outside the store, or inside it but not by way of the default entry.
+	stateOut ideState = iota
+	// back is the walk that came by way of the entry, left the store with "..",
+	// and named the folder the entry opens by another name (a link written
+	// "../moved/live" when the entry links to "moved"). It is inside again only
+	// when a later ".." returns to that folder; ending at the name itself is
+	// the store reached by its own name.
+	stateBack
+	// inside the store by way of the default entry.
+	stateIn
+)
 
 // lookup resolves path from the physical directory dir (an absolute path
 // restarts at its root) as one path lookup, the way the operating system
@@ -185,54 +206,76 @@ type ideWalk struct {
 // element cannot be examined.
 func (w *ideWalk) lookup(dir, path string) (end string, inside bool, ok bool) {
 	w.links = 0
-	return w.walk(dir, path, false)
+	end, state, ok := w.walk(dir, path, stateOut)
+	return end, state == stateIn, ok
 }
 
 // walk resolves path from the physical directory dir, given whether the walk
 // is inside the store when it starts: a link target is walked in the state of
 // the link, unless it is absolute.
-func (w *ideWalk) walk(dir, path string, inside bool) (end string, in bool, ok bool) {
+func (w *ideWalk) walk(dir, path string, inside ideState) (end string, in ideState, ok bool) {
 	sep := string(filepath.Separator)
 	if filepath.IsAbs(path) {
 		vol := filepath.VolumeName(path)
-		dir, path, inside = vol+sep, path[len(vol):], false
+		dir, path, inside = vol+sep, path[len(vol):], stateOut
 	}
 	isSep := func(r rune) bool { return r < 0x80 && os.IsPathSeparator(uint8(r)) }
+	// up is true right after a ".." that took the walk, inside the store, to the
+	// directory that holds the entry.
+	up := false
 	for _, name := range strings.FieldsFunc(path, isSep) {
+		wasUp := up
+		up = false
 		switch name {
 		case ".":
+			up = wasUp
 			continue
 		case "..":
 			dir = filepath.Dir(dir)
+			up = inside == stateIn && w.atParent(dir)
+			if inside == stateBack && w.storeInfo != nil {
+				if info, err := ideStat(dir); err == nil && os.SameFile(info, w.storeInfo) {
+					inside = stateIn
+				}
+			}
 			continue
 		}
 		next := filepath.Join(dir, name)
 		info, err := ideLstat(next)
 		if err != nil {
-			return "", false, false
+			return "", stateOut, false
 		}
 		entering := false
 		if w.atParent(dir) {
 			entering = strings.EqualFold(name, w.name) && os.SameFile(info, w.entryInfo)
-			inside = entering
+			inside = stateOut
+			switch {
+			case entering:
+				inside = stateIn
+			case wasUp && w.storeInfo != nil && os.SameFile(info, w.storeInfo):
+				inside = stateBack
+			}
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			if w.links++; w.links > maxIDEWalkLinks {
-				return "", false, false
+				return "", stateOut, false
 			}
 			target, err := ideReadlink(next)
 			if err != nil {
-				return "", false, false
+				return "", stateOut, false
 			}
-			var targetInside bool
-			if dir, targetInside, ok = w.walk(dir, target, inside); !ok {
-				return "", false, false
+			var targetState ideState
+			if dir, targetState, ok = w.walk(dir, target, inside); !ok {
+				return "", stateOut, false
 			}
-			inside = entering || targetInside
+			inside = targetState
+			if entering {
+				inside = stateIn
+			}
 			continue
 		}
 		if !info.IsDir() {
-			return "", false, false
+			return "", stateOut, false
 		}
 		dir = next
 	}

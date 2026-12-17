@@ -162,6 +162,27 @@ func TestDetectSurfaceIDEStoreLinkWalk(t *testing.T) {
 			return l.link(filepath.Join(l.ide, "out"), filepath.Join(l.ext, "root"))
 		}, SurfaceCLI},
 
+		// agy-reader#ygvp: the entry links to a folder beside it, and a link
+		// inside the store leaves with ".." and names that folder again.
+		{"ygvp conversations linked back through .gemini", false, func(l ideLayout) string {
+			l.mkdir(filepath.Join(l.gemini, "moved", "live"))
+			l.link("moved", l.ide)
+			l.link(strings.Join([]string{"..", "moved", "live"}, l.sep), filepath.Join(l.gemini, "moved", "conversations"))
+			return l.link(strings.Join([]string{"antigravity", "conversations", ".."}, l.sep), l.cli)
+		}, SurfaceIDE},
+		{"ygvp same folder by its own name, not through the entry", false, func(l ideLayout) string {
+			l.mkdir(filepath.Join(l.gemini, "moved", "live"))
+			l.link("moved", l.ide)
+			return l.link("moved", l.cli)
+		}, SurfaceCLI},
+		{"ygvp link out of the store to another folder of .gemini", false, func(l ideLayout) string {
+			l.mkdir(filepath.Join(l.gemini, "moved", "live"))
+			l.mkdir(filepath.Join(l.gemini, "other", "live"))
+			l.link("moved", l.ide)
+			l.link(strings.Join([]string{"..", "other", "live"}, l.sep), filepath.Join(l.gemini, "moved", "conversations"))
+			return l.link(strings.Join([]string{"antigravity", "conversations", ".."}, l.sep), l.cli)
+		}, SurfaceCLI},
+
 		// agy-reader#0rda: each lookup has its own budget of links. The entry
 		// resolves through 20 links and the CLI alias through 21 (itself and
 		// the 20), which the operating system opens; their sum is not one

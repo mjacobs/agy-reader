@@ -35,6 +35,10 @@
 
 ### Fixed
 
+- A relocated IDE store is still the IDE store when a link inside it goes up to `~/.gemini`
+  and names the store's folder again, such as `conversations` linked to `../moved/live`.
+  Before, a root that led there by `antigravity/conversations/..` was read as a CLI store
+  (agy-reader#ygvp). A store reached by its own name stays what it was.
 - `usage` with a `HOME` that Linux refuses to open (more than 40 links) warns that it
   cannot search for stores there and fails when nothing was read. Before, it exited 0
   with zero sidecars and no message (agy-reader#tn6j).

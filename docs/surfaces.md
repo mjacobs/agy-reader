@@ -56,7 +56,8 @@ any path that opens it is the IDE store. If it is a link to a store that moved,
 a path counts when it goes through that name: `~/.gemini/antigravity-cli`
 linked to `antigravity`, to `antigravity/.`, or to `antigravity/conversations/..`
 is the IDE store, even when that `conversations` folder is itself a link to
-another folder of the store. Links are followed one element at a time, the way
+another folder of the store, including one whose link goes up to `~/.gemini` and
+names the store's folder again (`../moved/live`). Links are followed one element at a time, the way
 the operating system follows them, with up to 40 links in each lookup: the
 default IDE path (`~/.gemini` and the entry together) is one, and the root is
 another. A relative link continues from the folder it sits in, and an absolute
