@@ -192,7 +192,11 @@ const (
 	// and named the folder the entry opens by another name (a link written
 	// "../moved/live" when the entry links to "moved"). It is inside again only
 	// when a later ".." returns to that folder; ending at the name itself is
-	// the store reached by its own name.
+	// the store reached by its own name. Only a walk that began inside the
+	// store, the target of a link that sits in it, can be back: a walk that
+	// names the entry itself and then names the folder it opens has reached
+	// that folder by its own name, and stays out of the store whatever it
+	// visits there.
 	stateBack
 	// inside the store by way of the default entry.
 	stateIn
@@ -220,6 +224,9 @@ func (w *ideWalk) walk(dir, path string, inside ideState) (end string, in ideSta
 		dir, path, inside = vol+sep, path[len(vol):], stateOut
 	}
 	isSep := func(r rune) bool { return r < 0x80 && os.IsPathSeparator(uint8(r)) }
+	// startedInside is true when the walk began in the store, as the target of
+	// a link that sits there; an absolute path begins outside it.
+	startedInside := inside != stateOut
 	// up is true right after a ".." that took the walk, inside the store, to the
 	// directory that holds the entry.
 	up := false
@@ -252,7 +259,7 @@ func (w *ideWalk) walk(dir, path string, inside ideState) (end string, in ideSta
 			switch {
 			case entering:
 				inside = stateIn
-			case wasUp && w.storeInfo != nil && os.SameFile(info, w.storeInfo):
+			case wasUp && startedInside && w.storeInfo != nil && os.SameFile(info, w.storeInfo):
 				inside = stateBack
 			}
 		}

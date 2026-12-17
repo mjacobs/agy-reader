@@ -261,6 +261,16 @@ func TestDetectSurfaceIDEStoreLinkWalk(t *testing.T) {
 			l.link("antigravity-cli", l.ide)
 			return l.link(strings.Join([]string{l.ide, "..", "antigravity-cli"}, l.sep), filepath.Join(l.ext, "root"))
 		}, SurfaceCLI},
+		// agy-reader#g4en: the same walk names the entry, leaves it with "..",
+		// names the CLI store by its own name and returns from a subfolder of
+		// that store. Naming the store by its own name does not make it the
+		// IDE store, however the path then moves inside it; stateBack is for
+		// a link that sits in the store.
+		{"g4en CLI store by its own name, subfolder and back, after the entry", false, func(l ideLayout) string {
+			l.mkdir(filepath.Join(l.cli, "conversations"))
+			l.link("antigravity-cli", l.ide)
+			return l.link(strings.Join([]string{"antigravity", "..", "antigravity-cli", "conversations", ".."}, l.sep), filepath.Join(l.gemini, "cli-alias"))
+		}, SurfaceCLI},
 		{"another link inside the relocated store back to it", false, func(l ideLayout) string {
 			store := l.relocate()
 			l.link(store, filepath.Join(store, "conversations", "back"))

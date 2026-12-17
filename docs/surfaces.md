@@ -64,7 +64,10 @@ another. A relative link continues from the folder it sits in, and an absolute
 link starts again at the root of the filesystem, so it leaves the store unless
 its target goes back through `~/.gemini/antigravity`. A store that
 `~/.gemini/antigravity` links to, such as the CLI store, stays the CLI store
-when it is reached by its own name.
+when it is reached by its own name. That holds even when the same path first goes
+through the entry, leaves it with `..`, names the store's folder, and then visits
+a folder in it and returns (`antigravity/../antigravity-cli/conversations/..`). Only
+a link that sits inside the store can lead back to it by another name.
 
 **`..` in a root.** In a `--root` or `ANTIGRAVITY_CLI_ROOT`, a `..` leaves the
 folder that the name before it opens, as it does for the operating system: if
