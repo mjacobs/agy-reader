@@ -1,8 +1,11 @@
 package completeness
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	pathpkg "path"
 	"strconv"
 	"strings"
 	"time"
@@ -173,24 +176,41 @@ func projectMediaRead(step, generic, result, payload protoreflect.Message) (prot
 		return nil, unsupported
 	}
 	item := media.Get(0).Message()
-	if !onlyFields(item, fieldSet("mime_type", "inline_data", "intrinsic_metadata")) || len(tool143Get(item, "inline_data").Bytes()) == 0 {
+	inlineData := tool143Get(item, "inline_data").Bytes()
+	if len(inlineData) == 0 {
 		return nil, unsupported
 	}
 	intrinsicField := item.Descriptor().Fields().ByName("intrinsic_metadata")
 	mime := tool143Get(item, "mime_type").String()
 	switch mime {
 	case "application/pdf", "image/bmp", "video/mp4":
-		if item.Has(intrinsicField) || !argumentsPresented(generic, step) ||
-			tool143Get(payload, "file_num_bytes").Uint() != uint64(len(tool143Get(item, "inline_data").Bytes())) {
+		if !onlyFields(item, fieldSet("mime_type", "inline_data", "intrinsic_metadata")) ||
+			item.Has(intrinsicField) || !argumentsPresented(generic, step) ||
+			tool143Get(payload, "file_num_bytes").Uint() != uint64(len(inlineData)) {
 			return nil, unsupported
 		}
 	case "image/jpeg", "image/png", "image/webp":
+		if !onlyFields(item, fieldSet("mime_type", "inline_data", "intrinsic_metadata", "display_name", "source_uri")) {
+			return nil, unsupported
+		}
+		if f := item.Descriptor().Fields().ByName("source_uri"); item.Has(f) && item.Get(f).String() != "file://"+path {
+			return nil, unsupported
+		}
+		if f := item.Descriptor().Fields().ByName("display_name"); item.Has(f) && item.Get(f).String() != pathpkg.Base(path) {
+			return nil, unsupported
+		}
 		if item.Has(intrinsicField) {
 			intrinsic := item.Get(intrinsicField).Message()
-			if !onlyFields(intrinsic, fieldSet("size_bytes", "width_px", "height_px")) ||
-				tool143Get(intrinsic, "size_bytes").Int() != int64(len(tool143Get(item, "inline_data").Bytes())) ||
+			if !onlyFields(intrinsic, fieldSet("size_bytes", "width_px", "height_px", "sha256")) ||
+				tool143Get(intrinsic, "size_bytes").Int() != int64(len(inlineData)) ||
 				tool143Get(intrinsic, "width_px").Int() <= 0 || tool143Get(intrinsic, "height_px").Int() <= 0 {
 				return nil, unsupported
+			}
+			if f := intrinsic.Descriptor().Fields().ByName("sha256"); intrinsic.Has(f) {
+				sum := sha256.Sum256(inlineData)
+				if intrinsic.Get(f).String() != hex.EncodeToString(sum[:]) {
+					return nil, unsupported
+				}
 			}
 		}
 	default:

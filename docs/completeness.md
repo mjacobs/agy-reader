@@ -11,7 +11,7 @@ partial or same-step stale response.
 
 ## Supported representation
 
-Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530-rejected1530-desktop2401-sendrunning1531-skillquoted1530-sources1532` supports SQLite
+Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530-rejected1530-desktop2401-sendrunning1531-skillquoted1530-sources1532-config160` supports SQLite
 `user_version=1`, the seven known tables and their exact columns, contiguous
 zero-based indices, and `step_format=0`. All persisted protobuf fields and enum
 values must be known, except the declared source-only fields below.
@@ -2470,3 +2470,16 @@ name, a quoted name with a plain description, two single-quoted fields, escapes
 in double quotes, a `license` key, only one of `allowed-tools` and `hidden`,
 the two in the other order, and the two after a quoted description. The reader
 derives nothing for these, so a conversation with such a read stays unverified.
+
+### Executor and log-artifact settings in agy 1.6.0
+
+The `config160` overlay copies two optional boolean fields from the verified
+agy 1.6.0 snapshot: `CascadeExecutorConfig.background_task_idle_nudge_gate_enabled`
+(field 31) and `LogArtifactsConfig.hide_model_thinking` (field 8). Both are
+retained in `ExecutorMetadata` and compared across the persisted source, full
+RPC, ordinary RPC, and offline JSON export. Inline image reads (`image/jpeg`,
+`image/png`, `image/webp`) also accept `Media.display_name` (matching the
+file's basename), `Media.source_uri` (matching `"file://" + path`), and
+`Media.intrinsic_metadata.sha256` (matching the SHA-256 hex digest of
+`inline_data`); PDF, BMP, and MP4 reads still refuse these fields. Unobserved
+1.6.0 declarations remain outside the embedded schema and fail closed.

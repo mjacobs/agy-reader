@@ -4,6 +4,7 @@
 
 ### Added
 
+- Sync `agy 1.6.0` conversations that persist `CascadeExecutorConfig.background_task_idle_nudge_gate_enabled` and `LogArtifactsConfig.hide_model_thinking` in executor metadata, and inline image reads carrying `display_name`, `source_uri`, and `intrinsic_metadata.sha256` (`config160`).
 - `agy-reader usage` reports model calls, uncached and cached input, output
   and cache-hit rate by day, session and model for a time range, and lists
   calls that sent 100K or more uncached input tokens. It reads the saved
