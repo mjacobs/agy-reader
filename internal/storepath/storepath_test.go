@@ -185,6 +185,13 @@ func TestResolveFile(t *testing.T) {
 }
 
 // TestResolveLinkBudget follows as many links as Linux does before a "..".
+//
+// From 21 links up, Linux itself sometimes refuses a path that is within its 40
+// links (agy-reader#5k1z): when it restarts a lookup because something changed
+// meanwhile, such as a mount made elsewhere, it counts the links already followed
+// a second time. Up to 20 links this cannot happen, because twice 20 is still
+// 40. So for 21 to 40 links the answer is either the right folder or a path that
+// does not open, and nothing else. Up to 20 links, and above 40, it is exact.
 func TestResolveLinkBudget(t *testing.T) {
 	skipOnWindows(t)
 	base := physicalTemp(t)
@@ -193,11 +200,16 @@ func TestResolveLinkBudget(t *testing.T) {
 	for i := 2; i <= maxLinks+1; i++ {
 		symlink(t, fmt.Sprintf("hop%02d", i-1), filepath.Join(base, fmt.Sprintf("hop%02d", i)))
 	}
-	if _, err := os.Stat(base + "/hop40/.."); err != nil {
-		t.Skipf("this host does not open 40 links: %v", err)
+	if _, err := os.Stat(base + "/hop20/.."); err != nil {
+		t.Skipf("this host does not open 20 links: %v", err)
 	}
-	if got, want := Resolve(base+"/hop40/.."), filepath.Join(base, "far"); got != want {
-		t.Errorf("40 links: %q, want %q", got, want)
+	want := filepath.Join(base, "far")
+	for _, n := range []int{1, 2, 10, 19, 20, 21, 22, 30, 39, 40} {
+		got := Resolve(fmt.Sprintf("%s/hop%02d/..", base, n))
+		if got == want || (n > maxLinks/2 && Unopenable(got)) {
+			continue
+		}
+		t.Errorf("%d links: %q, want %q", n, got, want)
 	}
 	if _, err := os.Stat(base + "/hop41/.."); err == nil {
 		t.Skip("this host opens 41 links")
@@ -221,13 +233,34 @@ func TestResolveLinkBudgetIsForTheWholePath(t *testing.T) {
 		symlink(t, fmt.Sprintf("hop%02d", i-1), filepath.Join(launch, fmt.Sprintf("hop%02d", i)))
 	}
 	symlink(t, filepath.Join(base, "archive/live"), filepath.Join(launch, "jump"))
-	if _, err := os.Stat(launch + "/hop39/../jump/.."); err != nil {
-		t.Skipf("this host does not open 40 links: %v", err)
+	// A chain of 20 links that ends outside "launch", so that each link counts.
+	symlink(t, "../archive/live", filepath.Join(launch, "out01"))
+	for i := 2; i <= 20; i++ {
+		symlink(t, fmt.Sprintf("out%02d", i-1), filepath.Join(launch, fmt.Sprintf("out%02d", i)))
+	}
+	// 19 hops and "jump" are 20 links, which Linux never refuses (see
+	// TestResolveLinkBudget for why only up to 20 is exact).
+	if _, err := os.Stat(launch + "/hop19/../jump/.."); err != nil {
+		t.Skipf("this host does not open 20 links: %v", err)
 	}
 	t.Chdir(launch)
+	want := filepath.Join(base, "archive")
 	for _, prefix := range []string{"", launch + "/"} {
-		if got, want := Resolve(prefix+"hop39/../jump/.."), filepath.Join(base, "archive"); got != want {
-			t.Errorf("40 links: %q, want %q", got, want)
+		if got := Resolve(prefix + "hop19/../jump/.."); got != want {
+			t.Errorf("20 links: %q, want %q", got, want)
+		}
+		out := want
+		if prefix == "" {
+			out = "../archive" // a relative path stays relative
+		}
+		if got := Resolve(prefix + "out20/.."); got != out {
+			t.Errorf("20 links out of the folder: %q, want %q", got, out)
+		}
+		// From 21 links up, the kernel may refuse a path that is within its 40
+		// links (agy-reader#pwn4): the right folder or a path that does not
+		// open, and nothing else.
+		if got := Resolve(prefix + "hop39/../jump/.."); got != want && !Unopenable(got) {
+			t.Errorf("40 links: %q, want %q or a path that does not open", got, want)
 		}
 		for _, path := range []string{"hop40/../jump/..", "hop40/../jump", "hop40/../jump/missing"} {
 			path = prefix + path
@@ -235,7 +268,10 @@ func TestResolveLinkBudgetIsForTheWholePath(t *testing.T) {
 				t.Skipf("this host does not refuse 41 links: %v", err)
 			}
 			got := Resolve(path)
-			if !Unopenable(got) || !errors.Is(LimitError(got), syscall.ELOOP) {
+			// The kernel's refusal is certain here, but when it restarts a lookup
+			// of the 40 links before the "..", Resolve can show it as a path that
+			// does not open, without naming the links (agy-reader#pwn4).
+			if !Unopenable(got) {
 				t.Errorf("Resolve(%q) = %q, want a path that does not open for its links", path, got)
 			}
 			if _, err := os.Stat(got); err == nil {

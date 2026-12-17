@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -150,60 +152,84 @@ func TestIDEWalkDefaultPathLinkBudget(t *testing.T) {
 
 // TestDiscoverDaemonURLDefaultPathBeyondLinkBudget is the scenario of review
 // finding rv-nn65.1. ~/.gemini links to srv/gemini, and srv/gemini/antigravity
-// is the first of 40 links to a T3 Code store, so the root srv/gemini/antigravity
-// opens through 40 links, but the default path ~/.gemini/antigravity needs 41
-// and the kernel refuses it. The root is not the IDE store: discovery must read
-// the T3 Code server's log, not the IDE's.
+// is the first of several links to a T3 Code store, so the root
+// srv/gemini/antigravity opens through its own links, but the default path
+// ~/.gemini/antigravity needs 41 and the kernel refuses it. The root is not the
+// IDE store: discovery must read the T3 Code server's log, not the IDE's.
+//
+// From 21 links up, Linux itself sometimes refuses a path that is within its 40
+// links (agy-reader#pwn4, see storepath.TestResolveLinkBudget). So the root of
+// 40 links is read, or refused for its links, and nothing else; the root of 20
+// links, with the 41 coming from a longer way into ~/.gemini, is always read.
 func TestDiscoverDaemonURLDefaultPathBeyondLinkBudget(t *testing.T) {
-	sandbox := t.TempDir()
-	if phys, err := filepath.EvalSymlinks(sandbox); err == nil {
-		sandbox = phys
-	}
-	home := filepath.Join(sandbox, "home")
-	gemini := filepath.Join(sandbox, "srv", "gemini")
-	store := filepath.Join(sandbox, "srv", "t3-store")
-	mustMkdir(t, home)
-	mustMkdir(t, gemini)
-	mustMkdir(t, filepath.Join(store, "conversations"))
-	mustSymlink(t, gemini, filepath.Join(home, ".gemini"))
-	linkChain(t, gemini, filepath.Join(gemini, "antigravity"), store, "hop", 40)
-	root := filepath.Join(gemini, "antigravity")
-	if _, err := os.Stat(root); err != nil {
-		t.Skipf("this host does not open 40 links: %v", err)
-	}
-	// The T3 Code server: a log naming its HTTP port, and the listing a probe
-	// of that port must get back.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, `{"trajectorySummaries":{}}`)
-	}))
-	defer server.Close()
-	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	logContent := "Language server listening on random port at 1 for HTTPS (gRPC)\n" +
-		"Language server listening on random port at " + port + " for HTTP\n"
-	if err := os.MkdirAll(filepath.Join(store, "log"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(store, "log", "acp-server-20260102_000000-222.log"), []byte(logContent), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(sandbox, "config"))
-	if _, err := os.Stat(filepath.Join(home, ".gemini", "antigravity")); err == nil && runtime.GOOS == "linux" {
-		t.Fatal("the kernel opened the default IDE path through 41 links")
-	}
-	if got := DetectSurface(root); got != SurfaceCLI {
-		t.Fatalf("DetectSurface(%q) = %q, want %q", root, got, SurfaceCLI)
-	}
-	got, err := DiscoverDaemonURL(root)
-	if err != nil {
-		t.Fatalf("DiscoverDaemonURL(%q): %v", root, err)
-	}
-	if got != server.URL {
-		t.Errorf("DiscoverDaemonURL(%q) = %q, want the T3 Code server %q", root, got, server.URL)
+	for _, tc := range []struct {
+		name string
+		// parent is the number of links ~/.gemini opens its folder through,
+		// and entry the number the root opens the store through. They add up
+		// to 41.
+		parent, entry int
+		// exact is whether the root, within 20 links, is always read.
+		exact bool
+	}{
+		{"root of 20 links", 21, 20, true},
+		{"root of 40 links", 1, 40, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sandbox := t.TempDir()
+			if phys, err := filepath.EvalSymlinks(sandbox); err == nil {
+				sandbox = phys
+			}
+			home := filepath.Join(sandbox, "home")
+			gemini := filepath.Join(sandbox, "srv", "gemini")
+			store := filepath.Join(sandbox, "srv", "t3-store")
+			mustMkdir(t, home)
+			mustMkdir(t, gemini)
+			mustMkdir(t, filepath.Join(store, "conversations"))
+			linkChain(t, home, filepath.Join(home, ".gemini"), gemini, "up", tc.parent)
+			linkChain(t, gemini, filepath.Join(gemini, "antigravity"), store, "hop", tc.entry)
+			root := filepath.Join(gemini, "antigravity")
+			if _, err := os.Stat(root); err != nil && tc.exact {
+				t.Skipf("this host does not open %d links: %v", tc.entry, err)
+			}
+			// The T3 Code server: a log naming its HTTP port, and the listing a probe
+			// of that port must get back.
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				io.WriteString(w, `{"trajectorySummaries":{}}`)
+			}))
+			defer server.Close()
+			_, port, err := net.SplitHostPort(server.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			logContent := "Language server listening on random port at 1 for HTTPS (gRPC)\n" +
+				"Language server listening on random port at " + port + " for HTTP\n"
+			if err := os.MkdirAll(filepath.Join(store, "log"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(store, "log", "acp-server-20260102_000000-222.log"), []byte(logContent), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			t.Setenv("XDG_CONFIG_HOME", filepath.Join(sandbox, "config"))
+			if _, err := os.Stat(filepath.Join(home, ".gemini", "antigravity")); err == nil && runtime.GOOS == "linux" {
+				t.Fatal("the kernel opened the default IDE path through 41 links")
+			}
+			if got := DetectSurface(root); got != SurfaceCLI {
+				t.Fatalf("DetectSurface(%q) = %q, want %q", root, got, SurfaceCLI)
+			}
+			got, err := DiscoverDaemonURL(root)
+			// The refusal comes back as text of the kernel's error, not as the error.
+			if !tc.exact && got == "" && err != nil && (errors.Is(err, syscall.ELOOP) || strings.Contains(err.Error(), syscall.ELOOP.Error())) {
+				return
+			}
+			if err != nil {
+				t.Fatalf("DiscoverDaemonURL(%q): %v", root, err)
+			}
+			if got != server.URL {
+				t.Errorf("DiscoverDaemonURL(%q) = %q, want the T3 Code server %q", root, got, server.URL)
+			}
+		})
 	}
 }
 

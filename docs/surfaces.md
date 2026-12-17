@@ -73,7 +73,11 @@ operating system cannot apply the `..`, because the name before it is missing, a
 file or a broken link, agy-reader opens nothing either, and shows that `..` as
 `.. (cannot be opened)`. A root that needs more than Linux's 40 links, or is
 longer than it accepts, is not opened either, even when each part of it would
-open on its own; that `..` then also names the limit. The same holds for `HOME`.
+open on its own; that `..` then also names the limit. Linux itself sometimes also
+refuses a root of 21 to 40 links while mounts are being made elsewhere on the machine:
+it counts the links it had already followed twice when it restarts the lookup. Such a
+root looks unopenable for that moment and opens on the next try; up to 20 links this
+does not happen. The same holds for `HOME`.
 `--watch` logs that it cannot open such a root and keeps running, also past
 `--watch-idle-timeout`. It tries the path again on every poll, and syncs the store
 once the path opens. Only an unopenable `HOME` still needs a restart after it is

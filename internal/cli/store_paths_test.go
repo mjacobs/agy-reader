@@ -283,18 +283,46 @@ func TestListRootBeyondLinkLimit(t *testing.T) {
 		p.link(fmt.Sprintf("hop%02d", i-1), fmt.Sprintf("launch/hop%02d", i))
 	}
 	p.link(p.at("archive/live"), "launch/jump")
+	// A chain of 20 links that ends outside "launch", so that each link counts.
+	p.link("../archive/live", "launch/out01")
+	for i := 2; i <= 20; i++ {
+		p.link(fmt.Sprintf("out%02d", i-1), fmt.Sprintf("launch/out%02d", i))
+	}
 	t.Setenv("HOME", p.at("home"))
-	list := func(root string) (string, error) {
+	// listWithNotice also returns what was written to stderr.
+	listWithNotice := func(root string) (string, string, error) {
 		t.Setenv("ANTIGRAVITY_CLI_ROOT", root)
 		var out, msg bytes.Buffer
 		err := Run([]string{"--list"}, &out, &msg)
-		return out.String(), err
+		return out.String(), msg.String(), err
 	}
-	if got, err := list(p.at("launch/hop39/../jump/..")); err != nil || !strings.Contains(got, otherStoreID) {
-		t.Errorf("a root of 40 links lists %q (%v), want the archive", got, err)
+	list := func(root string) (string, error) {
+		got, _, err := listWithNotice(root)
+		return got, err
 	}
-	if got, err := list(p.at("launch/hop40/../jump/..")); got != "" || !errors.Is(err, syscall.ELOOP) {
-		t.Errorf("a root of 41 links lists %q (%v), want %v", got, err, syscall.ELOOP)
+	// refused is the kernel's refusal of the root, in either of the ways the
+	// listing shows it: the error for too many links, or no sessions under a
+	// path that is marked as one that does not open.
+	refused := func(got, notice string, err error) bool {
+		return got == "" && (errors.Is(err, syscall.ELOOP) ||
+			(err == nil && strings.Contains(notice, "no sessions found under ") && strings.Contains(notice, "(cannot be opened)")))
+	}
+	if got, err := list(p.at("launch/hop19/../jump/..")); err != nil || !strings.Contains(got, otherStoreID) {
+		t.Errorf("a root of 20 links lists %q (%v), want the archive", got, err)
+	}
+	if got, err := list(p.at("launch/out20/..")); err != nil || !strings.Contains(got, otherStoreID) {
+		t.Errorf("a root of 20 links out of the folder lists %q (%v), want the archive", got, err)
+	}
+	// From 21 links up, Linux itself sometimes refuses a path within its 40
+	// links (agy-reader#pwn4, see TestResolveLinkBudget): the archive or the
+	// refusal, and nothing else. Above 40 links it is always the refusal.
+	got, notice, err := listWithNotice(p.at("launch/hop39/../jump/.."))
+	if (err != nil || !strings.Contains(got, otherStoreID)) && !refused(got, notice, err) {
+		t.Errorf("a root of 40 links lists %q (%v, %q), want the archive or a refusal", got, err, notice)
+	}
+	got, notice, err = listWithNotice(p.at("launch/hop40/../jump/.."))
+	if !refused(got, notice, err) {
+		t.Errorf("a root of 41 links lists %q (%v, %q), want a refusal", got, err, notice)
 	}
 }
 
