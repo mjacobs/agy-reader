@@ -51,6 +51,19 @@ and is released even if the owner crashes. Leave the lock file in place.
 Watchers from before this locking support must be restarted with the updated
 binary to participate.
 
+A poll writes each sidecar strictly inside a handle opened on the locked store's
+directory (verified against the lock before use) and refuses symlinks inside the store
+that point outside it (such as an external `conversations` link). A link that changes
+while the poll runs cannot send a write to another store—even when the store's link-free
+path is too long for the system (Linux refuses 4,096 bytes, as for a store of 4,029
+bytes or more with UUID sidecars, or about 4,080 bytes behind a short link).
+
+The parent-link pass after syncing also stays strictly inside a handle opened on the
+locked store's `conversations` folder (refusing external symlinks there too), and runs
+only when the locked store's link-free path for that folder and its watched sidecars fits
+the system's path limit. If that path is too long there, the pass is skipped with a log
+line rather than walking the root as given, whose links could move during the pass.
+
 Two roots can be names of one store, or become so while the watch runs, for
 example when a missing link appears. One of them syncs the store and the other
 stands by: it does not wait for the lock, and does not keep the process from

@@ -12,6 +12,7 @@ package subagent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -86,6 +87,7 @@ type BackfillReport struct {
 
 type corpusEntry struct {
 	path string
+	name string
 	traj *daemon.Trajectory
 }
 
@@ -105,17 +107,54 @@ func Backfill(dir string, logw io.Writer) (BackfillReport, error) {
 	return BackfillWithOptions(dir, logw, BackfillOptions{})
 }
 
+// BackfillIn resolves and stamps parent links strictly inside the pinned directory
+// root, using displayDir only for reported paths and diagnostics.
+func BackfillIn(root *os.Root, displayDir string, logw io.Writer) (BackfillReport, error) {
+	if root == nil {
+		return BackfillReport{}, errors.New("subagent: nil root directory")
+	}
+	return backfill(root, displayDir, logw, BackfillOptions{})
+}
+
 // BackfillWithOptions also supports recomputing previously stamped links.
 // Default operation diagnoses stale stamps without overwriting them.
 func BackfillWithOptions(dir string, logw io.Writer, opts BackfillOptions) (BackfillReport, error) {
-	paths, err := sidecarPaths(dir)
+	return backfill(nil, dir, logw, opts)
+}
+
+func backfill(root *os.Root, dir string, logw io.Writer, opts BackfillOptions) (BackfillReport, error) {
+	var (
+		names []string
+		paths []string
+		err   error
+	)
+	if root != nil {
+		names, err = sidecarNamesIn(root, dir)
+		if err == nil {
+			paths = make([]string, len(names))
+			for i, name := range names {
+				paths[i] = filepath.Join(dir, name)
+			}
+		}
+	} else {
+		paths, err = sidecarPaths(dir)
+	}
 	if err != nil {
 		return BackfillReport{}, err
 	}
 	report := BackfillReport{Scanned: len(paths)}
 	entries := map[string]*corpusEntry{}
-	for _, path := range paths {
-		traj, err := cache.Read(path)
+	for i, path := range paths {
+		var (
+			traj *daemon.Trajectory
+			name string
+		)
+		if root != nil {
+			name = names[i]
+			traj, err = cache.ReadIn(root, name)
+		} else {
+			traj, err = cache.Read(path)
+		}
 		if err != nil {
 			report.Diagnostics = append(report.Diagnostics, Diagnostic{
 				CascadeID: cascadeFromPath(path), Kind: DiagnosticUnreadable,
@@ -138,7 +177,7 @@ func BackfillWithOptions(dir string, logw io.Writer, opts BackfillOptions) (Back
 			})
 			continue
 		}
-		entries[cascadeID] = &corpusEntry{path: path, traj: traj}
+		entries[cascadeID] = &corpusEntry{path: path, name: name, traj: traj}
 	}
 
 	// child -> source -> candidate parent set
@@ -214,7 +253,15 @@ func BackfillWithOptions(dir string, logw io.Writer, opts BackfillOptions) (Back
 		if parent == "" {
 			report.Unresolved++
 			if opts.Repair {
-				changed, err := cache.ClearParentCascadeID(entry.path)
+				var (
+					changed bool
+					err     error
+				)
+				if root != nil {
+					changed, err = cache.ClearParentCascadeIDIn(root, entry.name)
+				} else {
+					changed, err = cache.ClearParentCascadeID(entry.path)
+				}
 				if err != nil {
 					report.Diagnostics = append(report.Diagnostics, Diagnostic{
 						CascadeID: child, Kind: DiagnosticUnreadable, Message: fmt.Sprintf("cannot clear parent: %v", err),
@@ -225,7 +272,15 @@ func BackfillWithOptions(dir string, logw io.Writer, opts BackfillOptions) (Back
 			}
 			continue
 		}
-		changed, err := cache.StampParentCascadeID(entry.path, parent)
+		var (
+			changed bool
+			err     error
+		)
+		if root != nil {
+			changed, err = cache.StampParentCascadeIDIn(root, entry.name, parent)
+		} else {
+			changed, err = cache.StampParentCascadeID(entry.path, parent)
+		}
 		if err != nil {
 			report.Unresolved++
 			report.Diagnostics = append(report.Diagnostics, Diagnostic{
@@ -263,6 +318,27 @@ func BackfillWithOptions(dir string, logw io.Writer, opts BackfillOptions) (Back
 
 func cascadeFromPath(path string) string {
 	return daemon.CanonicalCascadeID(strings.TrimSuffix(filepath.Base(path), ".trajectory.json"))
+}
+
+func sidecarNamesIn(root *os.Root, displayDir string) ([]string, error) {
+	f, err := root.Open(".")
+	if err != nil {
+		return nil, fmt.Errorf("read sidecars in %s: %w", displayDir, err)
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(-1)
+	if err != nil {
+		return nil, fmt.Errorf("read sidecars in %s: %w", displayDir, err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".trajectory.json") {
+			continue
+		}
+		names = append(names, entry.Name())
+	}
+	sort.Strings(names)
+	return names, nil
 }
 
 func sidecarPaths(dir string) ([]string, error) {

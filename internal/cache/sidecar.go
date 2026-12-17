@@ -10,6 +10,8 @@ package cache
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +28,18 @@ import (
 
 // Capture publishes a provisional transcript only in an empty destination.
 func Capture(path string, t *daemon.Trajectory, id, reason string, stamp time.Time) (bool, error) {
+	return captureTo(sidecarTarget{path: path}, t, id, reason, stamp)
+}
+
+// CaptureIn publishes a provisional transcript to name inside the pinned directory dir.
+func CaptureIn(dir *os.Root, name string, t *daemon.Trajectory, id, reason string, stamp time.Time) (bool, error) {
+	if dir == nil {
+		return false, errors.New("cache: nil root directory")
+	}
+	return captureTo(sidecarTarget{dir: dir, path: name}, t, id, reason, stamp)
+}
+
+func captureTo(dst sidecarTarget, t *daemon.Trajectory, id, reason string, stamp time.Time) (bool, error) {
 	if t == nil || t.FromCache || id == "" || id != t.CascadeID || reason == "" {
 		return false, errors.New("cannot capture unidentified presentation")
 	}
@@ -48,7 +62,7 @@ func Capture(path string, t *daemon.Trajectory, id, reason string, stamp time.Ti
 	if err != nil {
 		return false, err
 	}
-	err = publishAtomic(path, append(data, '\n'), stamp, os.Chtimes, os.Link)
+	err = dst.publishAtomic(append(data, '\n'), stamp, dst.chtimes, dst.link)
 	if errors.Is(err, fs.ErrExist) {
 		return false, nil
 	}
@@ -78,6 +92,19 @@ func WriteVerified(sidecarPath string, t *daemon.Trajectory, verifiedAt time.Tim
 // file. It is false when the sidecar already held this content, which some
 // other process may have written.
 func ReplaceVerified(sidecarPath string, t *daemon.Trajectory, verifiedAt time.Time) (replaced bool, err error) {
+	return replaceVerified(sidecarTarget{path: sidecarPath}, t, verifiedAt)
+}
+
+// ReplaceVerifiedIn is ReplaceVerified targeting name inside the pinned directory dir,
+// avoiding external symlinks and path-length limits on dir's ancestors.
+func ReplaceVerifiedIn(dir *os.Root, name string, t *daemon.Trajectory, verifiedAt time.Time) (replaced bool, err error) {
+	if dir == nil {
+		return false, errors.New("cache: nil root directory")
+	}
+	return replaceVerified(sidecarTarget{dir: dir, path: name}, t, verifiedAt)
+}
+
+func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Time) (replaced bool, err error) {
 	if t == nil {
 		return false, errors.New("cache: nil trajectory")
 	}
@@ -88,9 +115,13 @@ func ReplaceVerified(sidecarPath string, t *daemon.Trajectory, verifiedAt time.T
 	if sourcePath == "" {
 		// SQLite shadows an older protobuf with the same file ID.
 		for _, ext := range []string{".db", ".pb"} {
-			candidate := strings.TrimSuffix(sidecarPath, ".trajectory.json") + ext
-			if _, err := os.Stat(candidate); err == nil {
-				sourcePath = candidate
+			candidate := strings.TrimSuffix(dst.path, ".trajectory.json") + ext
+			if _, err := dst.statPath(candidate); err == nil {
+				if dst.dir != nil {
+					sourcePath = filepath.Join(dst.dir.Name(), candidate)
+				} else {
+					sourcePath = candidate
+				}
 				break
 			} else if !errors.Is(err, fs.ErrNotExist) {
 				return false, err
@@ -100,7 +131,12 @@ func ReplaceVerified(sidecarPath string, t *daemon.Trajectory, verifiedAt time.T
 	if sourcePath != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		snapshot, err := completeness.ReadSyncSnapshot(ctx, sourcePath)
+		var snapshot *completeness.Snapshot
+		if dst.dir != nil && filepath.Ext(sourcePath) == ".pb" {
+			snapshot, err = completeness.ReadLegacySnapshotIn(ctx, dst.dir, filepath.Base(sourcePath))
+		} else {
+			snapshot, err = completeness.ReadSyncSnapshot(ctx, sourcePath)
+		}
 		if err != nil {
 			return false, fmt.Errorf("cache: completeness unknown: %w", err)
 		}
@@ -141,7 +177,7 @@ func ReplaceVerified(sidecarPath string, t *daemon.Trajectory, verifiedAt time.T
 		}
 		data = append(data, '\n')
 	}
-	data, err = preserveReaderMetadata(sidecarPath, data)
+	data, err = preserveReaderMetadataFrom(dst, data)
 	if err != nil {
 		return false, err
 	}
@@ -175,7 +211,7 @@ func ReplaceVerified(sidecarPath string, t *daemon.Trajectory, verifiedAt time.T
 		}
 		data = append(data, '\n')
 	}
-	_, rewrote, err := writeAtomic(sidecarPath, data, verifiedAt)
+	_, rewrote, err := dst.writeAtomicWithStamp(data, verifiedAt, dst.chtimes)
 	if err != nil {
 		return false, err
 	}
@@ -185,20 +221,20 @@ func ReplaceVerified(sidecarPath string, t *daemon.Trajectory, verifiedAt time.T
 	if rewrote {
 		return true, nil
 	}
-	info, err := os.Stat(sidecarPath)
+	info, err := dst.stat()
 	if err != nil {
 		return false, fmt.Errorf("stat written sidecar: %w", err)
 	}
 	if !verifiedAt.After(info.ModTime()) {
 		return false, nil
 	}
-	if err := os.Chtimes(sidecarPath, verifiedAt, verifiedAt); err != nil {
+	if err := dst.chtimes(dst.path, verifiedAt, verifiedAt); err != nil {
 		return false, fmt.Errorf("stamp sidecar mtime: %w", err)
 	}
 	return false, nil
 }
 
-// preserveReaderMetadata carries the reader-owned namespace forward when a
+// preserveReaderMetadataFrom carries the reader-owned namespace forward when a
 // fresh daemon payload replaces an existing sidecar. The daemon never owns
 // agyReader, so dropping it during refresh would lose lineage (and any future
 // reader fields) before the reconciliation pass has a chance to inspect it.
@@ -211,8 +247,8 @@ func ReplaceVerified(sidecarPath string, t *daemon.Trajectory, verifiedAt time.T
 // refresh would abort on the same corrupt file and the sidecar could only be
 // repaired by deleting it by hand. Only read errors (permissions, I/O) stay
 // fatal — those say nothing about the content and may well be transient.
-func preserveReaderMetadata(sidecarPath string, fresh []byte) ([]byte, error) {
-	current, err := os.ReadFile(sidecarPath)
+func preserveReaderMetadataFrom(dst sidecarTarget, fresh []byte) ([]byte, error) {
+	current, err := dst.readFile()
 	if errors.Is(err, fs.ErrNotExist) {
 		return fresh, nil
 	}
@@ -305,21 +341,40 @@ func StampParentCascadeID(sidecarPath, parentCascadeID string) (changed bool, er
 	if !daemon.IsCascadeID(parentCascadeID) {
 		return false, fmt.Errorf("cache: invalid parent cascade id %q", parentCascadeID)
 	}
-	return setParentCascadeID(sidecarPath, strings.ToLower(parentCascadeID))
+	return setParentCascadeID(sidecarTarget{path: sidecarPath}, strings.ToLower(parentCascadeID))
+}
+
+// StampParentCascadeIDIn stamps name inside the pinned directory dir.
+func StampParentCascadeIDIn(dir *os.Root, name, parentCascadeID string) (changed bool, err error) {
+	if dir == nil {
+		return false, errors.New("cache: nil root directory")
+	}
+	if !daemon.IsCascadeID(parentCascadeID) {
+		return false, fmt.Errorf("cache: invalid parent cascade id %q", parentCascadeID)
+	}
+	return setParentCascadeID(sidecarTarget{dir: dir, path: name}, strings.ToLower(parentCascadeID))
 }
 
 // ClearParentCascadeID removes only the reader-owned parent pointer. An empty
 // agyReader object is removed too; other reader and daemon fields are retained.
 func ClearParentCascadeID(sidecarPath string) (bool, error) {
-	return setParentCascadeID(sidecarPath, "")
+	return setParentCascadeID(sidecarTarget{path: sidecarPath}, "")
 }
 
-func setParentCascadeID(sidecarPath, parentCascadeID string) (changed bool, err error) {
-	info, err := os.Stat(sidecarPath)
+// ClearParentCascadeIDIn removes only the reader-owned parent pointer on name inside dir.
+func ClearParentCascadeIDIn(dir *os.Root, name string) (bool, error) {
+	if dir == nil {
+		return false, errors.New("cache: nil root directory")
+	}
+	return setParentCascadeID(sidecarTarget{dir: dir, path: name}, "")
+}
+
+func setParentCascadeID(dst sidecarTarget, parentCascadeID string) (changed bool, err error) {
+	info, err := dst.stat()
 	if err != nil {
 		return false, err
 	}
-	data, err := os.ReadFile(sidecarPath)
+	data, err := dst.readFile()
 	if err != nil {
 		return false, err
 	}
@@ -351,7 +406,7 @@ func setParentCascadeID(sidecarPath, parentCascadeID string) (changed bool, err 
 	if raw, ok := reader["parentCascadeId"]; ok {
 		var existing string
 		if parentCascadeID != "" && json.Unmarshal(raw, &existing) == nil && strings.EqualFold(existing, parentCascadeID) {
-			changed, _, err := writeAtomic(sidecarPath, data, info.ModTime())
+			changed, _, err := dst.writeAtomicWithStamp(data, info.ModTime(), dst.chtimes)
 			return changed, err
 		}
 	} else if parentCascadeID == "" {
@@ -379,14 +434,26 @@ func setParentCascadeID(sidecarPath, parentCascadeID string) (changed bool, err 
 	updated = append(updated, '\n')
 	// Reader-only metadata changes do not verify the daemon payload. Preserve
 	// its freshness stamp so a stale conversation still gets fetched.
-	changed, _, writeErr := writeAtomic(sidecarPath, updated, info.ModTime())
+	changed, _, writeErr := dst.writeAtomicWithStamp(updated, info.ModTime(), dst.chtimes)
 	return changed, writeErr
 }
 
 // Read loads a previously-written sidecar. Returns os.ErrNotExist when the
 // file is missing so callers can fall back to the daemon.
 func Read(sidecarPath string) (*daemon.Trajectory, error) {
-	data, err := os.ReadFile(sidecarPath)
+	return readFrom(sidecarTarget{path: sidecarPath})
+}
+
+// ReadIn loads a previously-written sidecar from name inside the pinned directory dir.
+func ReadIn(dir *os.Root, name string) (*daemon.Trajectory, error) {
+	if dir == nil {
+		return nil, errors.New("cache: nil root directory")
+	}
+	return readFrom(sidecarTarget{dir: dir, path: name})
+}
+
+func readFrom(src sidecarTarget) (*daemon.Trajectory, error) {
+	data, err := src.readFile()
 	if err != nil {
 		return nil, err
 	}
@@ -415,7 +482,95 @@ func Exists(sidecarPath string) bool {
 	return false
 }
 
-// writeAtomic writes data and its freshness stamp beside the destination,
+type sidecarTarget struct {
+	dir  *os.Root
+	path string
+}
+
+func (s sidecarTarget) readFile() ([]byte, error) {
+	if s.dir != nil {
+		return s.dir.ReadFile(s.path)
+	}
+	return os.ReadFile(s.path)
+}
+
+func (s sidecarTarget) stat() (os.FileInfo, error) {
+	return s.statPath(s.path)
+}
+
+func (s sidecarTarget) statPath(name string) (os.FileInfo, error) {
+	if s.dir != nil {
+		return s.dir.Stat(name)
+	}
+	return os.Stat(name)
+}
+
+func (s sidecarTarget) chmod(mode os.FileMode) error {
+	if s.dir != nil {
+		return s.dir.Chmod(s.path, mode)
+	}
+	return os.Chmod(s.path, mode)
+}
+
+func (s sidecarTarget) chtimes(name string, atime, mtime time.Time) error {
+	if s.dir != nil {
+		return s.dir.Chtimes(name, atime, mtime)
+	}
+	return os.Chtimes(name, atime, mtime)
+}
+
+func (s sidecarTarget) remove(name string) error {
+	if s.dir != nil {
+		return s.dir.Remove(name)
+	}
+	return os.Remove(name)
+}
+
+func (s sidecarTarget) rename(oldname, newname string) error {
+	if s.dir != nil {
+		return s.dir.Rename(oldname, newname)
+	}
+	return os.Rename(oldname, newname)
+}
+
+func (s sidecarTarget) link(oldname, newname string) error {
+	if s.dir != nil {
+		return s.dir.Link(oldname, newname)
+	}
+	return os.Link(oldname, newname)
+}
+
+func (s sidecarTarget) createTemp() (*os.File, string, error) {
+	if s.dir == nil {
+		f, err := os.CreateTemp(filepath.Dir(s.path), ".trajectory-*.json.tmp")
+		if err != nil {
+			return nil, "", err
+		}
+		return f, f.Name(), nil
+	}
+	dir := filepath.Dir(s.path)
+	for range 1000 {
+		var buf [8]byte
+		if _, err := rand.Read(buf[:]); err != nil {
+			return nil, "", err
+		}
+		name := ".trajectory-" + hex.EncodeToString(buf[:]) + ".json.tmp"
+		if dir != "." {
+			name = filepath.Join(dir, name)
+		}
+		f, err := s.dir.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		return f, name, nil
+	}
+	return nil, "", fmt.Errorf("exhausted temporary filenames in %s", dir)
+}
+
+// writeAtomicWithStamp writes data and its freshness stamp beside the destination,
 // then renames them into place together.
 // Sidecars contain decrypted conversation data and are always owner-only.
 // Equal bytes are a true content no-op; an insecure existing mode is still
@@ -425,22 +580,22 @@ func Exists(sidecarPath string) bool {
 // contents were replaced. A permission repair is changed but not rewrote: it
 // leaves the mtime alone, so callers that bypass a forward-only mtime guard
 // must key off rewrote.
-func writeAtomic(path string, data []byte, mtime time.Time) (changed, rewrote bool, err error) {
-	return writeAtomicWithStamp(path, data, mtime, os.Chtimes)
-}
-
 // The stamp callback permits testing failures before the atomic replacement.
 func writeAtomicWithStamp(path string, data []byte, mtime time.Time, stamp func(string, time.Time, time.Time) error) (changed, rewrote bool, err error) {
-	if current, readErr := os.ReadFile(path); readErr == nil {
+	return sidecarTarget{path: path}.writeAtomicWithStamp(data, mtime, stamp)
+}
+
+func (s sidecarTarget) writeAtomicWithStamp(data []byte, mtime time.Time, stamp func(string, time.Time, time.Time) error) (changed, rewrote bool, err error) {
+	if current, readErr := s.readFile(); readErr == nil {
 		if bytes.Equal(current, data) {
-			info, statErr := os.Stat(path)
+			info, statErr := s.stat()
 			if statErr != nil {
 				return false, false, fmt.Errorf("stat existing sidecar: %w", statErr)
 			}
 			if info.Mode().Perm() == 0o600 {
 				return false, false, nil
 			}
-			if err := os.Chmod(path, 0o600); err != nil {
+			if err := s.chmod(0o600); err != nil {
 				return false, false, fmt.Errorf("restrict existing sidecar: %w", err)
 			}
 			return true, false, nil
@@ -449,20 +604,18 @@ func writeAtomicWithStamp(path string, data []byte, mtime time.Time, stamp func(
 		return false, false, fmt.Errorf("read existing sidecar: %w", readErr)
 	}
 
-	err = publishAtomic(path, data, mtime, stamp, os.Rename)
+	err = s.publishAtomic(data, mtime, stamp, s.rename)
 	return err == nil, err == nil, err
 }
 
-func publishAtomic(path string, data []byte, mtime time.Time, stamp func(string, time.Time, time.Time) error, publish func(string, string) error) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".trajectory-*.json.tmp")
+func (s sidecarTarget) publishAtomic(data []byte, mtime time.Time, stamp func(string, time.Time, time.Time) error, publish func(string, string) error) error {
+	tmp, tmpPath, err := s.createTemp()
 	if err != nil {
 		return fmt.Errorf("create temp sidecar: %w", err)
 	}
-	tmpPath := tmp.Name()
 	cleanup := func() {
 		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
+		_ = s.remove(tmpPath)
 	}
 	if err := tmp.Chmod(0o600); err != nil {
 		cleanup()
@@ -481,13 +634,13 @@ func publishAtomic(path string, data []byte, mtime time.Time, stamp func(string,
 		return fmt.Errorf("sync temp sidecar: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
+		_ = s.remove(tmpPath)
 		return fmt.Errorf("close temp sidecar: %w", err)
 	}
-	if err := publish(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
+	if err := publish(tmpPath, s.path); err != nil {
+		_ = s.remove(tmpPath)
 		return fmt.Errorf("publish sidecar: %w", err)
 	}
-	_ = os.Remove(tmpPath)
+	_ = s.remove(tmpPath)
 	return nil
 }

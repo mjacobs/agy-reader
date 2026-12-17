@@ -70,7 +70,14 @@
   second root no longer leads to is free for another watch (agy-reader#czcv).
 - `--watch` on a link that comes to lead to another store waits for that store's
   lock before it writes there. Before, two watch processes could sync one store
-  at once (agy-reader#1hvz).
+  at once (agy-reader#1hvz). Sidecar writes stay strictly inside the locked store's own
+  directory handle even when its link-free path is too long for the system, such
+  as a deep store of about 4,080 bytes behind a short link, and refuse external
+  symlinks inside the locked store (such as a `conversations` link pointing
+  outside it) so a moved link cannot write to another store; the parent-link pass
+  also stays inside the locked store's pinned `conversations` handle when its
+  link-free path fits and is skipped when any sidecar in it is too long there
+  (agy-reader#2js5, agy-reader#sb88, agy-reader#z1q6).
 - `export-offline` given only the filename of a background session, from a
   folder entered through a link named `implicit`, exports its steps and
   workspace scope again, as it does with the full path (agy-reader#qvzk).

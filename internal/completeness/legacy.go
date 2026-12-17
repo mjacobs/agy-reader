@@ -38,11 +38,15 @@ func ProfileForPath(path string) string {
 }
 
 func checkLegacyNotSuperseded(pbPath string) error {
+	return checkLegacyNotSupersededWith(pbPath, os.Stat)
+}
+
+func checkLegacyNotSupersededWith(pbPath string, stat func(string) (os.FileInfo, error)) error {
 	// A migration can create SQLite after discovery selected this legacy file.
 	// Refuse the obsolete source rather than overwrite the newer format's sidecar,
 	// while ignoring directories that happen to end in .db (matching discovery).
 	dbPath := strings.TrimSuffix(pbPath, filepath.Ext(pbPath)) + ".db"
-	if info, err := os.Stat(dbPath); err == nil {
+	if info, err := stat(dbPath); err == nil {
 		if !info.IsDir() {
 			return errors.New("legacy source superseded by SQLite")
 		}
@@ -62,19 +66,38 @@ func readLegacySnapshot(ctx context.Context, path string) (*Snapshot, error) {
 	return readLegacyFile(ctx, path, false)
 }
 
+// ReadLegacySnapshotIn reads a legacy .pb snapshot inside dir without traversing
+// external symlinks or exceeding path-length limits on dir's ancestors.
+func ReadLegacySnapshotIn(ctx context.Context, dir *os.Root, name string) (*Snapshot, error) {
+	if dir == nil {
+		return nil, errors.New("nil root directory")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := checkLegacyNotSupersededWith(name, dir.Stat); err != nil {
+		return nil, err
+	}
+	return readLegacyFileWith(ctx, name, false, dir.Stat, dir.Open)
+}
+
 func readLegacyMessage(ctx context.Context, path string, implicit bool) (proto.Message, []byte, json.RawMessage, error) {
+	return readLegacyMessageWith(ctx, path, implicit, os.Stat, os.Open)
+}
+
+func readLegacyMessageWith(ctx context.Context, path string, implicit bool, stat func(string) (os.FileInfo, error), open func(string) (*os.File, error)) (proto.Message, []byte, json.RawMessage, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, nil, err
 	}
 	// Reject special files before opening (a FIFO could otherwise block forever).
-	info, err := os.Stat(path)
+	info, err := stat(path)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	if !info.Mode().IsRegular() {
 		return nil, nil, nil, refusal("legacy source is not a regular file")
 	}
-	f, err := os.Open(path)
+	f, err := open(path)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -157,7 +180,11 @@ func ReadLegacyCascadeID(ctx context.Context, path string) (string, error) {
 }
 
 func readLegacyFile(ctx context.Context, path string, implicit bool) (*Snapshot, error) {
-	m, data, scope, err := readLegacyMessage(ctx, path, implicit)
+	return readLegacyFileWith(ctx, path, implicit, os.Stat, os.Open)
+}
+
+func readLegacyFileWith(ctx context.Context, path string, implicit bool, stat func(string) (os.FileInfo, error), open func(string) (*os.File, error)) (*Snapshot, error) {
+	m, data, scope, err := readLegacyMessageWith(ctx, path, implicit, stat, open)
 	if err != nil {
 		return nil, err
 	}

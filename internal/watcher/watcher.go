@@ -701,15 +701,26 @@ func (w *Watcher) poll(holder *Watcher) (idleExpired bool) {
 	return w.Tick()
 }
 
+// Test seams for deterministic symlink-swap reproduction in watcher tests.
+var (
+	beforeWriteSidecarHook      func(sidecarPath string)
+	beforeParentLinkResolveHook func()
+)
+
 // lockedFolder is the store whose lock a poll runs under. The root can come to lead
 // to another store while the poll waits for a daemon, and another process may own that
 // one. The methods of a nil *lockedFolder check and change nothing.
 type lockedFolder struct {
 	root  string
 	store os.FileInfo
-	// path is the store without links, if known. Writing there cannot follow a
-	// link that changes between the check and the write.
+	// path is the store without links, if known.
 	path string
+	// dir is a directory handle on the locked store, verified against store. Using
+	// dir (and subdirectories opened from it) keeps single-sidecar reads and writes
+	// inside the locked store even when root symlinks move or the link-free path
+	// exceeds the system path-length limit (agy-reader#2js5, agy-reader#k7jw).
+	dir     *os.Root
+	subdirs map[string]*os.Root
 }
 
 func newLockedFolder(root string, store os.FileInfo) *lockedFolder {
@@ -722,7 +733,28 @@ func newLockedFolder(root string, store os.FileInfo) *lockedFolder {
 			f.path = path
 		}
 	}
+	if r, err := os.OpenRoot(root); err == nil {
+		if info, err := r.Stat("."); err == nil && os.SameFile(info, store) {
+			f.dir = r
+		} else {
+			_ = r.Close()
+		}
+	}
 	return f
+}
+
+func (f *lockedFolder) close() {
+	if f == nil {
+		return
+	}
+	for _, sub := range f.subdirs {
+		_ = sub.Close()
+	}
+	f.subdirs = nil
+	if f.dir != nil {
+		_ = f.dir.Close()
+		f.dir = nil
+	}
 }
 
 // open reports whether the root leads to the locked store now.
@@ -731,19 +763,195 @@ func (f *lockedFolder) open() bool {
 		return true
 	}
 	store, err := os.Stat(f.root)
-	return err == nil && os.SameFile(store, f.store)
+	if err != nil || !os.SameFile(store, f.store) {
+		return false
+	}
+	if f.dir == nil {
+		if r, err := os.OpenRoot(f.root); err == nil {
+			if info, err := r.Stat("."); err == nil && os.SameFile(info, f.store) {
+				f.dir = r
+			} else {
+				_ = r.Close()
+			}
+		}
+	}
+	return true
 }
 
-// inside returns path, which is below the root, as a path below the locked store.
-func (f *lockedFolder) inside(path string) string {
+func (f *lockedFolder) openSubdir(relDir string) (*os.Root, error) {
+	if f.subdirs != nil {
+		if sub, ok := f.subdirs[relDir]; ok {
+			return sub, nil
+		}
+	}
+	if f.dir == nil && f.path != "" {
+		if r, err := os.OpenRoot(f.path); err == nil {
+			if info, err := r.Stat("."); err == nil && os.SameFile(info, f.store) {
+				f.dir = r
+			} else {
+				_ = r.Close()
+			}
+		}
+	}
+	if f.dir == nil {
+		return nil, errors.New("locked store directory handle unavailable")
+	}
+	if relDir == "." {
+		return f.dir, nil
+	}
+	sub, err := f.dir.OpenRoot(relDir)
+	if err != nil {
+		return nil, err
+	}
+	if f.subdirs == nil {
+		f.subdirs = map[string]*os.Root{}
+	}
+	f.subdirs[relDir] = sub
+	return sub, nil
+}
+
+func (f *lockedFolder) subdirFor(path string) (*os.Root, string, error) {
+	rel, err := filepath.Rel(f.root, path)
+	if err != nil {
+		return nil, "", err
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, "", fmt.Errorf("path %s is outside locked root %s", path, f.root)
+	}
+	sub, err := f.openSubdir(filepath.Dir(rel))
+	if err != nil {
+		return nil, "", err
+	}
+	return sub, filepath.Base(rel), nil
+}
+
+func (f *lockedFolder) exists(sidecarPath string) bool {
+	if f == nil {
+		return cache.Exists(sidecarPath)
+	}
+	sub, name, err := f.subdirFor(sidecarPath)
+	if err != nil {
+		return false
+	}
+	_, err = sub.Stat(name)
+	return err == nil
+}
+
+func (f *lockedFolder) statSize(sidecarPath string) int64 {
+	if f == nil {
+		return SidecarSize(sidecarPath)
+	}
+	sub, name, err := f.subdirFor(sidecarPath)
+	if err != nil {
+		return 0
+	}
+	info, err := sub.Stat(name)
+	if err != nil {
+		return 0
+	}
+	return info.Size()
+}
+
+func (f *lockedFolder) readSyncSnapshot(ctx context.Context, pbPath string) (*completeness.Snapshot, error) {
+	if f == nil {
+		return completeness.ReadSyncSnapshot(ctx, pbPath)
+	}
+	if filepath.Ext(pbPath) == ".pb" {
+		if sub, name, err := f.subdirFor(pbPath); err == nil {
+			return completeness.ReadLegacySnapshotIn(ctx, sub, name)
+		}
+	}
+	if below, ok := f.below(pbPath); ok {
+		pbPath = below
+	}
+	return completeness.ReadSyncSnapshot(ctx, pbPath)
+}
+
+func (f *lockedFolder) replaceVerified(sidecarPath string, traj *daemon.Trajectory, verifiedAt time.Time) (bool, error) {
+	if f == nil {
+		return cache.ReplaceVerified(sidecarPath, traj, verifiedAt)
+	}
+	sub, name, err := f.subdirFor(sidecarPath)
+	if err != nil {
+		return false, err
+	}
+	if traj != nil && traj.SourcePath != "" {
+		if below, ok := f.below(traj.SourcePath); ok {
+			pinned := *traj
+			pinned.SourcePath = below
+			traj = &pinned
+		}
+	}
+	return cache.ReplaceVerifiedIn(sub, name, traj, verifiedAt)
+}
+
+func (f *lockedFolder) capture(sidecarPath string, traj *daemon.Trajectory, id, reason string, stamp time.Time) (bool, error) {
+	if f == nil {
+		return cache.Capture(sidecarPath, traj, id, reason, stamp)
+	}
+	sub, name, err := f.subdirFor(sidecarPath)
+	if err != nil {
+		return false, err
+	}
+	return cache.CaptureIn(sub, name, traj, id, reason, stamp)
+}
+
+// tempNameRoom is the longest name the cache gives the temporary file that it makes
+// beside a sidecar and renames into place: ".trajectory-", a number of up to 10 digits
+// and ".json.tmp".
+const tempNameRoom = len(".trajectory-4294967295.json.tmp")
+
+// insideFolder returns dir below the locked store (free of links) for dir and the
+// files that are to be read or stamped in it, or false when that path or any of those
+// files (including temporary files) cannot be opened below the locked store. It never
+// falls back to dir's typed spelling, because the parent-link pass walks the whole
+// folder after a single check and could otherwise reach another store if a link moved
+// mid-pass (agy-reader#49zp, agy-reader#2js5). When f is nil (no store lock is held),
+// dir itself is returned.
+func (f *lockedFolder) insideFolder(dir string, files []string) (string, bool) {
+	if f == nil {
+		return dir, true
+	}
+	if f.path == "" {
+		return "", false
+	}
+	rel, err := filepath.Rel(f.root, dir)
+	if err != nil {
+		return "", false
+	}
+	below := filepath.Join(f.path, rel)
+	if _, err := os.Lstat(filepath.Join(below, strings.Repeat("x", tempNameRoom))); errors.Is(err, syscall.ENAMETOOLONG) {
+		return "", false
+	}
+	for _, file := range files {
+		if _, ok := f.below(file); !ok {
+			return "", false
+		}
+	}
+	return below, true
+}
+
+// below returns path below the locked store without links, and false when there is
+// none to use or the file (with temporary-file room) hits ENAMETOOLONG there.
+func (f *lockedFolder) below(path string) (string, bool) {
 	if f == nil || f.path == "" {
-		return path
+		return "", false
 	}
 	rel, err := filepath.Rel(f.root, path)
 	if err != nil {
-		return path
+		return "", false
 	}
-	return filepath.Join(f.path, rel)
+	below := filepath.Join(f.path, rel)
+	// The system refuses a path of any length over its limit, whether or not it exists.
+	// The longest name made beside the file has to fit too.
+	name := filepath.Base(below)
+	if len(name) < tempNameRoom {
+		name += strings.Repeat("x", tempNameRoom-len(name))
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(below), name)); errors.Is(err, syscall.ENAMETOOLONG) {
+		return "", false
+	}
+	return below, true
 }
 
 // recordRoot publishes root as the path polled under the lock that w holds.
@@ -1022,6 +1230,7 @@ func WatchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 // when it no longer does, which says nothing about the daemon, and writes only to that
 // store (agy-reader#1hvz).
 func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root string, logger *log.Logger, consecutiveFailures *int, pinned bool, held RefusalMemo, verified *vcache.Cache, verifier *copyVerifier, priorAuthBlocked bool, authRefused *bool, forbidden forbiddenOnly, slow slowCurrent, confirmed *int, locked *lockedFolder) (synced, skipped, upToDate, failed int, authBlocked bool) {
+	defer locked.close()
 	authBlocked = priorAuthBlocked
 	confirmedSlow := 0
 	// verifiedSlow counts confirmations by the isolated verifier. Like
@@ -1068,16 +1277,54 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		if synced == 0 || !locked.open() {
 			return
 		}
+		var (
+			sub    *os.Root
+			subErr error
+		)
+		if locked != nil {
+			sub, subErr = locked.openSubdir("conversations")
+		}
+		if beforeParentLinkResolveHook != nil {
+			beforeParentLinkResolveHook()
+		}
 		// A link added to a sidecar this watcher wrote leaves it this
 		// watcher's own (agy-reader#hvee). One anything else wrote does not
-		// become so by being stamped.
-		own := map[string]discovery.Session{}
+		// become so by being stamped. The parent-link pass runs through the
+		// locked store's pinned conversations handle, and only when its
+		// link-free path (and sidecars) fits the system limit; if too long,
+		// skip the pass rather than walking links that could move mid-pass
+		// (agy-reader#2js5, agy-reader#49zp, agy-reader#sb88).
+		folder := filepath.Join(root, "conversations")
+		var files []string
 		for _, s := range sessions {
-			if verified.OwnsSidecar(s) {
-				own[filepath.Clean(locked.inside(s.SidecarPath))] = s
+			if filepath.Dir(s.SidecarPath) == folder {
+				files = append(files, s.SidecarPath)
 			}
 		}
-		report, err := ReconcileParentLinks(locked.inside(filepath.Join(root, "conversations")), logger.Writer())
+		dir, ok := locked.insideFolder(folder, files)
+		if !ok {
+			logger.Printf("watch: skipping parent-link resolution: locked store path for %s is too long", folder)
+			return
+		}
+		if locked != nil && subErr != nil {
+			logger.Printf("watch: parent-link resolution failed: %v", subErr)
+			return
+		}
+		own := map[string]discovery.Session{}
+		for _, s := range sessions {
+			if verified.OwnsSidecar(s) && filepath.Dir(s.SidecarPath) == folder {
+				own[filepath.Clean(filepath.Join(dir, filepath.Base(s.SidecarPath)))] = s
+			}
+		}
+		var (
+			report subagent.BackfillReport
+			err    error
+		)
+		if sub != nil {
+			report, err = ReconcileParentLinksIn(sub, dir, logger.Writer())
+		} else {
+			report, err = ReconcileParentLinks(dir, logger.Writer())
+		}
 		for _, path := range report.StampedPaths {
 			if s, ok := own[filepath.Clean(path)]; ok {
 				verified.RecordWrite(s)
@@ -1376,8 +1623,8 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		}
 		captureFailed := false
 		var refusal *session.CompletenessError
-		if errors.As(err, &refusal) && refusal.CaptureID != "" && !cache.Exists(s.SidecarPath) {
-			err = captureRefusal(ctx, client, s, refusal, locked.inside(s.SidecarPath), logger)
+		if errors.As(err, &refusal) && refusal.CaptureID != "" && !locked.exists(s.SidecarPath) {
+			err = captureRefusalLocked(ctx, client, s, refusal, locked, logger)
 			captureFailed = !errors.Is(err, refusal)
 			if !daemon.Served(answer) {
 				// The capture's own requests are evidence too.
@@ -1484,7 +1731,10 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			return
 		}
 		ours := verified.OwnsSidecar(s)
-		replaced, err := cache.ReplaceVerified(locked.inside(s.SidecarPath), traj, s.ModTime)
+		if beforeWriteSidecarHook != nil {
+			beforeWriteSidecarHook(s.SidecarPath)
+		}
+		replaced, err := locked.replaceVerified(s.SidecarPath, traj, s.ModTime)
 		if err != nil {
 			logger.Printf("watch: write sidecar %s failed: %v", s.SidecarPath, err)
 			failed++
@@ -1495,7 +1745,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		if replaced || ours {
 			verified.RecordWrite(s)
 		}
-		size := SidecarSize(s.SidecarPath)
+		size := locked.statSize(s.SidecarPath)
 		logger.Printf("synced %s (%d steps, %dKB) [%s]%s", s.CascadeID, len(traj.Steps), size/1024, reason, session.VerifiedNote(traj))
 		synced++
 	}
@@ -1575,7 +1825,15 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 // Its own requests keep their reply evidence: an error, or the returned
 // refusal, is marked daemon.ErrCredentialAccepted when one of their replies
 // carried the conversation. sidecar is the path to save to.
-func captureRefusal(ctx context.Context, client *daemon.Client, s discovery.Session, refusal *session.CompletenessError, sidecar string, logger *log.Logger) (err error) {
+func captureRefusal(ctx context.Context, client *daemon.Client, s discovery.Session, refusal *session.CompletenessError, sidecar string, logger *log.Logger) error {
+	return captureRefusalAt(ctx, client, s, refusal, sidecar, nil, logger)
+}
+
+func captureRefusalLocked(ctx context.Context, client *daemon.Client, s discovery.Session, refusal *session.CompletenessError, locked *lockedFolder, logger *log.Logger) error {
+	return captureRefusalAt(ctx, client, s, refusal, s.SidecarPath, locked, logger)
+}
+
+func captureRefusalAt(ctx context.Context, client *daemon.Client, s discovery.Session, refusal *session.CompletenessError, sidecar string, locked *lockedFolder, logger *log.Logger) (err error) {
 	ctx, evidence := daemon.WithReplyEvidence(ctx)
 	defer func() { err = evidence.Mark(err) }()
 	t := refusal.Presentation
@@ -1589,7 +1847,7 @@ func captureRefusal(ctx context.Context, client *daemon.Client, s discovery.Sess
 			return err
 		}
 	}
-	after, err := completeness.ReadSyncSnapshot(ctx, s.PBPath)
+	after, err := locked.readSyncSnapshot(ctx, s.PBPath)
 	var shape *completeness.UnknownShape
 	if refusal.BeforeRPC && (t.CascadeID != refusal.CaptureID || len(t.Steps) != refusal.CaptureSteps) {
 		return session.Unverified(completeness.Incomplete, completeness.PresentationStepsDiffer)
@@ -1598,7 +1856,10 @@ func captureRefusal(ctx context.Context, client *daemon.Client, s discovery.Sess
 	if !sameShape && (err != nil || after.Digest != refusal.SourceDigest) {
 		return session.Unverified(completeness.Incomplete, "persisted source changed during fetch")
 	}
-	saved, err := cache.Capture(sidecar, t, refusal.CaptureID, refusal.Result.Reason, s.ModTime)
+	if locked != nil && !locked.open() {
+		return refusal
+	}
+	saved, err := locked.capture(sidecar, t, refusal.CaptureID, refusal.Result.Reason, s.ModTime)
 	if err != nil {
 		return err
 	}
@@ -1727,6 +1988,16 @@ func ReconcileParentLinks(dir string, logw io.Writer) (subagent.BackfillReport, 
 	report, err := subagent.Backfill(dir, logw)
 	if err != nil {
 		return report, fmt.Errorf("resolve parent links in %s: %w", dir, err)
+	}
+	return report, nil
+}
+
+// ReconcileParentLinksIn resolves and stamps parent links strictly inside the
+// pinned directory dir, using displayDir for reported paths and diagnostics.
+func ReconcileParentLinksIn(dir *os.Root, displayDir string, logw io.Writer) (subagent.BackfillReport, error) {
+	report, err := subagent.BackfillIn(dir, displayDir, logw)
+	if err != nil {
+		return report, fmt.Errorf("resolve parent links in %s: %w", displayDir, err)
 	}
 	return report, nil
 }
