@@ -262,6 +262,10 @@ func TestWatchRoots(t *testing.T) {
 		}
 	}
 	check("--root", []string{open, closed, p.at("store"), closed}, []string{p.at("store"), closed})
+	p.link("loop", "loop")
+	p.link("loop", "far")
+	check("--root over the link limit", []string{p.at("store/../far"), p.at("far")}, []string{p.at("store/../far")})
+	check("--root over the link limit without ..", []string{p.at("far")}, []string{p.at("far")})
 	check("default roots", nil, []string{p.at("home/" + discovery.DefaultRootSubpath)})
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", closed)
 	check("ANTIGRAVITY_CLI_ROOT", nil, []string{closed})

@@ -139,6 +139,35 @@ func TestRunLoopSyncsOnceRootOpens(t *testing.T) {
 	}
 }
 
+// agy-reader#8s1e: the missing folder can appear long before the store does. The path
+// still does not open then, so the idle timeout must not count yet.
+func TestRunLoopWaitsUntilWholeRootOpens(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows applies .. to the spelling of a path")
+	}
+	srv := fakeDaemon(t, nil)
+	defer srv.Close()
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", srv.URL)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	base := t.TempDir()
+	store := filepath.Join(base, "store")
+	root := base + "/missing/../store"
+	w := startWatch(t, 50*time.Millisecond, false, root)
+	line := "watch: cannot open " + root + ": no such file or directory"
+	waitForWatchFile(t, w.logs, line)
+	if err := os.Mkdir(filepath.Join(base, "missing"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.runsOn("before the store was there")
+	seedPB(t, store, "conversations", "aaa", time.Now())
+	waitForSync(t, store, "aaa")
+	srv.Close()
+	w.ends("after the store opened and the daemon stopped")
+	if n := strings.Count(w.log(), line); n != 1 {
+		t.Errorf("the watch said %d times that it cannot open the path, want once", n)
+	}
+}
+
 // A root that opens later can be a store this process already syncs. It must not
 // wait for that store's lock as if another process held it, which would keep the
 // watch from ever ending as idle, and the store must be synced once, not twice.

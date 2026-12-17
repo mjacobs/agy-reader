@@ -38,7 +38,11 @@ longer hold is tried again after 30 seconds, since an answer for it shows that
 the credential still works. Such a try does not lengthen the delay.
 
 Only one watch process syncs a session root at a time. It holds an operating
-system lock on `<root>/.agy-reader-watch.lock` until it exits. An overlapping
+system lock on `<root>/.agy-reader-watch.lock` until it exits or the root leads
+to another store, for example because a link changed. A poll that is running then
+stops, and the next one gives up the old lock and syncs the other store only once
+it holds that one's lock. A store that it cannot lock at that point is not an
+error: it logs the reason and tries again on each poll. An overlapping
 watcher logs once that it is waiting, continues syncing its other roots, and
 takes over on a later tick after the owner exits. This prevents different
 reader versions from repeatedly invalidating each other's verification

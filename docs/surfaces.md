@@ -80,8 +80,10 @@ root looks unopenable for that moment and opens on the next try; up to 20 links 
 does not happen. The same holds for `HOME`.
 `--watch` logs that it cannot open such a root and keeps running, also past
 `--watch-idle-timeout`. It tries the path again on every poll, and syncs the store
-once the path opens. Only an unopenable `HOME` still needs a restart after it is
-repaired.
+once the path opens. This includes a root whose names after the last `..` need too many
+links on their own, such as `ok/../chain`. A `--root` or `ANTIGRAVITY_CLI_ROOT`
+without any `..` that needs too many links ends `--watch` with the error instead. Only
+an unopenable `HOME` still needs a restart after it is repaired.
 
 **A relative root** starts at the folder the process is really in. After `cd`
 through a link, `$PWD` still spells the link, but `--root ..` is the folder that

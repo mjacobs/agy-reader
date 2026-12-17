@@ -210,7 +210,7 @@ func classify(t *testing.T, client *daemon.Client, s discovery.Session) (bool, e
 	_, err := session.Fetch(t.Context(), client, s)
 	var refusal *session.CompletenessError
 	if errors.As(err, &refusal) && refusal.BeforeRPC && refusal.CaptureID != "" {
-		err = captureRefusal(t.Context(), client, s, refusal, log.New(io.Discard, "", 0))
+		err = captureRefusal(t.Context(), client, s, refusal, s.SidecarPath, log.New(io.Discard, "", 0))
 	}
 	return daemon.Served(err), err
 }

@@ -48,7 +48,15 @@
 - `--watch` on a path that cannot be opened yet, such as `missing/../store`, says
   so and starts syncing once the path opens. Before, it never did, and had to be
   restarted. A root that becomes a second name of a store the same watch already
-  syncs no longer keeps the watch from ending when idle (agy-reader#2es1).
+  syncs no longer keeps the watch from ending when idle (agy-reader#2es1). Watch also
+  waits for a root with `..` that ends in too many links, instead of exiting
+  (agy-reader#698w), and for a store that appears later than the folder before the
+  `..` (agy-reader#8s1e). A path that Linux refused only for a moment is watched
+  where it leads, not where its text points (agy-reader#k8vq), and a store that a
+  second root no longer leads to is free for another watch (agy-reader#czcv).
+- `--watch` on a link that comes to lead to another store waits for that store's
+  lock before it writes there. Before, two watch processes could sync one store
+  at once (agy-reader#1hvz).
 - `export-offline` given only the filename of a background session, from a
   folder entered through a link named `implicit`, exports its steps and
   workspace scope again, as it does with the full path (agy-reader#qvzk).

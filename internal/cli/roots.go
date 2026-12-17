@@ -114,7 +114,7 @@ func watchRoots(explicit, found []string) []string {
 			continue
 		}
 		seen[root] = true
-		if storepath.Unopenable(root) {
+		if storepath.Blocked(path, root) {
 			root = path
 		}
 		roots = append(roots, root)

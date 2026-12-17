@@ -229,3 +229,99 @@ func TestRunLoopOtherNameThatCannotOpenIsIgnored(t *testing.T) {
 	srv.Close()
 	w.ends("after the daemon stopped")
 }
+
+// A root that held a store's lock keeps the watch running when its path comes to lead
+// to a store that it cannot lock, or then to none, as it did when it polled that store
+// without the lock (agy-reader#1hvz). It syncs the store once it can lock it.
+func TestRunLoopMovedRootKeepsWatchRunning(t *testing.T) {
+	store, alias, srv := newAliasedStore(t)
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", srv.URL)
+	owned, unlockable := filepath.Join(t.TempDir(), "owned"), filepath.Join(t.TempDir(), "unlockable")
+	seedPB(t, owned, "conversations", "new", time.Now())
+	if err := os.MkdirAll(filepath.Join(unlockable, watchLockName), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	release := ownStore(t, owned)
+	w := startWatch(t, 50*time.Millisecond, false, alias)
+	waitForSync(t, store, "aaa")
+	move := func(target string) {
+		t.Helper()
+		remove(t, alias)
+		symlinkT(t, target, alias)
+	}
+
+	move(unlockable)
+	waitForWatchFile(t, w.logs, "cannot lock the store at "+alias)
+	w.runsOn("when its root led to a store that cannot be locked")
+	move(owned)
+	waitForWatchFile(t, w.logs, "another watcher owns this store")
+	// The store it left is free for another process.
+	lock, err := acquireWatchLock(store)
+	if err != nil || lock == nil {
+		t.Fatalf("the store that the watch left is still locked: %v", err)
+	}
+	_ = lock.Close()
+	w.runsOn("when its root led to a store of another process")
+	remove(t, alias)
+	w.runsOn("when its root then led to nothing")
+	symlinkT(t, owned, alias)
+	release()
+	waitForSync(t, owned, "new")
+	srv.Close()
+	w.ends("after the daemon stopped")
+}
+
+// The same root does not keep the watch from ending once no daemon answers, whether the
+// store that it leads to cannot be locked or is missing.
+func TestRunLoopMovedRootCanEndAsIdle(t *testing.T) {
+	for _, target := range []string{"unlockable", "missing"} {
+		t.Run(target, func(t *testing.T) {
+			store, alias, srv := newAliasedStore(t)
+			base := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(base, "unlockable", watchLockName), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			w := startWatch(t, 50*time.Millisecond, false, alias)
+			waitForSync(t, store, "aaa")
+			remove(t, alias)
+			symlinkT(t, filepath.Join(base, "unlockable"), alias)
+			waitForWatchFile(t, w.logs, "cannot lock the store at "+alias)
+			if target == "missing" {
+				remove(t, alias)
+			}
+			// Neither place names the daemon, but the one that the root had answers.
+			w.runsOn("while the daemon was up")
+			srv.Close()
+			w.ends("after the daemon stopped")
+		})
+	}
+}
+
+// Two roots that exchange their stores sync both, each under its own lock, with the
+// daemon that they had: neither store here names one.
+func TestRunLoopRootsThatSwapStores(t *testing.T) {
+	store, alias, srv := newAliasedStore(t)
+	other, otherAlias := filepath.Join(t.TempDir(), "other"), filepath.Join(t.TempDir(), "other-alias")
+	seedPB(t, other, "conversations", "bbb", time.Now())
+	advertiseCLIDaemon(t, other, srv.URL)
+	symlinkT(t, other, otherAlias)
+	w := startWatch(t, 50*time.Millisecond, false, alias, otherAlias)
+	waitForSync(t, store, "aaa")
+	waitForSync(t, other, "bbb")
+	remove(t, filepath.Join(store, "cli.log"))
+	remove(t, filepath.Join(other, "cli.log"))
+	remove(t, alias)
+	remove(t, otherAlias)
+	symlinkT(t, other, alias)
+	symlinkT(t, store, otherAlias)
+	w.runsOn("after its roots exchanged their stores")
+	seedPB(t, store, "conversations", "ccc", time.Now())
+	seedPB(t, other, "conversations", "ddd", time.Now())
+	waitForSync(t, store, "ccc")
+	waitForSync(t, other, "ddd")
+	if log := w.log(); strings.Contains(log, "another watcher") {
+		t.Error("the watch waited for its own lock")
+	}
+	srv.Close()
+	w.ends("after the daemon stopped")
+}

@@ -50,15 +50,25 @@ type Watcher struct {
 	Held                   RefusalMemo
 	Verification           *vcache.Cache
 	VerificationSaveFailed bool
-	// given is the path this root was named by. It is resolved again until the
-	// operating system can open it; Root is what it resolved to.
-	given      string
+	// given is the path this root was named by. While pending is set, it is
+	// resolved again on every poll until the operating system can open it; Root is
+	// what it resolved to.
+	given   string
+	pending bool
+	// unopenable is set once the log says that a pending root cannot be opened.
 	unopenable bool
-	// late is set once such a root has opened.
+	// late is set once a pending root has opened.
 	late      bool
 	watchLock *os.File
 	// lockedStore is the folder that Root opened when it took watchLock.
-	lockedStore     os.FileInfo
+	lockedStore os.FileInfo
+	// lockedOnce is set once this root, not a repeat, got a lock of its own. If it
+	// then leads to a store that it cannot lock, that is no error, and the watch ends
+	// as idle only if polling the store would have let it.
+	lockedOnce bool
+	// polled is the store that a poll may write to: the one whose lock this
+	// process holds for it. Without one, as in a single Tick, nothing is checked.
+	polled          os.FileInfo
 	watchRootRecord *os.File
 	// recordedRoot is the path in watchRootRecord.
 	recordedRoot    string
@@ -204,7 +214,7 @@ func (w *Watcher) Tick() (idleExpired bool) {
 	if w.verifier != nil {
 		w.verifier.confirms = w.IdleTimeout > 0
 	}
-	synced, skipped, upToDate, failed, authBlocked := watchTickCachedPolicy(ctx, w.Client, w.Root, w.Logger, &w.ConsecutiveFailures, w.UrlPinned, w.Held, w.Verification, w.verifier, w.AuthBlocked, &refused, w.forbiddenOnly, w.slowCurrent, &confirmed)
+	synced, skipped, upToDate, failed, authBlocked := watchTickCachedPolicy(ctx, w.Client, w.Root, w.Logger, &w.ConsecutiveFailures, w.UrlPinned, w.Held, w.Verification, w.verifier, w.AuthBlocked, &refused, w.forbiddenOnly, w.slowCurrent, &confirmed, newLockedFolder(w.Root, w.polled))
 	w.authRefused = refused
 	if w.Verification != nil {
 		if err := w.Verification.Save(); err != nil {
@@ -340,10 +350,14 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 		if ctx.Err() != nil {
 			break
 		}
+		// Never poll the spelling as given: joined to a file name, its ".." would
+		// be cleaned as text. The path can open by now although it did not when the
+		// caller resolved it (agy-reader#k8vq).
 		given := root
-		if closed := storepath.Resolve(root); storepath.Unopenable(closed) {
-			root = closed
-		}
+		root = storepath.Resolve(root)
+		// A default root over a limit has its own retry (retryableDefaultLockError),
+		// which lets the watch end as idle.
+		pending := storepath.Unopenable(root) || !retryUnwritable && storepath.Blocked(given, root)
 		key, err := storepath.Abs(root)
 		if err != nil {
 			return err
@@ -364,10 +378,13 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 			Logger:      logger,
 			Interval:    interval,
 			IdleTimeout: idleTimeout,
+			pending:     pending && !seen[key],
 			repeat:      seen[key],
 		}
-		seen[key] = true
-		if !w.repeat && !storepath.Unopenable(root) && !w.connect(verifier) {
+		// EvalSymlinks follows more links than the operating system. A path that
+		// does not open must not put another name of its store in reserve.
+		seen[key] = seen[key] || !pending
+		if !w.repeat && !w.pending && !w.connect(verifier) {
 			break
 		}
 		watchers = append(watchers, w)
@@ -393,14 +410,31 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 			// While the path given for this root does not open, there is nothing
 			// to sync or lock. Its idle state is unknown, so it does not end
 			// the watch either.
-			if storepath.Unopenable(w.Root) && (!w.reopen() || !w.connect(verifier)) {
+			if w.pending && (!w.reopen() || !w.connect(verifier)) {
 				allIdleExpired = false
 				continue
+			}
+			if w.watchLock != nil && w.leadsElsewhere() {
+				// Another process may own the store that the path leads to now,
+				// and another watch may want the one it left (agy-reader#1hvz).
+				w.Logger.Printf("watch: %s leads to another store now; its lock is needed before syncing goes on", w.Root)
+				_ = w.giveLock().Close()
+				w.waitingForOwner, w.lockUnwritable = false, false
 			}
 			if w.watchLock == nil {
 				lock, err := acquireWatchLock(w.Root)
 				if err != nil {
 					w.takenOver = false
+				}
+				if err != nil && w.lockedOnce {
+					if !w.lockUnwritable {
+						w.Logger.Printf("watch: cannot lock the store at %s; retrying: %v", w.Root, err)
+					}
+					w.lockUnwritable, w.waitingForOwner = true, false
+					if !w.idleWithoutLock() {
+						allIdleExpired = false
+					}
+					continue
 				}
 				// A root that opened later must not end a watch that has been
 				// syncing the other roots without it.
@@ -435,6 +469,9 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 							w.waitingForOwner = true
 						}
 						take(w)
+						if w.lockedOnce {
+							w.UpdateIdle(false)
+						}
 						allIdleExpired = false
 						continue
 					case holder.repeat:
@@ -450,6 +487,9 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 						w.standingBy = true
 						w.takenOver = false
 						w.waitingForOwner = false
+						if w.lockedOnce {
+							w.UpdateIdle(false)
+						}
 						continue
 					default:
 						// The root that locked the store no longer opens it.
@@ -457,14 +497,21 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 							return false, nil
 						}
 						take(w)
-						if !w.Tick() {
+						if !w.poll(holder) {
 							allIdleExpired = false
 						}
 						continue
 					}
 				}
 				w.standingBy, w.takenOver = false, false
+				w.lockedOnce = true
 				w.holdLock(lock)
+				if lockHolder(watchers, w.Root) != w {
+					// The path changed while its store was being locked.
+					_ = w.giveLock().Close()
+					allIdleExpired = false
+					continue
+				}
 				w.recordRoot(w.Root)
 				w.Logger.Printf("watch: acquired store lock; syncing enabled")
 				// The previous owner may have saved newer reuse entries while
@@ -473,7 +520,7 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 			} else if w.recordedRoot != w.Root && lockHolder(watchers, w.Root) == w {
 				w.recordRoot(w.Root)
 			}
-			if !w.Tick() {
+			if !w.poll(w) {
 				allIdleExpired = false
 			}
 		}
@@ -488,13 +535,14 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 			if !w.repeat {
 				continue
 			}
+			if w.watchLock != nil && (w.leadsElsewhere() || lockHolder(watchers, w.Root) != w) {
+				// Its path leads to another store now, or to none. Another process
+				// can sync the one it left (agy-reader#czcv).
+				_ = w.giveLock().Close()
+			}
 			if _, err := os.Stat(w.Root); err != nil || syncedHere(w.Root, watchers, taken) {
 				w.takenOver, w.waitingForOwner = false, false
 				continue
-			}
-			if w.watchLock != nil && lockHolder(watchers, w.Root) != w {
-				// Its path leads to another store now.
-				_ = w.giveLock().Close()
 			}
 			holder := w
 			if w.watchLock == nil {
@@ -510,6 +558,12 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 				w.lockUnwritable = false
 				if lock != nil {
 					w.holdLock(lock)
+					if lockHolder(watchers, w.Root) != w {
+						// The path changed while its store was being locked.
+						_ = w.giveLock().Close()
+						allIdleExpired = false
+						continue
+					}
 				} else if holder = lockHolder(watchers, w.Root); holder == nil {
 					if !w.waitingForOwner {
 						w.Logger.Printf("watch: another watcher owns this store; waiting for it to exit")
@@ -524,7 +578,7 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 				return false, nil
 			}
 			take(w)
-			if !w.Tick() {
+			if !w.poll(holder) {
 				allIdleExpired = false
 			}
 		}
@@ -601,12 +655,13 @@ func (w *Watcher) connect(verifier verifierConfig) bool {
 // reopen resolves the path given for a root that could not be opened, as the
 // operating system would open it now, and reports whether it can. Once it can,
 // Root stays what it resolved to, as for a root that opens at the start. While it
-// cannot, the log says so once (agy-reader#2es1).
+// cannot, the log says so once (agy-reader#2es1). A ".." that can be applied is not
+// enough: the store after it can still be missing (agy-reader#8s1e).
 func (w *Watcher) reopen() bool {
 	root := filepath.Clean(storepath.Resolve(w.given))
-	if !storepath.Unopenable(root) {
+	if _, err := os.Stat(root); err == nil {
 		w.Root = root
-		w.late = true
+		w.pending, w.late = false, true
 		return true
 	}
 	if w.unopenable {
@@ -630,6 +685,65 @@ func (w *Watcher) reopen() bool {
 func (w *Watcher) holdLock(lock *os.File) {
 	w.watchLock = lock
 	w.lockedStore, _ = os.Stat(w.Root)
+}
+
+// leadsElsewhere reports whether the path of w, which holds a lock, opens a store
+// other than the locked one. A path that opens nothing does not: w keeps the lock for
+// when it opens again.
+func (w *Watcher) leadsElsewhere() bool {
+	store, err := os.Stat(w.Root)
+	return err == nil && !os.SameFile(store, w.lockedStore)
+}
+
+// poll runs a Tick of w under the lock of holder.
+func (w *Watcher) poll(holder *Watcher) (idleExpired bool) {
+	w.polled = holder.lockedStore
+	return w.Tick()
+}
+
+// lockedFolder is the store whose lock a poll runs under. The root can come to lead
+// to another store while the poll waits for a daemon, and another process may own that
+// one. The methods of a nil *lockedFolder check and change nothing.
+type lockedFolder struct {
+	root  string
+	store os.FileInfo
+	// path is the store without links, if known. Writing there cannot follow a
+	// link that changes between the check and the write.
+	path string
+}
+
+func newLockedFolder(root string, store os.FileInfo) *lockedFolder {
+	if store == nil {
+		return nil
+	}
+	f := &lockedFolder{root: root, store: store}
+	if path, err := filepath.EvalSymlinks(root); err == nil {
+		if info, err := os.Stat(path); err == nil && os.SameFile(info, store) {
+			f.path = path
+		}
+	}
+	return f
+}
+
+// open reports whether the root leads to the locked store now.
+func (f *lockedFolder) open() bool {
+	if f == nil {
+		return true
+	}
+	store, err := os.Stat(f.root)
+	return err == nil && os.SameFile(store, f.store)
+}
+
+// inside returns path, which is below the root, as a path below the locked store.
+func (f *lockedFolder) inside(path string) string {
+	if f == nil || f.path == "" {
+		return path
+	}
+	rel, err := filepath.Rel(f.root, path)
+	if err != nil {
+		return path
+	}
+	return filepath.Join(f.path, rel)
 }
 
 // recordRoot publishes root as the path polled under the lock that w holds.
@@ -658,13 +772,20 @@ func (w *Watcher) giveLock() *os.File {
 
 // takeOver prepares w to sync the store that it opens under the lock of holder,
 // which keeps the lock for when its own path opens the store again. Nothing from
-// an earlier turn is kept: the daemon and the sidecars can have changed since. It
+// an earlier turn is kept: the daemon and the sidecars can have changed since. Only a
+// root that had a lock of its own keeps its daemon, as when it gets the next lock. It
 // returns false if the watch was told to stop meanwhile.
 func (w *Watcher) takeOver(holder *Watcher, verifier verifierConfig) bool {
 	if holder.recordedRoot != w.Root {
 		holder.recordRoot(w.Root)
 	}
 	if w.takenOver {
+		return true
+	}
+	if w.lockedOnce {
+		w.takenOver = true
+		w.Verification = vcache.New(w.Root)
+		w.Logger.Printf("watch: no other root opens this store now; syncing it here")
 		return true
 	}
 	*w = Watcher{
@@ -692,8 +813,8 @@ func (w *Watcher) takeOver(holder *Watcher, verifier verifierConfig) bool {
 }
 
 // syncedHere reports whether this process syncs, or waits for, the store that root
-// opens under another of its names: one that has a lock and opens the store now,
-// or one of taken. A root that has a lock syncs whatever its path opens.
+// opens under another of its names: one that has its lock and opens it now, or one
+// of taken.
 func syncedHere(root string, watchers []*Watcher, taken []os.FileInfo) bool {
 	store, err := os.Stat(root)
 	if err != nil {
@@ -701,6 +822,9 @@ func syncedHere(root string, watchers []*Watcher, taken []os.FileInfo) bool {
 	}
 	for _, w := range watchers {
 		if w.watchLock == nil || w.repeat {
+			continue
+		}
+		if !os.SameFile(store, w.lockedStore) {
 			continue
 		}
 		if polled, err := os.Stat(w.Root); err == nil && os.SameFile(store, polled) {
@@ -770,6 +894,26 @@ func (w *Watcher) idleWhileLockUnwritable() bool {
 	return w.UpdateIdle(err != nil)
 }
 
+// idleWithoutLock counts a poll of a root that had a lock and cannot get the one of
+// the store that it leads to now. The root is idle only when a poll of that store
+// surely were: the store can be listed, and no daemon answers that could serve it.
+func (w *Watcher) idleWithoutLock() bool {
+	if w.IdleTimeout <= 0 {
+		return false
+	}
+	answers := func(conn discovery.Connection) bool {
+		client := session.NewDaemonClient(w.Root, conn)
+		// Through a proxy only a request with the credential could tell.
+		return conn.BaseURL != "" && (daemon.ClientProxied(client) || daemon.ReachesDaemon(w.Ctx, client) == nil)
+	}
+	_, err := discovery.ListConversationFiles(w.Root)
+	idle := discovery.ListProblem(err) == nil && w.verifier == nil && !answers(discovery.Connection{BaseURL: w.BaseURL})
+	if idle && !w.UrlPinned {
+		idle = !slices.ContainsFunc(discoverRecoveryConnections(w.Ctx, w.Root), answers)
+	}
+	return w.Ctx.Err() == nil && w.UpdateIdle(idle)
+}
+
 func RediscoverDaemonConnection(root, current string, logger *log.Logger) (discovery.Connection, bool) {
 	return RediscoverDaemonConnectionContext(context.Background(), root, current, logger)
 }
@@ -816,7 +960,7 @@ func WatchTickPolicy(ctx context.Context, client *daemon.Client, root string, lo
 }
 
 func WatchTickCachedPolicy(ctx context.Context, client *daemon.Client, root string, logger *log.Logger, consecutiveFailures *int, pinned bool, held RefusalMemo, verified *vcache.Cache) (synced, skipped, upToDate, failed int, authBlocked bool) {
-	return watchTickCachedPolicy(ctx, client, root, logger, consecutiveFailures, pinned, held, verified, nil, false, nil, nil, nil, nil)
+	return watchTickCachedPolicy(ctx, client, root, logger, consecutiveFailures, pinned, held, verified, nil, false, nil, nil, nil, nil, nil)
 }
 
 // watchTickCachedPolicy runs one poll of root. priorAuthBlocked says the
@@ -873,7 +1017,11 @@ func WatchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 // a refused connection gets the main loop's listing check after the pass, so a
 // listing that answers shows the credential works, as before grsx
 // (agy-reader#y1s1).
-func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root string, logger *log.Logger, consecutiveFailures *int, pinned bool, held RefusalMemo, verified *vcache.Cache, verifier *copyVerifier, priorAuthBlocked bool, authRefused *bool, forbidden forbiddenOnly, slow slowCurrent, confirmed *int) (synced, skipped, upToDate, failed int, authBlocked bool) {
+//
+// locked is the store that root has to lead to while the poll runs. The poll stops
+// when it no longer does, which says nothing about the daemon, and writes only to that
+// store (agy-reader#1hvz).
+func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root string, logger *log.Logger, consecutiveFailures *int, pinned bool, held RefusalMemo, verified *vcache.Cache, verifier *copyVerifier, priorAuthBlocked bool, authRefused *bool, forbidden forbiddenOnly, slow slowCurrent, confirmed *int, locked *lockedFolder) (synced, skipped, upToDate, failed int, authBlocked bool) {
 	authBlocked = priorAuthBlocked
 	confirmedSlow := 0
 	// verifiedSlow counts confirmations by the isolated verifier. Like
@@ -906,8 +1054,18 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		*consecutiveFailures = 0
 		return
 	}
+	// stopped ends a poll whose root no longer leads to the locked store. What it
+	// learned does not count toward the idle timeout, as for an unreadable store.
+	stopped := func() bool {
+		if locked.open() {
+			return false
+		}
+		logger.Printf("watch: %s stopped leading to the locked store; ending this poll", root)
+		*consecutiveFailures = 0
+		return true
+	}
 	defer func() {
-		if synced == 0 {
+		if synced == 0 || !locked.open() {
 			return
 		}
 		// A link added to a sidecar this watcher wrote leaves it this
@@ -916,10 +1074,10 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		own := map[string]discovery.Session{}
 		for _, s := range sessions {
 			if verified.OwnsSidecar(s) {
-				own[filepath.Clean(s.SidecarPath)] = s
+				own[filepath.Clean(locked.inside(s.SidecarPath))] = s
 			}
 		}
-		report, err := ReconcileParentLinks(filepath.Join(root, "conversations"), logger.Writer())
+		report, err := ReconcileParentLinks(locked.inside(filepath.Join(root, "conversations")), logger.Writer())
 		for _, path := range report.StampedPaths {
 			if s, ok := own[filepath.Clean(path)]; ok {
 				verified.RecordWrite(s)
@@ -1102,7 +1260,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 	}
 
 	for i, s := range sessions {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || stopped() {
 			return
 		}
 		early := false
@@ -1161,6 +1319,9 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 				fetchCtx = session.SkipEarlyCopyCheck(ctx)
 			}
 			traj, from, own, err = session.FetchCandidatesContext(fetchCtx, client, root, s, pinned, discoverRecoveryConnections)
+			if stopped() {
+				return
+			}
 		}
 		// answer is what the endpoint and credential in key got for this
 		// fetch, carrying its reply evidence (daemon.Served). A standalone
@@ -1216,7 +1377,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		captureFailed := false
 		var refusal *session.CompletenessError
 		if errors.As(err, &refusal) && refusal.CaptureID != "" && !cache.Exists(s.SidecarPath) {
-			err = captureRefusal(ctx, client, s, refusal, logger)
+			err = captureRefusal(ctx, client, s, refusal, locked.inside(s.SidecarPath), logger)
 			captureFailed = !errors.Is(err, refusal)
 			if !daemon.Served(answer) {
 				// The capture's own requests are evidence too.
@@ -1319,11 +1480,11 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			continue
 		}
 		tickHadSuccess = true
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || stopped() {
 			return
 		}
 		ours := verified.OwnsSidecar(s)
-		replaced, err := cache.ReplaceVerified(s.SidecarPath, traj, s.ModTime)
+		replaced, err := cache.ReplaceVerified(locked.inside(s.SidecarPath), traj, s.ModTime)
 		if err != nil {
 			logger.Printf("watch: write sidecar %s failed: %v", s.SidecarPath, err)
 			failed++
@@ -1413,8 +1574,8 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 // still records its reason and releases the hold on a profile or source change.
 // Its own requests keep their reply evidence: an error, or the returned
 // refusal, is marked daemon.ErrCredentialAccepted when one of their replies
-// carried the conversation.
-func captureRefusal(ctx context.Context, client *daemon.Client, s discovery.Session, refusal *session.CompletenessError, logger *log.Logger) (err error) {
+// carried the conversation. sidecar is the path to save to.
+func captureRefusal(ctx context.Context, client *daemon.Client, s discovery.Session, refusal *session.CompletenessError, sidecar string, logger *log.Logger) (err error) {
 	ctx, evidence := daemon.WithReplyEvidence(ctx)
 	defer func() { err = evidence.Mark(err) }()
 	t := refusal.Presentation
@@ -1437,7 +1598,7 @@ func captureRefusal(ctx context.Context, client *daemon.Client, s discovery.Sess
 	if !sameShape && (err != nil || after.Digest != refusal.SourceDigest) {
 		return session.Unverified(completeness.Incomplete, "persisted source changed during fetch")
 	}
-	saved, err := cache.Capture(s.SidecarPath, t, refusal.CaptureID, refusal.Result.Reason, s.ModTime)
+	saved, err := cache.Capture(sidecar, t, refusal.CaptureID, refusal.Result.Reason, s.ModTime)
 	if err != nil {
 		return err
 	}

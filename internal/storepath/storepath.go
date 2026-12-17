@@ -116,6 +116,15 @@ func Unopenable(path string) bool {
 	})
 }
 
+// Blocked reports whether the operating system cannot open path, which has a "..",
+// for one of the reasons that Resolve marks: it cannot apply a "..", or the path is
+// over a limit. resolved is the result of Resolve(path). It can have no mark for a
+// limit, because names after the last ".." that are over it on their own are kept
+// (agy-reader#698w).
+func Blocked(path, resolved string) bool {
+	return Unopenable(resolved) || hasParent(path) && limitOf(path) != ""
+}
+
 // LimitError returns the error of looking up the path that resolved to path, if
 // the operating system refuses it for its number of links or its length. The
 // resolved path itself only looks missing. It is nil for any other path.
@@ -170,6 +179,10 @@ func elements(path string) []string {
 	return strings.FieldsFunc(path, func(r rune) bool { return r == filepath.Separator })
 }
 
+// StatParent looks up the folder that a ".." leads to. Only tests replace it, for a
+// lookup that fails once: no real one can be made to (agy-reader#k8vq).
+var StatParent = os.Stat
+
 type resolver struct {
 	links int
 	// stopped is set once the operating system cannot apply a "..".
@@ -200,7 +213,7 @@ func (r *resolver) parent(dir string) string {
 			return filepath.Join(dir, "..")
 		}
 		up := dir + string(filepath.Separator) + ".."
-		if _, err := os.Stat(up); err != nil {
+		if _, err := StatParent(up); err != nil {
 			r.stopped = true
 			break
 		}
