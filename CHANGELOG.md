@@ -35,6 +35,9 @@
 
 ### Fixed
 
+- `export-offline ../chat.pb` reads a legacy `.pb` session even when its own absolute path is
+  over Linux's 4,096-byte limit, by opening it relative to the working directory. Before, it
+  failed with "file name too long" (agy-reader#k0nt).
 - A relocated IDE store is still the IDE store when a link inside it goes up to `~/.gemini`
   and names the store's folder again, such as `conversations` linked to `../moved/live`.
   Before, a root that led there by `antigravity/conversations/..` was read as a CLI store

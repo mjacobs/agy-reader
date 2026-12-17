@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/mjacobs/agy-reader/internal/storepath"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -130,5 +131,49 @@ func TestReadOfflineSnapshotFromVeryDeepWorkingDirectory(t *testing.T) {
 		if _, err := ReadOfflineSnapshot(t.Context(), path); err != nil {
 			t.Errorf("$PWD of %d bytes: %v", len(pwd), err)
 		}
+	}
+}
+
+// TestReadOfflineSnapshotWhenTheSessionsOwnPathIsTooLong is agy-reader#k0nt: the
+// session is reached by "../chat.pb", but its own absolute spelling is over 4,096
+// bytes, so no absolute path opens it. It is opened relative to the working directory.
+func TestReadOfflineSnapshotWhenTheSessionsOwnPathIsTooLong(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the 4,096-byte path limit is Linux's")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := proto.Marshal(testfixture.Message(t, "gemini_coder.Trajectory", []byte(legacyFixture)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const depth = 22
+	name := strings.Repeat("d", 200)
+	t.Chdir(base) // and back, afterwards
+	for i := range depth {
+		if i == depth-1 {
+			// The session sits one level above the working directory.
+			testfixture.LegacyBytes(t, "chat.pb", raw)
+		}
+		if err := os.Mkdir(name, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := syscall.Getwd(); err == nil {
+		t.Skip("this host returns a working directory of 4,200 bytes")
+	}
+	t.Setenv("PWD", "")
+	os.Unsetenv("PWD")
+	if _, err := ReadOfflineSnapshot(t.Context(), "../chat.pb"); err != nil {
+		t.Errorf("ReadOfflineSnapshot: %v", err)
+	}
+	// export-offline resolves the name first, then reads it.
+	if _, err := ReadSelectedOfflineSnapshot(t.Context(), storepath.Resolve("../chat.pb")); err != nil {
+		t.Errorf("ReadSelectedOfflineSnapshot: %v", err)
 	}
 }

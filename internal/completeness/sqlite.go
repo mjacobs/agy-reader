@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -74,7 +75,14 @@ func ReadOfflineSnapshot(ctx context.Context, path string) (*Snapshot, error) {
 		if err != nil {
 			return nil, err
 		}
-		return readLegacyFile(ctx, absolute, filepath.Base(filepath.Dir(absolute)) == "implicit")
+		// The absolute spelling says which folder holds the session. When it is over
+		// the system's length limit no path of that form opens the file, so open it
+		// as it was given, relative to the working directory (agy-reader#k0nt).
+		source := absolute
+		if _, err := os.Stat(absolute); errors.Is(err, syscall.ENAMETOOLONG) {
+			source = path
+		}
+		return readLegacyFile(ctx, source, filepath.Base(filepath.Dir(absolute)) == "implicit")
 	}
 	return readBoundedSnapshot(ctx, path)
 }
