@@ -92,6 +92,46 @@ func TestCacheRestartAndIndependentCheck(t *testing.T) {
 	}
 }
 
+// Version 2 could persist checks made in the same filesystem clock tick
+// as a change. Even matching legacy metadata must not skip fresh verification.
+func TestCacheVersion2RequiresFreshVerification(t *testing.T) {
+	dir, session, c := dummyFixture(t)
+	files, ok := Fingerprint(session)
+	if !ok {
+		t.Fatal("fixture fingerprint unavailable")
+	}
+	now := time.Unix(0, max(files.Source.Ctime, files.Sidecar.Ctime))
+	if Settled(files, now) {
+		t.Fatal("fixture unexpectedly settled at the historical check time")
+	}
+	disk := DiskCache{
+		// Keep other identity fields compatible to isolate the version gate.
+		Version: 2, Profile: cacheProfile, Boot: c.boot, Root: c.root,
+		Entries: map[string]Entry{session.PBPath: {Files: files, CheckedAt: now}},
+	}
+	raw, err := json.Marshal(disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := Open(dir, filepath.Dir(filepath.Dir(c.path)), c.boot)
+	restarted.SetNow(func() time.Time { return now.Add(time.Second) })
+	called := false
+	stale, reason := restarted.IsStale(session, func(discovery.Session) (bool, string) {
+		called = true
+		return true, "fixture requires fresh verification"
+	})
+	if !called || !stale || reason != "fixture requires fresh verification" {
+		t.Fatalf("legacy entry bypassed verification: called=%v stale=%v reason=%q", called, stale, reason)
+	}
+}
+
 func TestCacheInvalidation(t *testing.T) {
 	for _, action := range []string{"same-size-preserved-mtime", "atomic-replacement", "missing-sidecar", "expiry", "clock-backwards"} {
 		t.Run(action, func(t *testing.T) {

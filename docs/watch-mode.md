@@ -56,7 +56,10 @@ directory (verified against the lock before use) and refuses symlinks inside the
 that point outside it (such as an external `conversations` link). A link that changes
 while the poll runs cannot send a write to another store—even when the store's link-free
 path is too long for the system (Linux refuses 4,096 bytes, as for a store of 4,029
-bytes or more with UUID sidecars, or about 4,080 bytes behind a short link).
+bytes or more with UUID sidecars, or about 4,080 bytes behind a short link). That
+deep-store protection covers legacy `.pb` sources and sidecar writes; SQLite `.db`
+sources still need their resolved database path to fit the system limit so SQLite can
+open them.
 
 The parent-link pass after syncing also stays strictly inside a handle opened on the
 locked store's `conversations` folder (refusing external symlinks there too), and runs

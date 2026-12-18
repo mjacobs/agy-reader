@@ -10,14 +10,15 @@ if descriptor_pb2 is not None:
     import agy_proto_snapshot as snapshots
     import generate_sources1532 as generator
     import generate_config160
+    import generate_reads161
 
 
 @unittest.skipIf(descriptor_pb2 is None, "google.protobuf is not installed")
 class Sources1532(unittest.TestCase):
     def test_declarations_match_the_release(self):
-        production = generate_config160.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz"))
+        production = generate_config160.strip(generate_reads161.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz")))
         current = snapshots.schema_model(production)
-        stripped = generator.strip(generate_config160.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz")))
+        stripped = generator.strip(generate_config160.strip(generate_reads161.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz"))))
         previous = snapshots.schema_model(stripped)
         release = snapshots.schema_model(snapshots.load_set(generator.SNAPSHOT))
 

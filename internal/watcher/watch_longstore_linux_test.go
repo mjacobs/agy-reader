@@ -2,10 +2,13 @@ package watcher
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +18,7 @@ import (
 
 	"github.com/mjacobs/agy-reader/internal/cache"
 	"github.com/mjacobs/agy-reader/internal/daemon"
+	"github.com/mjacobs/agy-reader/internal/testfixture"
 )
 
 // Linux refuses a path of 4,096 bytes or more, whatever its parts. These tests make
@@ -833,5 +837,276 @@ func TestWatchTickZ1q6SwappedConversationsLinkLeavesOtherStoreUntouched(t *testi
 				t.Fatalf("expected no sidecar in dataA, got err=%v", err)
 			}
 		})
+	}
+}
+
+type syncNotifyWriter struct {
+	buf     *bytes.Buffer
+	needle  string
+	fired   bool
+	onMatch func()
+}
+
+func (w *syncNotifyWriter) Write(p []byte) (int, error) {
+	n, err := w.buf.Write(p)
+	if !w.fired && strings.Contains(w.buf.String(), w.needle) {
+		w.fired = true
+		w.onMatch()
+	}
+	return n, err
+}
+
+// agy-reader#yf6x (rv-ryc1.1): when conversations is an internal relative symlink
+// retargeted old -> new mid-poll between two syncs, openSubdir must drop its stale
+// cached handle so the second sidecar is published in new rather than old.
+func TestWatchTickRvRyc1RetargetedConversationsLinkPublishesToNewFolder(t *testing.T) {
+	const (
+		firstID  = "11111111-1111-4111-8111-111111111111"
+		secondID = "22222222-2222-4222-8222-222222222222"
+	)
+	seedDBWithText := func(t *testing.T, dir, id, msg string, mtime time.Time) {
+		t.Helper()
+		dbPath := filepath.Join(dir, id+".db")
+		raw := []byte(`{"cascadeId":"` + id + `","steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"` + msg + `"},"metadata":{}}],"metadata":{}}`)
+		testfixture.Source(t, dbPath, raw)
+		if err := os.Chtimes(dbPath, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	serveReplies := func(t *testing.T, replies map[string]string) *httptest.Server {
+		t.Helper()
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/LoadTrajectory"):
+				_, _ = w.Write([]byte(`{}`))
+			case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory"):
+				var req daemon.GetCascadeTrajectoryRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Errorf("decode request: %v", err)
+					return
+				}
+				msg, ok := replies[req.CascadeID]
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				resp := daemon.GetCascadeTrajectoryResponse{
+					Trajectory: daemon.Trajectory{
+						CascadeID: req.CascadeID,
+						Steps: []daemon.Step{
+							{Type: "CORTEX_STEP_TYPE_USER_INPUT", UserInput: &daemon.UserInput{UserResponse: msg}},
+						},
+					},
+				}
+				if err := json.NewEncoder(w).Encode(resp); err != nil {
+					t.Errorf("encode response: %v", err)
+				}
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+	}
+
+	t.Run("beforeWriteSidecarHook retargets conversations mid-poll", func(t *testing.T) {
+		store := filepath.Join(physicalTempDir(t), "store")
+		oldDir := filepath.Join(store, "old")
+		newDir := filepath.Join(store, "new")
+		for _, dir := range []string{oldDir, newDir} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		convLink := filepath.Join(store, "conversations")
+		symlinkT(t, "old", convLink)
+
+		now := time.Now()
+		seedDB(t, store, "old", firstID, now.Add(-10*time.Minute), time.Time{})
+		seedDB(t, store, "old", secondID, now.Add(-20*time.Minute), time.Time{})
+		seedDB(t, store, "new", secondID, now.Add(-20*time.Minute), time.Time{})
+
+		srv := fakeDaemon(t, nil)
+		defer srv.Close()
+		info, err := os.Stat(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		origHook := beforeWriteSidecarHook
+		t.Cleanup(func() { beforeWriteSidecarHook = origHook })
+		swapped := false
+		beforeWriteSidecarHook = func(sidecarPath string) {
+			if strings.HasSuffix(sidecarPath, secondID+".trajectory.json") {
+				swapped = true
+				repointAlias(t, "new", convLink)
+			}
+		}
+
+		var logs bytes.Buffer
+		w := &Watcher{
+			Ctx:       t.Context(),
+			Root:      store,
+			BaseURL:   srv.URL,
+			Client:    daemon.NewClient(srv.URL),
+			Logger:    log.New(&logs, "", 0),
+			Interval:  time.Second,
+			UrlPinned: true,
+			polled:    info,
+		}
+		w.Tick()
+
+		if !swapped {
+			t.Fatal("beforeWriteSidecarHook did not fire for second conversation")
+		}
+		if _, err := os.Stat(filepath.Join(oldDir, secondID+".trajectory.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected no second sidecar in old folder, got err=%v\nlogs:\n%s", err, logs.String())
+		}
+		if _, err := os.Stat(filepath.Join(newDir, secondID+".trajectory.json")); err != nil {
+			t.Fatalf("expected second sidecar in new folder: %v\nlogs:\n%s", err, logs.String())
+		}
+	})
+
+	t.Run("retargeted between syncs with distinct second database", func(t *testing.T) {
+		store := filepath.Join(physicalTempDir(t), "store")
+		oldDir := filepath.Join(store, "old")
+		newDir := filepath.Join(store, "new")
+		for _, dir := range []string{oldDir, newDir} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		convLink := filepath.Join(store, "conversations")
+		symlinkT(t, "old", convLink)
+
+		now := time.Now()
+		seedDBWithText(t, oldDir, firstID, "old-1", now.Add(-10*time.Minute))
+		seedDBWithText(t, oldDir, secondID, "old-2", now.Add(-20*time.Minute))
+		seedDBWithText(t, newDir, secondID, "new-2", now.Add(-20*time.Minute))
+
+		srv := serveReplies(t, map[string]string{
+			firstID:  "old-1",
+			secondID: "new-2",
+		})
+		defer srv.Close()
+		info, err := os.Stat(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		origHook := beforeWriteSidecarHook
+		t.Cleanup(func() { beforeWriteSidecarHook = origHook })
+		wroteSecond := false
+		beforeWriteSidecarHook = func(sidecarPath string) {
+			if strings.HasSuffix(sidecarPath, secondID+".trajectory.json") {
+				wroteSecond = true
+			}
+		}
+
+		var logs bytes.Buffer
+		lw := &syncNotifyWriter{
+			buf:    &logs,
+			needle: "synced " + firstID,
+			onMatch: func() {
+				repointAlias(t, "new", convLink)
+			},
+		}
+		w := &Watcher{
+			Ctx:       t.Context(),
+			Root:      store,
+			BaseURL:   srv.URL,
+			Client:    daemon.NewClient(srv.URL),
+			Logger:    log.New(lw, "", 0),
+			Interval:  time.Second,
+			UrlPinned: true,
+			polled:    info,
+		}
+		w.Tick()
+
+		if !lw.fired {
+			t.Fatalf("did not observe first sync in logs:\n%s", logs.String())
+		}
+		if !wroteSecond {
+			t.Fatalf("beforeWriteSidecarHook did not fire for second conversation:\n%s", logs.String())
+		}
+		if _, err := os.Stat(filepath.Join(oldDir, secondID+".trajectory.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected no second sidecar in old folder, got err=%v\nlogs:\n%s", err, logs.String())
+		}
+		traj, err := cache.Read(filepath.Join(newDir, secondID+".trajectory.json"))
+		if err != nil {
+			t.Fatalf("expected second sidecar in new folder: %v\nlogs:\n%s", err, logs.String())
+		}
+		if len(traj.Steps) != 1 || traj.Steps[0].UserInput == nil || traj.Steps[0].UserInput.UserResponse != "new-2" {
+			t.Fatalf("unexpected second sidecar payload: %+v", traj.Steps)
+		}
+	})
+}
+
+// agy-reader#yf6x (rv-ryc1.2): when store A's conversations folder is renamed into locked
+// store B between two syncs in one poll, openSubdir must drop its cached handle rather than
+// continuing to write into B/conversations.
+func TestWatchTickRvRyc1RenamedConversationsLeavesOtherStoreUntouched(t *testing.T) {
+	const (
+		firstID  = "11111111-1111-4111-8111-111111111111"
+		secondID = "22222222-2222-4222-8222-222222222222"
+	)
+	base := physicalTempDir(t)
+	storeA := filepath.Join(base, "storeA")
+	storeB := filepath.Join(base, "storeB")
+	convA := filepath.Join(storeA, "conversations")
+	convB := filepath.Join(storeB, "conversations")
+	for _, dir := range []string{convA, storeB} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	releaseB := ownStore(t, storeB)
+	defer releaseB()
+
+	now := time.Now()
+	seedPB(t, storeA, "conversations", firstID, now.Add(-10*time.Minute))
+	seedPB(t, storeA, "conversations", secondID, now.Add(-20*time.Minute))
+
+	srv := fakeDaemon(t, nil)
+	defer srv.Close()
+	infoA, err := os.Stat(storeA)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origHook := beforeWriteSidecarHook
+	t.Cleanup(func() { beforeWriteSidecarHook = origHook })
+	renamed := false
+	var wantB map[string][]byte
+	beforeWriteSidecarHook = func(sidecarPath string) {
+		if strings.HasSuffix(sidecarPath, secondID+".trajectory.json") {
+			renamed = true
+			if err := os.Rename(convA, convB); err != nil {
+				t.Fatal(err)
+			}
+			wantB = snapshotDir(t, convB)
+		}
+	}
+
+	var logs bytes.Buffer
+	w := &Watcher{
+		Ctx:       t.Context(),
+		Root:      storeA,
+		BaseURL:   srv.URL,
+		Client:    daemon.NewClient(srv.URL),
+		Logger:    log.New(&logs, "", 0),
+		Interval:  time.Second,
+		UrlPinned: true,
+		polled:    infoA,
+	}
+	w.Tick()
+
+	if !renamed {
+		t.Fatal("beforeWriteSidecarHook did not fire for second conversation")
+	}
+	if !strings.Contains(logs.String(), "write sidecar") {
+		t.Fatalf("expected write sidecar failure after renaming conversations away, got logs:\n%s", logs.String())
+	}
+	assertDirUnchanged(t, convB, wantB)
+	if _, err := os.Stat(filepath.Join(convB, secondID+".trajectory.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected no second sidecar written into store B, got err=%v", err)
 	}
 }

@@ -493,6 +493,18 @@ OVERLAY_CHAIN: tuple[OverlayStep, ...] = (
         compressed_sha256="db1438b7e60e7d18d80840c38d78429b3c10cff8238516e077bf80c1e688908e",
         compressed_bytes=147914,
     ),
+    OverlayStep(
+        name="reads161",
+        module_name="generate_reads161",
+        snapshot_path="artifacts/proto-snapshots/agy-1.6.1-93a2c733b736/closure.protoset",
+        snapshot_kind="protoset",
+        snapshot_sha256="c1ff32e1a3bf59a121af6976dede44a55756a334b55432dcdbd3ac7d166050bf",
+        binary_sha256=None,
+        base_raw_sha256="7614521a9ee6cd244cfc16ea28b7ef9d8a5caa9e98a5af893977993cebff4503",
+        raw_sha256="432b46fcf2fac4037bc80126650c6d72158ce7705924468ea0bd5ea0136f92c0",
+        compressed_sha256="1c0fecaf10fc7ba92ec2193b0ab07c8e64ce0831e01ce87b83f6745eb1b55c96",
+        compressed_bytes=148022,
+    ),
 )
 
 
@@ -712,7 +724,7 @@ def strip_step(step: OverlayStep, bundle, *, base_bundle=None):
     if step.name == "steps1516":
         module = importlib.import_module(step.module_name)
         stripped = module.strip(stripped, base_bundle)
-    elif step.name in ("tools158", "workflow159", "schedule1510", "policy1510", "refs1511", "features1513", "config1514", "snapshot1515", "config1517", "subagents1518", "search1518", "messages1519", "ide236", "safety1523", "scope1524", "media1524", "conversion1525", "desktop2401", "sources1532", "config160"):
+    elif step.name in ("tools158", "workflow159", "schedule1510", "policy1510", "refs1511", "features1513", "config1514", "snapshot1515", "config1517", "subagents1518", "search1518", "messages1519", "ide236", "safety1523", "scope1524", "media1524", "conversion1525", "desktop2401", "sources1532", "config160", "reads161"):
         module = importlib.import_module(step.module_name)
         stripped = module.strip(stripped)
     elif step.name in _STRIPPERS:

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/url"
@@ -704,6 +705,7 @@ func (w *Watcher) poll(holder *Watcher) (idleExpired bool) {
 // Test seams for deterministic symlink-swap reproduction in watcher tests.
 var (
 	beforeWriteSidecarHook      func(sidecarPath string)
+	beforeCaptureSidecarHook    func(sidecarPath string)
 	beforeParentLinkResolveHook func()
 )
 
@@ -779,11 +781,6 @@ func (f *lockedFolder) open() bool {
 }
 
 func (f *lockedFolder) openSubdir(relDir string) (*os.Root, error) {
-	if f.subdirs != nil {
-		if sub, ok := f.subdirs[relDir]; ok {
-			return sub, nil
-		}
-	}
 	if f.dir == nil && f.path != "" {
 		if r, err := os.OpenRoot(f.path); err == nil {
 			if info, err := r.Stat("."); err == nil && os.SameFile(info, f.store) {
@@ -798,6 +795,19 @@ func (f *lockedFolder) openSubdir(relDir string) (*os.Root, error) {
 	}
 	if relDir == "." {
 		return f.dir, nil
+	}
+	if f.subdirs != nil {
+		if sub, ok := f.subdirs[relDir]; ok {
+			// Re-verify cached handles against f.dir so a mid-poll symlink retarget
+			// or directory rename out of the locked store is not reused (agy-reader#yf6x).
+			dirInfo, dirErr := f.dir.Stat(relDir)
+			subInfo, subErr := sub.Stat(".")
+			if dirErr == nil && subErr == nil && os.SameFile(dirInfo, subInfo) {
+				return sub, nil
+			}
+			_ = sub.Close()
+			delete(f.subdirs, relDir)
+		}
 	}
 	sub, err := f.dir.OpenRoot(relDir)
 	if err != nil {
@@ -885,13 +895,91 @@ func (f *lockedFolder) replaceVerified(sidecarPath string, traj *daemon.Trajecto
 	return cache.ReplaceVerifiedIn(sub, name, traj, verifiedAt)
 }
 
-func (f *lockedFolder) capture(sidecarPath string, traj *daemon.Trajectory, id, reason string, stamp time.Time) (bool, error) {
+type captureSource struct {
+	pbPath   string
+	dirInfo  os.FileInfo
+	fileInfo os.FileInfo
+}
+
+func (f *lockedFolder) statSource(pbPath string) (dirInfo, fileInfo os.FileInfo, err error) {
+	if pbPath == "" {
+		return nil, nil, nil
+	}
 	if f == nil {
+		dirInfo, err = os.Stat(filepath.Dir(pbPath))
+		if err != nil {
+			return nil, nil, err
+		}
+		fileInfo, err = os.Stat(pbPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		return dirInfo, fileInfo, nil
+	}
+	sub, name, err := f.subdirFor(pbPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	dirInfo, err = sub.Stat(".")
+	if err != nil {
+		return nil, nil, err
+	}
+	fileInfo, err = sub.Stat(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	return dirInfo, fileInfo, nil
+}
+
+func verifyCapturedSource(src captureSource, statDir, statFile func() (os.FileInfo, error)) error {
+	if src.dirInfo != nil {
+		dirInfo, err := statDir()
+		if err != nil || !os.SameFile(src.dirInfo, dirInfo) {
+			return session.Unverified(completeness.Incomplete, "persisted source changed during fetch")
+		}
+	}
+	if src.fileInfo != nil && src.pbPath != "" {
+		fileInfo, err := statFile()
+		if err != nil || !os.SameFile(src.fileInfo, fileInfo) {
+			return session.Unverified(completeness.Incomplete, "persisted source changed during fetch")
+		}
+	}
+	return nil
+}
+
+func (f *lockedFolder) capture(sidecarPath string, traj *daemon.Trajectory, id, reason string, stamp time.Time, src captureSource) (bool, error) {
+	if beforeCaptureSidecarHook != nil {
+		beforeCaptureSidecarHook(sidecarPath)
+	}
+	if f == nil {
+		if err := verifyCapturedSource(
+			src,
+			func() (os.FileInfo, error) { return os.Stat(filepath.Dir(sidecarPath)) },
+			func() (os.FileInfo, error) { return os.Stat(src.pbPath) },
+		); err != nil {
+			return false, err
+		}
 		return cache.Capture(sidecarPath, traj, id, reason, stamp)
 	}
 	sub, name, err := f.subdirFor(sidecarPath)
 	if err != nil {
 		return false, err
+	}
+	if err := verifyCapturedSource(
+		src,
+		func() (os.FileInfo, error) { return sub.Stat(".") },
+		func() (os.FileInfo, error) { return sub.Stat(filepath.Base(src.pbPath)) },
+	); err != nil {
+		return false, err
+	}
+	if traj != nil && src.pbPath != "" {
+		pinned := *traj
+		if below, ok := f.below(src.pbPath); ok {
+			pinned.SourcePath = below
+		} else {
+			pinned.SourcePath = src.pbPath
+		}
+		traj = &pinned
 	}
 	return cache.CaptureIn(sub, name, traj, id, reason, stamp)
 }
@@ -1847,7 +1935,22 @@ func captureRefusalAt(ctx context.Context, client *daemon.Client, s discovery.Se
 			return err
 		}
 	}
+	beforeDir, beforeFile, statErr := locked.statSource(s.PBPath)
+	if statErr != nil {
+		if errors.Is(statErr, fs.ErrNotExist) {
+			return session.Unverified(completeness.Incomplete, "persisted source changed during fetch")
+		}
+		return statErr
+	}
 	after, err := locked.readSyncSnapshot(ctx, s.PBPath)
+	afterDir, afterFile, afterStatErr := locked.statSource(s.PBPath)
+	if afterStatErr != nil || !os.SameFile(beforeDir, afterDir) || !os.SameFile(beforeFile, afterFile) {
+		return session.Unverified(completeness.Incomplete, "persisted source changed during fetch")
+	}
+	if (refusal.SourceDir != nil && !os.SameFile(refusal.SourceDir, afterDir)) ||
+		(refusal.SourceFile != nil && !os.SameFile(refusal.SourceFile, afterFile)) {
+		return session.Unverified(completeness.Incomplete, "persisted source changed during fetch")
+	}
 	var shape *completeness.UnknownShape
 	if refusal.BeforeRPC && (t.CascadeID != refusal.CaptureID || len(t.Steps) != refusal.CaptureSteps) {
 		return session.Unverified(completeness.Incomplete, completeness.PresentationStepsDiffer)
@@ -1859,7 +1962,11 @@ func captureRefusalAt(ctx context.Context, client *daemon.Client, s discovery.Se
 	if locked != nil && !locked.open() {
 		return refusal
 	}
-	saved, err := locked.capture(sidecar, t, refusal.CaptureID, refusal.Result.Reason, s.ModTime)
+	saved, err := locked.capture(sidecar, t, refusal.CaptureID, refusal.Result.Reason, s.ModTime, captureSource{
+		pbPath:   s.PBPath,
+		dirInfo:  afterDir,
+		fileInfo: afterFile,
+	})
 	if err != nil {
 		return err
 	}

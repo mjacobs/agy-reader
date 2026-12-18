@@ -58,6 +58,7 @@ EXPECTED_MODULES = (
     "generate_desktop2401",
     "generate_sources1532",
     "generate_config160",
+    "generate_reads161",
 )
 
 

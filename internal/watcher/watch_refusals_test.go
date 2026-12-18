@@ -2,8 +2,10 @@ package watcher
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -534,4 +536,273 @@ func TestOversizedTranscriptRecoveryBacksOff(t *testing.T) {
 	if calls.Load() == first {
 		t.Fatal("recovery never retried", logs.String())
 	}
+}
+
+// agy-reader#8f0d: when a store's conversations link is switched from old to new
+// after captureRefusalAt validates old's database and before lockedFolder.capture
+// opens the destination, watch must not save old's unverified transcript beside
+// new's different copy. With a stable link, the unverified transcript is saved.
+func TestWatchCaptureRefusalRefusesSwappedConversationsLink(t *testing.T) {
+	repoint := func(t *testing.T, target, link string) {
+		t.Helper()
+		tmp := link + ".next"
+		_ = os.Remove(tmp)
+		if err := os.Symlink(target, tmp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("swapped conversations link at entry to lockedFolder.capture", func(t *testing.T) {
+		store := t.TempDir()
+		oldDir := filepath.Join(store, "old")
+		newDir := filepath.Join(store, "new")
+		for _, dir := range []string{oldDir, newDir} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		testfixture.Source(t, filepath.Join(oldDir, completeID+".db"), unsupportedProjectionPayload("old-copy"))
+		testfixture.Source(t, filepath.Join(newDir, completeID+".db"), unsupportedProjectionPayload("new-copy"))
+		convLink := filepath.Join(store, "conversations")
+		symlinkT(t, "old", convLink)
+
+		info, err := os.Stat(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := newPayloadDaemon(t, unsupportedProjectionPayload("old-copy"))
+
+		origHook := beforeCaptureSidecarHook
+		t.Cleanup(func() { beforeCaptureSidecarHook = origHook })
+		swapped := false
+		beforeCaptureSidecarHook = func(sidecarPath string) {
+			if strings.HasSuffix(sidecarPath, completeID+".trajectory.json") {
+				swapped = true
+				repoint(t, "new", convLink)
+			}
+		}
+
+		var logs bytes.Buffer
+		w := heldWatcher(t, store, d.URL, &logs)
+		w.polled = info
+		w.Tick()
+
+		if !swapped {
+			t.Fatalf("beforeCaptureSidecarHook did not fire:\n%s", logs.String())
+		}
+		newSidecar := filepath.Join(newDir, completeID+".trajectory.json")
+		if _, err := os.Stat(newSidecar); !errors.Is(err, fs.ErrNotExist) {
+			raw, _ := os.ReadFile(newSidecar)
+			t.Fatalf("old unverified transcript saved beside new's database (err=%v):\n%s", err, raw)
+		}
+		oldSidecar := filepath.Join(oldDir, completeID+".trajectory.json")
+		if _, err := os.Stat(oldSidecar); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("expected no transcript in old after link switched to new, got err=%v", err)
+		}
+	})
+
+	t.Run("swapped conversations link for BeforeRPC refusal", func(t *testing.T) {
+		store := t.TempDir()
+		oldDir := filepath.Join(store, "old")
+		newDir := filepath.Join(store, "new")
+		for _, dir := range []string{oldDir, newDir} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, tc := range []struct {
+			dir  string
+			text string
+		}{
+			{oldDir, "old-copy"},
+			{newDir, "new-copy"},
+		} {
+			db := testfixture.Source(t, filepath.Join(tc.dir, completeID+".db"), completePayload(tc.text))
+			var original []byte
+			if err := db.QueryRow("SELECT step_payload FROM steps WHERE idx=0").Scan(&original); err != nil {
+				t.Fatal(err)
+			}
+			testfixture.Exec(t, db, "UPDATE steps SET step_payload=? WHERE idx=0", append(bytes.Clone(original), 0xf8, 0x7f, 0x01))
+		}
+		convLink := filepath.Join(store, "conversations")
+		symlinkT(t, "old", convLink)
+
+		info, err := os.Stat(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := newPayloadDaemon(t, completePayload("old-copy"))
+
+		origHook := beforeCaptureSidecarHook
+		t.Cleanup(func() { beforeCaptureSidecarHook = origHook })
+		swapped := false
+		beforeCaptureSidecarHook = func(sidecarPath string) {
+			if strings.HasSuffix(sidecarPath, completeID+".trajectory.json") {
+				swapped = true
+				repoint(t, "new", convLink)
+			}
+		}
+
+		var logs bytes.Buffer
+		w := heldWatcher(t, store, d.URL, &logs)
+		w.polled = info
+		w.Tick()
+
+		if !swapped {
+			t.Fatalf("beforeCaptureSidecarHook did not fire:\n%s", logs.String())
+		}
+		newSidecar := filepath.Join(newDir, completeID+".trajectory.json")
+		if _, err := os.Stat(newSidecar); !errors.Is(err, fs.ErrNotExist) {
+			raw, _ := os.ReadFile(newSidecar)
+			t.Fatalf("old BeforeRPC transcript saved beside new's database (err=%v):\n%s", err, raw)
+		}
+	})
+
+	t.Run("stable conversations link still captures unverified transcript", func(t *testing.T) {
+		store := t.TempDir()
+		oldDir := filepath.Join(store, "old")
+		newDir := filepath.Join(store, "new")
+		for _, dir := range []string{oldDir, newDir} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		testfixture.Source(t, filepath.Join(oldDir, completeID+".db"), unsupportedProjectionPayload("old-copy"))
+		testfixture.Source(t, filepath.Join(newDir, completeID+".db"), unsupportedProjectionPayload("new-copy"))
+		convLink := filepath.Join(store, "conversations")
+		symlinkT(t, "old", convLink)
+
+		info, err := os.Stat(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := newPayloadDaemon(t, unsupportedProjectionPayload("old-copy"))
+
+		var logs bytes.Buffer
+		w := heldWatcher(t, store, d.URL, &logs)
+		w.polled = info
+		w.Tick()
+
+		oldSidecar := filepath.Join(oldDir, completeID+".trajectory.json")
+		raw, err := os.ReadFile(oldSidecar)
+		a := completeness.ReadAttestation(raw)
+		if err != nil || a == nil || a.State != "unverified" || a.Reason != "unsupported generic arguments" || !strings.Contains(string(raw), "old-copy") {
+			t.Fatalf("missing valid unverified capture in old: err=%v att=%+v raw=%s\nlogs:\n%s", err, a, raw, logs.String())
+		}
+		if _, err := os.Stat(filepath.Join(newDir, completeID+".trajectory.json")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("unexpected sidecar in new: err=%v", err)
+		}
+	})
+
+	t.Run("swapped conversations link between Fetch and captureRefusalAt for BeforeRPC refusal", func(t *testing.T) {
+		store := t.TempDir()
+		oldDir := filepath.Join(store, "old")
+		newDir := filepath.Join(store, "new")
+		for _, dir := range []string{oldDir, newDir} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, tc := range []struct {
+			dir  string
+			text string
+		}{
+			{oldDir, "old-copy"},
+			{newDir, "new-copy"},
+		} {
+			db := testfixture.Source(t, filepath.Join(tc.dir, completeID+".db"), completePayload(tc.text))
+			var original []byte
+			if err := db.QueryRow("SELECT step_payload FROM steps WHERE idx=0").Scan(&original); err != nil {
+				t.Fatal(err)
+			}
+			testfixture.Exec(t, db, "UPDATE steps SET step_payload=? WHERE idx=0", append(bytes.Clone(original), 0xf8, 0x7f, 0x01))
+		}
+		convLink := filepath.Join(store, "conversations")
+		symlinkT(t, "old", convLink)
+
+		info, err := os.Stat(store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := completePayload("old-copy")
+		var swapped atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/LoadTrajectory") {
+				_, _ = io.WriteString(rw, `{}`)
+				return
+			}
+			if swapped.CompareAndSwap(false, true) {
+				repoint(t, "new", convLink)
+			}
+			fmt.Fprintf(rw, `{"trajectory":%s}`, payload)
+		}))
+		t.Cleanup(srv.Close)
+
+		var logs bytes.Buffer
+		w := heldWatcher(t, store, srv.URL, &logs)
+		w.polled = info
+		w.Tick()
+
+		if !swapped.Load() {
+			t.Fatalf("daemon capture RPC did not run:\n%s", logs.String())
+		}
+		newSidecar := filepath.Join(newDir, completeID+".trajectory.json")
+		if _, err := os.Stat(newSidecar); !errors.Is(err, fs.ErrNotExist) {
+			raw, _ := os.ReadFile(newSidecar)
+			t.Fatalf("old BeforeRPC transcript saved beside new's database (err=%v):\n%s", err, raw)
+		}
+	})
+
+	t.Run("swapped root alias keeps valid capture in locked store", func(t *testing.T) {
+		base := t.TempDir()
+		storeA := filepath.Join(base, "storeA")
+		storeB := filepath.Join(base, "storeB")
+		convA := filepath.Join(storeA, "conversations")
+		convB := filepath.Join(storeB, "conversations")
+		for _, dir := range []string{convA, convB} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		testfixture.Source(t, filepath.Join(convA, completeID+".db"), unsupportedProjectionPayload("store-a"))
+		testfixture.Source(t, filepath.Join(convB, completeID+".db"), unsupportedProjectionPayload("store-b"))
+		alias := filepath.Join(base, "alias")
+		symlinkT(t, storeA, alias)
+
+		infoA, err := os.Stat(alias)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := newPayloadDaemon(t, unsupportedProjectionPayload("store-a"))
+
+		origHook := beforeCaptureSidecarHook
+		t.Cleanup(func() { beforeCaptureSidecarHook = origHook })
+		swapped := false
+		beforeCaptureSidecarHook = func(sidecarPath string) {
+			if strings.HasSuffix(sidecarPath, completeID+".trajectory.json") {
+				swapped = true
+				repoint(t, storeB, alias)
+			}
+		}
+
+		var logs bytes.Buffer
+		w := heldWatcher(t, alias, d.URL, &logs)
+		w.polled = infoA
+		w.Tick()
+
+		if !swapped {
+			t.Fatalf("beforeCaptureSidecarHook did not fire:\n%s", logs.String())
+		}
+		if _, err := os.Stat(filepath.Join(convB, completeID+".trajectory.json")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("unexpected sidecar in storeB: err=%v", err)
+		}
+		raw, err := os.ReadFile(filepath.Join(convA, completeID+".trajectory.json"))
+		a := completeness.ReadAttestation(raw)
+		if err != nil || a == nil || a.State != "unverified" || !strings.Contains(string(raw), "store-a") {
+			t.Fatalf("expected unverified capture in storeA: err=%v att=%+v raw=%s\nlogs:\n%s", err, a, raw, logs.String())
+		}
+	})
 }

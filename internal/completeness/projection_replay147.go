@@ -161,7 +161,6 @@ func projectMediaRead(step, generic, result, payload protoreflect.Message) (prot
 	unsupported := errors.New("unsupported media read projection")
 	if !onlyFields(step, fieldSet("type", "status", "metadata", "generic")) ||
 		statusName(step) != "CORTEX_STEP_STATUS_DONE" || genericToolName(step) != "read_file" ||
-		!genericArgsAllowed(generic, "Path") ||
 		!onlyFields(result, fieldSet("result", "media", "payload", "step_render_info")) ||
 		!onlyFields(payload, fieldSet("path", "file_num_bytes")) {
 		return nil, unsupported
@@ -176,47 +175,11 @@ func projectMediaRead(step, generic, result, payload protoreflect.Message) (prot
 		return nil, unsupported
 	}
 	item := media.Get(0).Message()
-	inlineData := tool143Get(item, "inline_data").Bytes()
-	if len(inlineData) == 0 {
-		return nil, unsupported
-	}
-	intrinsicField := item.Descriptor().Fields().ByName("intrinsic_metadata")
-	mime := tool143Get(item, "mime_type").String()
-	switch mime {
-	case "application/pdf", "image/bmp", "video/mp4":
-		if !onlyFields(item, fieldSet("mime_type", "inline_data", "intrinsic_metadata")) ||
-			item.Has(intrinsicField) || !argumentsPresented(generic, step) ||
-			tool143Get(payload, "file_num_bytes").Uint() != uint64(len(inlineData)) {
+	if tool143Get(item, "mime_type").String() == spreadsheetMIME {
+		if !spreadsheetRead161(step, generic, result, payload, item, path) {
 			return nil, unsupported
 		}
-	case "image/jpeg", "image/png", "image/webp":
-		if !onlyFields(item, fieldSet("mime_type", "inline_data", "intrinsic_metadata", "display_name", "source_uri")) {
-			return nil, unsupported
-		}
-		if f := item.Descriptor().Fields().ByName("source_uri"); item.Has(f) && item.Get(f).String() != "file://"+path {
-			return nil, unsupported
-		}
-		if f := item.Descriptor().Fields().ByName("display_name"); item.Has(f) && item.Get(f).String() != pathpkg.Base(path) {
-			return nil, unsupported
-		}
-		if item.Has(intrinsicField) {
-			intrinsic := item.Get(intrinsicField).Message()
-			if !onlyFields(intrinsic, fieldSet("size_bytes", "width_px", "height_px", "sha256")) ||
-				tool143Get(intrinsic, "size_bytes").Int() != int64(len(inlineData)) ||
-				tool143Get(intrinsic, "width_px").Int() <= 0 || tool143Get(intrinsic, "height_px").Int() <= 0 {
-				return nil, unsupported
-			}
-			if f := intrinsic.Descriptor().Fields().ByName("sha256"); intrinsic.Has(f) {
-				sum := sha256.Sum256(inlineData)
-				if intrinsic.Get(f).String() != hex.EncodeToString(sum[:]) {
-					return nil, unsupported
-				}
-			}
-		}
-	default:
-		return nil, unsupported
-	}
-	if !mediaReadNamed(tool143Get(result, "result").String(), mime) {
+	} else if !genericArgsAllowed(generic, "Path") || !inlineMediaRead(step, generic, result, payload, item, path) {
 		return nil, unsupported
 	}
 	out := proto.Clone(step.Interface())
@@ -226,6 +189,50 @@ func projectMediaRead(step, generic, result, payload protoreflect.Message) (prot
 	tool143Set(v, "content", tool143Get(result, "result"))
 	tool143Set(v, "media_data", media.Get(0))
 	return out, nil
+}
+
+func inlineMediaRead(step, generic, result, payload, item protoreflect.Message, path string) bool {
+	inlineData := tool143Get(item, "inline_data").Bytes()
+	if len(inlineData) == 0 {
+		return false
+	}
+	intrinsicField := item.Descriptor().Fields().ByName("intrinsic_metadata")
+	mime := tool143Get(item, "mime_type").String()
+	switch mime {
+	case "application/pdf", "image/bmp", "video/mp4":
+		if !onlyFields(item, fieldSet("mime_type", "inline_data", "intrinsic_metadata")) ||
+			item.Has(intrinsicField) || !argumentsPresented(generic, step) ||
+			tool143Get(payload, "file_num_bytes").Uint() != uint64(len(inlineData)) {
+			return false
+		}
+	case "image/jpeg", "image/png", "image/webp":
+		if !onlyFields(item, fieldSet("mime_type", "inline_data", "intrinsic_metadata", "display_name", "source_uri")) {
+			return false
+		}
+		if f := item.Descriptor().Fields().ByName("source_uri"); item.Has(f) && item.Get(f).String() != "file://"+path {
+			return false
+		}
+		if f := item.Descriptor().Fields().ByName("display_name"); item.Has(f) && item.Get(f).String() != pathpkg.Base(path) {
+			return false
+		}
+		if item.Has(intrinsicField) {
+			intrinsic := item.Get(intrinsicField).Message()
+			if !onlyFields(intrinsic, fieldSet("size_bytes", "width_px", "height_px", "sha256")) ||
+				tool143Get(intrinsic, "size_bytes").Int() != int64(len(inlineData)) ||
+				tool143Get(intrinsic, "width_px").Int() <= 0 || tool143Get(intrinsic, "height_px").Int() <= 0 {
+				return false
+			}
+			if f := intrinsic.Descriptor().Fields().ByName("sha256"); intrinsic.Has(f) {
+				sum := sha256.Sum256(inlineData)
+				if intrinsic.Get(f).String() != hex.EncodeToString(sum[:]) {
+					return false
+				}
+			}
+		}
+	default:
+		return false
+	}
+	return mediaReadNamed(tool143Get(result, "result").String(), mime)
 }
 
 // mediaReadNamed matches the result text against the stored media type.

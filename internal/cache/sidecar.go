@@ -62,6 +62,9 @@ func captureTo(dst sidecarTarget, t *daemon.Trajectory, id, reason string, stamp
 	if err != nil {
 		return false, err
 	}
+	if err := verifySourceDir(dst, t.SourcePath, false); err != nil {
+		return false, err
+	}
 	err = dst.publishAtomic(append(data, '\n'), stamp, dst.chtimes, dst.link)
 	if errors.Is(err, fs.ErrExist) {
 		return false, nil
@@ -129,6 +132,9 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 		}
 	}
 	if sourcePath != "" {
+		if err := verifySourceDir(dst, sourcePath, true); err != nil {
+			return false, err
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		var snapshot *completeness.Snapshot
@@ -210,6 +216,9 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 			return false, err
 		}
 		data = append(data, '\n')
+	}
+	if err := verifySourceDir(dst, sourcePath, false); err != nil {
+		return false, err
 	}
 	_, rewrote, err := dst.writeAtomicWithStamp(data, verifiedAt, dst.chtimes)
 	if err != nil {
@@ -480,6 +489,27 @@ func Exists(sidecarPath string) bool {
 		return false
 	}
 	return false
+}
+
+func verifySourceDir(dst sidecarTarget, sourcePath string, allowMissing bool) error {
+	if dst.dir == nil || sourcePath == "" || filepath.Ext(sourcePath) == ".pb" {
+		return nil
+	}
+	srcDirInfo, err := os.Stat(filepath.Dir(sourcePath))
+	if err != nil {
+		if allowMissing {
+			return nil
+		}
+		return fmt.Errorf("cache: stat source directory %s: %w", filepath.Dir(sourcePath), err)
+	}
+	dstDirInfo, err := dst.dir.Stat(".")
+	if err != nil {
+		return fmt.Errorf("cache: stat target directory: %w", err)
+	}
+	if !os.SameFile(srcDirInfo, dstDirInfo) {
+		return fmt.Errorf("cache: source directory %s does not match target directory", filepath.Dir(sourcePath))
+	}
+	return nil
 }
 
 type sidecarTarget struct {

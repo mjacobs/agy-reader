@@ -6,13 +6,14 @@ from test_generate_parentmsgs1410 import REPO, descriptor_pb2
 if descriptor_pb2 is not None:
     import agy_proto_snapshot as snapshots
     import generate_config160
+    import generate_reads161
     import generate_messages1519 as generator
 
 
 @unittest.skipIf(descriptor_pb2 is None, "google.protobuf is not installed")
 class Messages1519(unittest.TestCase):
     def test_field_definitions_and_enum_match_the_release(self):
-        production = generate_config160.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz"))
+        production = generate_config160.strip(generate_reads161.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz")))
         current = snapshots.schema_model(production)
         previous = snapshots.schema_model(generator.strip(production))
         native = snapshots.schema_model(snapshots.load_set(generator.SNAPSHOT))

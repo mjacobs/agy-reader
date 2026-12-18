@@ -29,6 +29,11 @@ type CompletenessError struct {
 	// source would be refused whatever the daemon answered. A refusal that
 	// comes from the daemon's responses leaves it empty, so watch retries it.
 	SourceDigest string
+	// SourceDir and SourceFile record the source directory and file identity
+	// observed when the snapshot was read, so unverified capture can detect a
+	// directory or symlink swap even for BeforeRPC refusals without a digest.
+	SourceDir  os.FileInfo
+	SourceFile os.FileInfo
 }
 
 func (e *CompletenessError) Error() string {
@@ -79,10 +84,36 @@ func Fetch(ctx context.Context, client *daemon.Client, s discovery.Session) (*da
 	return traj, evidence.Mark(err)
 }
 
+func statSource(pbPath string) (dirInfo, fileInfo os.FileInfo) {
+	if pbPath == "" {
+		return nil, nil
+	}
+	dirInfo, _ = os.Stat(filepath.Dir(pbPath))
+	fileInfo, _ = os.Stat(pbPath)
+	return dirInfo, fileInfo
+}
+
+func sameSource(dirA, fileA, dirB, fileB os.FileInfo) bool {
+	if dirA == nil || dirB == nil || fileA == nil || fileB == nil {
+		return true
+	}
+	return os.SameFile(dirA, dirB) && os.SameFile(fileA, fileB)
+}
+
 func fetchOnce(ctx context.Context, client *daemon.Client, s discovery.Session) (*daemon.Trajectory, error) {
+	beforeDir, beforeFile := statSource(s.PBPath)
 	before, err := completeness.ReadSyncSnapshot(ctx, s.PBPath)
 	if err != nil {
-		refusal := &CompletenessError{Result: completeness.Result{State: completeness.Unknown, Reason: err.Error()}, BeforeRPC: true}
+		afterDir, afterFile := statSource(s.PBPath)
+		if !sameSource(beforeDir, beforeFile, afterDir, afterFile) {
+			return nil, Unverified(completeness.Incomplete, "persisted source changed during fetch")
+		}
+		refusal := &CompletenessError{
+			Result:     completeness.Result{State: completeness.Unknown, Reason: err.Error()},
+			BeforeRPC:  true,
+			SourceDir:  afterDir,
+			SourceFile: afterFile,
+		}
 		var shape *completeness.UnknownShape
 		if errors.As(err, &shape) {
 			refusal.CaptureID = shape.CascadeID
@@ -132,7 +163,13 @@ func fetchOnce(ctx context.Context, client *daemon.Client, s discovery.Session) 
 		}
 		refusal := &CompletenessError{Result: result}
 		if sourceProven {
+			afterDir, afterFile := statSource(s.PBPath)
+			if !sameSource(beforeDir, beforeFile, afterDir, afterFile) {
+				return nil, Unverified(completeness.Incomplete, "persisted source changed during fetch")
+			}
 			refusal.SourceDigest = before.Digest
+			refusal.SourceDir = afterDir
+			refusal.SourceFile = afterFile
 			if presentation.CascadeID == id && len(presentation.Steps) == before.StepCount {
 				refusal.CaptureID = id
 				refusal.Presentation = presentation

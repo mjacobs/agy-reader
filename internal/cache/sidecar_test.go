@@ -2,6 +2,7 @@ package cache_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -714,5 +715,113 @@ func TestSidecarReadRejectsNonObjectJSON(t *testing.T) {
 				t.Fatalf("cache.Read(%q) = (%+v, %v), want error", tc.body, traj, err)
 			}
 		})
+	}
+}
+
+func TestReplaceVerifiedInRefusesMismatchedSourceDir(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldDir := filepath.Join(base, "old")
+	newDir := filepath.Join(base, "new")
+	for _, dir := range []string{oldDir, newDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	convLink := filepath.Join(base, "conversations")
+	if err := os.Symlink("old", convLink); err != nil {
+		t.Fatal(err)
+	}
+
+	const id = "11111111-1111-4111-8111-111111111111"
+	raw := []byte(`{"cascadeId":"` + id + `","steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"new-copy"},"metadata":{}}],"metadata":{}}`)
+	dbPath := filepath.Join(newDir, id+".db")
+	testfixture.Source(t, dbPath, raw)
+
+	snap, err := completeness.ReadSyncSnapshot(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, res, _ := snap.Verify(raw, raw)
+	if res.State != completeness.Verified {
+		t.Fatalf("Verify = %+v", res)
+	}
+
+	subOld, err := os.OpenRoot(oldDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer subOld.Close()
+
+	// Repoint conversations to new while the caller still holds a stale handle to old.
+	tmpLink := convLink + ".next"
+	if err := os.Symlink("new", tmpLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmpLink, convLink); err != nil {
+		t.Fatal(err)
+	}
+
+	traj := &daemon.Trajectory{
+		RawJSON:      raw,
+		Verification: att,
+		SourcePath:   filepath.Join(convLink, id+".db"),
+	}
+	if _, err := cache.ReplaceVerifiedIn(subOld, id+".trajectory.json", traj, time.Now()); err == nil {
+		t.Fatal("expected ReplaceVerifiedIn to refuse publishing when SourcePath dir does not match target dir")
+	}
+	if _, err := os.Stat(filepath.Join(oldDir, id+".trajectory.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected no sidecar in old dir, got err=%v", err)
+	}
+}
+
+func TestCaptureInRefusesMismatchedSourceDir(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldDir := filepath.Join(base, "old")
+	newDir := filepath.Join(base, "new")
+	for _, dir := range []string{oldDir, newDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	convLink := filepath.Join(base, "conversations")
+	if err := os.Symlink("old", convLink); err != nil {
+		t.Fatal(err)
+	}
+
+	const id = "11111111-1111-4111-8111-111111111111"
+	raw := []byte(`{"cascadeId":"` + id + `","steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"old-copy"},"metadata":{}}],"metadata":{}}`)
+	testfixture.Source(t, filepath.Join(newDir, id+".db"), raw)
+
+	subOld, err := os.OpenRoot(oldDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer subOld.Close()
+
+	// Repoint conversations to new while the caller still holds a stale handle to old.
+	tmpLink := convLink + ".next"
+	if err := os.Symlink("new", tmpLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmpLink, convLink); err != nil {
+		t.Fatal(err)
+	}
+
+	traj := &daemon.Trajectory{
+		CascadeID:  id,
+		RawJSON:    raw,
+		SourcePath: filepath.Join(convLink, id+".db"),
+	}
+	if created, err := cache.CaptureIn(subOld, id+".trajectory.json", traj, id, "unsupported generic arguments", time.Now()); err == nil || created {
+		t.Fatalf("expected CaptureIn to refuse publishing when SourcePath dir does not match target dir (created=%v, err=%v)", created, err)
+	}
+	if _, err := os.Stat(filepath.Join(oldDir, id+".trajectory.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected no sidecar in old dir, got err=%v", err)
 	}
 }
