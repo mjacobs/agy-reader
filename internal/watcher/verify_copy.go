@@ -82,28 +82,46 @@ func canVerifyCopy(s discovery.Session, err error) bool {
 		(mismatch.Result.Reason == completeness.PersistedRPCMismatch || mismatch.Result.Reason == completeness.StaleDaemonCopy)
 }
 
-func verifyCopy(ctx context.Context, config verifierConfig, source discovery.Session) (*daemon.Trajectory, error) {
+type preparedCopy struct {
+	dir         string
+	source      discovery.Session
+	copySession discovery.Session
+}
+
+func (p *preparedCopy) close() {
+	if p != nil && p.dir != "" {
+		_ = os.RemoveAll(p.dir)
+		p.dir = ""
+	}
+}
+
+func prepareCopy(ctx context.Context, config verifierConfig, source discovery.Session) (*preparedCopy, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	dir, err := os.MkdirTemp(config.Directory, "agy-reader-verify-")
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
-
 	root := filepath.Join(dir, ".gemini", "antigravity-cli")
 	conversations := filepath.Join(root, "conversations")
 	if err := os.MkdirAll(conversations, 0700); err != nil {
+		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	copySession := source
 	copySession.PBPath = filepath.Join(conversations, filepath.Base(source.PBPath))
 	if err := backupConversation(ctx, source.PBPath, copySession.PBPath); err != nil {
+		_ = os.RemoveAll(dir)
 		return nil, fmt.Errorf("back up conversation: %w", err)
 	}
+	return &preparedCopy{dir: dir, source: source, copySession: copySession}, nil
+}
 
+func (p *preparedCopy) verify(ctx context.Context, config verifierConfig) (*daemon.Trajectory, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	command := config.Command
-	cmd := exec.CommandContext(ctx, command[0], append(command[1:len(command):len(command)], dir)...)
+	cmd := exec.CommandContext(ctx, command[0], append(command[1:len(command):len(command)], p.dir)...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -141,14 +159,25 @@ func verifyCopy(ctx context.Context, config verifierConfig, source discovery.Ses
 	defer transport.CloseIdleConnections()
 	client.HTTP.Transport = transport
 	client.HTTP.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	trajectory, err := session.Fetch(ctx, client, copySession)
+	trajectory, err := session.Fetch(ctx, client, p.copySession)
 	if err != nil {
 		return nil, err
 	}
 	// WriteVerified checks this attestation against the live SQLite source
 	// immediately before replacing the sidecar. The copy is never a write target.
-	trajectory.SourcePath = source.PBPath
+	trajectory.SourcePath = p.source.PBPath
 	return trajectory, nil
+}
+
+func verifyCopy(ctx context.Context, config verifierConfig, source discovery.Session) (*daemon.Trajectory, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	prepared, err := prepareCopy(ctx, config, source)
+	if err != nil {
+		return nil, err
+	}
+	defer prepared.close()
+	return prepared.verify(ctx, config)
 }
 
 func backupConversation(ctx context.Context, source, destination string) error {

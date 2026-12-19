@@ -1556,19 +1556,33 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		// the pass before a later conversation is served (agy-reader#y1s1,
 		// rv-31q1.1).
 		quotedRefusal := false
+		// pendingCopy holds the local snapshot taken when a candidate hit a
+		// content mismatch. Starting the helper is deferred past later
+		// candidates' live requests so its startup never misses a live reply
+		// (agy-reader#40ns), while taking the snapshot inline keeps a mid-poll
+		// archive move from losing the conversation (agy-reader#9m0n).
+		var pendingCopy *preparedCopy
 		defer func() {
-			if !quotedRefusal || ctx.Err() != nil || !needed() || !credentialDoubted() {
-				return
+			defer pendingCopy.close()
+			if quotedRefusal && ctx.Err() == nil && needed() && credentialDoubted() {
+				if answerProbe == nil {
+					probeErr := daemon.RPCResponds(ctx, client)
+					answerProbe = &probeErr
+				}
+				if *answerProbe == nil {
+					// The listing answered with the credential: the daemon
+					// accepts it. A failed listing changes nothing; the answer
+					// still counted as contact, as on b7a1069.
+					tickAuthenticated = true
+				}
 			}
-			if answerProbe == nil {
-				probeErr := daemon.RPCResponds(ctx, client)
-				answerProbe = &probeErr
-			}
-			if *answerProbe == nil {
-				// The listing answered with the credential: the daemon
-				// accepts it. A failed listing changes nothing; the answer
-				// still counted as contact, as on b7a1069.
-				tickAuthenticated = true
+			if pendingCopy != nil && ctx.Err() == nil && standaloneConfirmed == 0 && needed() {
+				if _, recoveryErr := pendingCopy.verify(ctx, verifier.config); recoveryErr != nil {
+					logger.Printf("watch: isolated verification for current %s failed: %v", pendingCopy.source.CascadeID, recoveryErr)
+					return
+				}
+				verifiedSlow++
+				logger.Printf("watch: %s is current; the isolated agy verified it (not rewritten)", pendingCopy.source.CascadeID)
 			}
 		}()
 		for _, s := range candidates {
@@ -1649,12 +1663,12 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 				// (agy-reader#f31e). Nothing is written and the launch order
 				// is left alone.
 				triedVerifier = true
-				if _, recoveryErr := verifyCopy(ctx, verifier.config, s); recoveryErr != nil {
-					logger.Printf("watch: isolated verification for current %s failed: %v", s.CascadeID, recoveryErr)
+				prepared, prepErr := prepareCopy(ctx, verifier.config, s)
+				if prepErr != nil {
+					logger.Printf("watch: isolated verification for current %s failed: %v", s.CascadeID, prepErr)
 					break
 				}
-				verifiedSlow++
-				logger.Printf("watch: %s is current; the isolated agy verified it (not rewritten)", s.CascadeID)
+				pendingCopy = prepared
 			default:
 				logger.Printf("watch: credential check with current %s failed: %v", s.CascadeID, err)
 			}

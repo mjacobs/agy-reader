@@ -356,6 +356,71 @@ func TestSlowCurrentStandaloneFallbackChecksSharedListing(t *testing.T) {
 	}
 }
 
+// agy-reader#40ns. Single-root pinned daemon, idle timeout two intervals. A
+// and B are current, A newest, slow on poll 1 only; C has no transcript. The
+// live daemon answers A with an empty trajectory, refuses C with 401, and on
+// poll 1 serves B only if B's LoadTrajectory starts within two seconds of A's
+// final reply (returning 503 after that window until poll 2). The isolated
+// helper delays readiness by five seconds and serves A. Running the helper
+// inline before B misses B's window, leaving C's 401 to set AuthBlocked and
+// expire the root on poll 3. Deferring the helper start past the live pass
+// lets B prove the live credential on poll 1.
+func TestSlowCurrentDeferredVerifierDoesNotDelayLiveRequest(t *testing.T) {
+	isolateTestHome(t)
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "valid")
+	root, a, _ := walFixtureWithSidecar(t, "current")
+	b := addWALWithSidecar(t, root, secondID, time.Now().Add(-time.Hour))
+	addWALConversation(t, root, thirdID, time.Now().Add(-2*time.Hour))
+	var (
+		mu           sync.Mutex
+		poll         atomic.Int64
+		aLastEnd     time.Time
+		bServedPoll1 atomic.Bool
+	)
+	live := newRoutedDaemon(t, func(id, rpc string) (int, string) {
+		switch id {
+		case thirdID:
+			return http.StatusUnauthorized, "unauthorized"
+		case secondID:
+			if poll.Load() == 1 {
+				mu.Lock()
+				elapsed := time.Since(aLastEnd)
+				mu.Unlock()
+				if aLastEnd.IsZero() || elapsed > 2*time.Second {
+					return http.StatusServiceUnavailable, "temporarily unavailable"
+				}
+				bServedPoll1.Store(true)
+			}
+			return serve(rpc, payloadFor(secondID, "x"))
+		default:
+			if poll.Load() == 1 {
+				mu.Lock()
+				aLastEnd = time.Now()
+				mu.Unlock()
+			}
+			return http.StatusOK, `{}`
+		}
+	})
+	isolated := newPayloadDaemon(t, completePayload("current"))
+	logs := new(bytes.Buffer)
+	w := slowWatcher(t, root, live.URL, logs)
+	w.verifier = shellVerifier(t, `sleep 5; `+readyScript(t, isolated.URL))
+	slowCopiesOf(t, w, []string{a.PBPath, b.PBPath})
+
+	got := expiryPoll(w, replayPolls, func(p int) {
+		poll.Store(int64(p))
+		if p == 2 {
+			w.Verification.SetPrivateReadHooks(nil, nil)
+		}
+	})
+	if got != 0 {
+		t.Fatalf("root expired on poll %d; b7a1069 reaches B inside its serving window and never expires; logs:\n%s", got, logs)
+	}
+	if !bServedPoll1.Load() {
+		t.Fatalf("B missed its serving window on poll 1; logs:\n%s", logs)
+	}
+}
+
 // agy-reader#f31e (rv-0cha.2). The dxp3 setup with the idle timeout disabled,
 // as the agy-pair launcher runs watch. A confirmation cannot change whether
 // watch exits then, so it must not copy the database and start the helper;
@@ -411,6 +476,7 @@ func TestSlowCurrentConfirmationExpiresNoEarlierThanMain(t *testing.T) {
 		{"v0pq standalone serves a shared refusal", 0, replayV0pq},
 		{"n9g8 daemon stops mid-poll", 2, replayN9g8},
 		{"rv-31q1.1 listing does not end the pass", 0, replay31q1Listing},
+		{"9m0n mid-poll archive move", 3, replay9m0n},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -760,4 +826,53 @@ func replay31q1Listing(t *testing.T) (int, *bytes.Buffer) {
 			w.Verification.SetPrivateReadHooks(nil, nil)
 		}
 	}), logs
+}
+
+// rv-1py5.2 (agy-reader#9m0n, carried on agy-reader#40ns). Single-root
+// pinned setup, idle timeout two intervals. A and B are current, A newest,
+// slow on poll 1 only; C has no transcript. The live daemon answers A with an
+// empty trajectory and C with 401. On B's first LoadTrajectory it renames A's
+// database outside conversations/ before returning 503. Snapshotting A before
+// advancing to B lets the deferred isolated helper still verify A's original
+// content on poll 1, keeping poll 1 out of the idle streak so expiry occurs on
+// poll 3 rather than poll 2.
+func replay9m0n(t *testing.T) (int, *bytes.Buffer) {
+	isolateTestHome(t)
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "valid")
+	root, a, _ := walFixtureWithSidecar(t, "current")
+	b := addWALWithSidecar(t, root, secondID, time.Now().Add(-time.Hour))
+	addWALConversation(t, root, thirdID, time.Now().Add(-2*time.Hour))
+	aside := filepath.Join(t.TempDir(), "a.db")
+	var moveOnce sync.Once
+	live := newRoutedDaemon(t, func(id, rpc string) (int, string) {
+		switch id {
+		case thirdID:
+			return http.StatusUnauthorized, "unauthorized"
+		case secondID:
+			if rpc == "LoadTrajectory" {
+				moveOnce.Do(func() {
+					if err := os.Rename(a.PBPath, aside); err != nil {
+						t.Errorf("rename A out of conversations: %v", err)
+					}
+				})
+			}
+			return http.StatusServiceUnavailable, "temporarily unavailable"
+		default:
+			return http.StatusOK, `{}`
+		}
+	})
+	isolated := newPayloadDaemon(t, completePayload("current"))
+	logs := new(bytes.Buffer)
+	w := slowWatcher(t, root, live.URL, logs)
+	w.verifier = readyVerifier(t, isolated.URL)
+	slowCopiesOf(t, w, []string{a.PBPath, b.PBPath})
+	expiry := expiryPoll(w, replayPolls, func(poll int) {
+		if poll == 2 {
+			if isolated.calls.Load() == 0 {
+				t.Errorf("poll 1 did not verify A's snapshot via the isolated helper after A was moved")
+			}
+			w.Verification.SetPrivateReadHooks(nil, nil)
+		}
+	})
+	return expiry, logs
 }
