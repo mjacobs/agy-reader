@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -1523,6 +1524,12 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 	// many large conversations behind a slow daemon delay the rest of the poll
 	// by at most this much (agy-reader#mez7).
 	earlyCopies := session.NewEarlyCopyBudget(earlyCopyPollBudget)
+	// Deferred contact probes share one poll-wide budget so stalled checks
+	// cannot stack earlyCopyCheckTimeout per conversation before reaches() runs
+	// (agy-reader#w0c5). Probes needed to resolve credential doubt or a refusal
+	// keep their own deadline so one stalled probe cannot starve a prompt
+	// conversation's evidence (agy-reader#w49d).
+	skippedProbeBudget := session.NewEarlyCopyBudget(earlyCopyPollBudget)
 	refusedUnread := 0
 	heldReader := heldSourceDigest
 	liveReader := liveSourceDigest
@@ -1545,6 +1552,131 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			}
 		}
 		return false
+	}
+	type skippedEarlyCopy struct {
+		s       discovery.Session
+		id      string
+		client  daemon.Client
+		key     authRefusal
+		proxied bool
+		totals  daemon.TranscriptTotalsError
+	}
+	var skippedEarlyCopies []skippedEarlyCopy
+	hasUnservedPendingFor := func(key authRefusal) bool {
+		for _, p := range pending {
+			if p.key == key && !served[p.key] {
+				return true
+			}
+		}
+		return false
+	}
+	// probeSkippedEarlyCopies replays raw transcript checks that
+	// SkipEarlyCopyCheck suppressed if the poll now needs their evidence for
+	// credential doubt, an unserved refusal on the same key, a forbidden-only
+	// conversation, or daemon contact (for instance when proxied). Probes needed
+	// for credential checks run concurrently so multiple stalled probes cannot
+	// stack five-second deadlines serially (agy-reader#r8mh), while contact-only
+	// probes keep the shared poll budget (agy-reader#w0c5).
+	probeSkippedEarlyCopies := func() {
+		if ctx.Err() != nil || len(skippedEarlyCopies) == 0 {
+			return
+		}
+		recordProbeOutcome := func(entry skippedEarlyCopy, carried bool, probeErr error) bool {
+			if carried {
+				tickContactedDaemon = true
+				tickAuthenticated = true
+				served[entry.key] = true
+				forbidden.release(entry.s.PBPath)
+				return true
+			}
+			if !errors.Is(probeErr, daemon.ErrAuthentication) && FetchContactedDaemon(probeErr, entry.proxied) {
+				tickContactedDaemon = true
+			}
+			return false
+		}
+		var (
+			needCred  []skippedEarlyCopy
+			contact   []skippedEarlyCopy
+			remaining []skippedEarlyCopy
+		)
+		for _, entry := range skippedEarlyCopies {
+			if credentialDoubted() || hasUnservedPendingFor(entry.key) || forbidden.has(entry.s.PBPath, entry.key) {
+				needCred = append(needCred, entry)
+			} else {
+				contact = append(contact, entry)
+			}
+		}
+		if len(needCred) > 0 {
+			type probeResult struct {
+				idx     int
+				carried bool
+				err     error
+			}
+			results := make(chan probeResult, len(needCred))
+			cancels := make([]context.CancelFunc, len(needCred))
+			done := make([]bool, len(needCred))
+			cancelledByUs := make([]bool, len(needCred))
+			var wg sync.WaitGroup
+			for i, entry := range needCred {
+				probeCtx, cancel := context.WithCancel(ctx)
+				cancels[i] = cancel
+				wg.Add(1)
+				go func(idx int, e skippedEarlyCopy, pctx context.Context) {
+					defer wg.Done()
+					carried, probeErr := session.ProbeEarlierTranscript(pctx, &e.client, e.id, e.totals)
+					results <- probeResult{idx: idx, carried: carried, err: probeErr}
+				}(i, entry, probeCtx)
+			}
+			for range needCred {
+				res := <-results
+				done[res.idx] = true
+				cancels[res.idx]()
+				if ctx.Err() != nil {
+					continue
+				}
+				entry := needCred[res.idx]
+				if recordProbeOutcome(entry, res.carried, res.err) {
+					for j, other := range needCred {
+						if !done[j] && !cancelledByUs[j] && tickContactedDaemon &&
+							!credentialDoubted() && !hasUnservedPendingFor(other.key) && !forbidden.has(other.s.PBPath, other.key) {
+							cancelledByUs[j] = true
+							cancels[j]()
+						}
+					}
+				} else if cancelledByUs[res.idx] {
+					remaining = append(remaining, entry)
+				}
+			}
+			wg.Wait()
+			if ctx.Err() != nil {
+				return
+			}
+		}
+		for _, entry := range contact {
+			if ctx.Err() != nil {
+				return
+			}
+			needCredential := credentialDoubted() || hasUnservedPendingFor(entry.key) || forbidden.has(entry.s.PBPath, entry.key)
+			if !needCredential && tickContactedDaemon {
+				remaining = append(remaining, entry)
+				continue
+			}
+			probeCtx := ctx
+			if !needCredential {
+				probeCtx = session.WithEarlyCopyBudget(ctx, skippedProbeBudget)
+			}
+			carried, probeErr := session.ProbeEarlierTranscript(probeCtx, &entry.client, entry.id, entry.totals)
+			if ctx.Err() != nil {
+				return
+			}
+			if !recordProbeOutcome(entry, carried, probeErr) && !needCredential {
+				var ce *session.CompletenessError
+				if errors.As(probeErr, &ce) && ce.BeforeRPC {
+					remaining = append(remaining, entry)
+				}
+			}
+		}
+		skippedEarlyCopies = remaining
 	}
 	// confirmSlow sends main's fetch of each slow-current conversation in
 	// candidates while needed reports that the poll would still count toward
@@ -1674,6 +1806,176 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			}
 		}
 	}
+	// credit records an answer's evidence for the endpoint and credential
+	// that gave it, before any branch below can postpone the conversation
+	// (agy-reader#18d3). Only the answer of the endpoint and credential
+	// that was asked releases a forbidden-only conversation
+	// (agy-reader#x9w6r).
+	credit := func(outcome error, identity authRefusal, pbPath string) {
+		if daemon.Served(outcome) {
+			tickContactedDaemon = true
+			tickAuthenticated = true
+			served[identity] = true
+			forbidden.release(pbPath)
+		}
+	}
+	recordAuthRefusal := func(s discovery.Session, key authRefusal, proxied, accepted bool, err error) {
+		if authRefused != nil {
+			*authRefused = true
+		}
+		switch {
+		case accepted:
+			logger.Printf("watch: skip %s (%v); the daemon returned its trajectory with this credential", s.CascadeID, err)
+		case forbidden.has(s.PBPath, key):
+			// The daemon refused it before while serving another
+			// conversation with this endpoint and credential: it
+			// still answers, as main counted a direct refusal.
+			if FetchContactedDaemon(err, proxied) {
+				tickContactedDaemon = true
+			}
+			logger.Printf("watch: skip %s (%v); refused for this conversation only", s.CascadeID, err)
+		default:
+			pending = append(pending, pendingRefusal{path: s.PBPath, id: s.CascadeID, key: key, err: err})
+		}
+	}
+	recordSkip := func(s discovery.Session, endpoint string, err error, previousMismatch HeldRefusal, verifierFailed, captureFailed bool) {
+		var refusal *session.CompletenessError
+		if digest, ok := HoldableRefusal(err); ok && held != nil && ctx.Err() == nil {
+			held.Hold(s, endpoint, digest)
+			if digest == "" && filepath.Ext(s.PBPath) == ".db" && !completeness.IsUnsupported(err) && poll.PrivateDecoded(s.PBPath) {
+				h := held[s.PBPath]
+				h.LiveOpenFailed = true
+				held[s.PBPath] = h
+			}
+			logger.Printf("watch: skip %s (%v); not retrying until its source or the daemon endpoint changes", s.CascadeID, err)
+		} else if verifierFailed && held != nil && ctx.Err() == nil {
+			if staleDaemonCopy(err) || held.repeatsStaleCopy(s, endpoint, err) {
+				if held.holdStaleCopy(s, endpoint, err, captureRetryDelay) {
+					logger.Printf("watch: skip %s (%v); retrying isolated verification in %s without logging again until its source or daemon endpoint changes", s.CascadeID, err, captureRetryDelay)
+				}
+			} else {
+				held.holdUntilRetry(s, endpoint, captureRetryDelay)
+				logger.Printf("watch: skip %s (%v); retrying isolated verification in %s unless its inputs change", s.CascadeID, err, captureRetryDelay)
+			}
+		} else if (staleDaemonCopy(err) || held.repeatsStaleCopy(s, endpoint, err)) && held != nil && ctx.Err() == nil {
+			if held.HoldStaleCopy(s, endpoint, err) {
+				logger.Printf("watch: skip %s (%v); retrying every %s without logging again until its source or daemon endpoint changes", s.CascadeID, err, staleCopyRetryDelay(err))
+			}
+		} else if errors.As(err, &refusal) && refusal.Result.State == completeness.Incomplete && held != nil && ctx.Err() == nil {
+			delay := held.holdMismatch(s, endpoint, refusal.Result.Reason, previousMismatch)
+			if delay == 0 {
+				logger.Printf("watch: skip %s (%v); retrying next poll", s.CascadeID, err)
+			} else {
+				logger.Printf("watch: skip %s (%v); retrying in %s unless its source or daemon endpoint changes", s.CascadeID, err, delay)
+			}
+		} else if (captureFailed || errors.Is(err, daemon.ErrRecovery)) && held != nil && ctx.Err() == nil {
+			held.holdUntilRetry(s, endpoint, captureRetryDelay)
+			logger.Printf("watch: skip %s (%v); retrying capture in %s unless its inputs change", s.CascadeID, err, captureRetryDelay)
+		} else {
+			logger.Printf("watch: skip %s (%v)", s.CascadeID, err)
+		}
+		skipped++
+	}
+	writeVerified := func(s discovery.Session, traj *daemon.Trajectory, reason string) (abort bool) {
+		tickHadSuccess = true
+		if ctx.Err() != nil || stopped() {
+			return true
+		}
+		ours := verified.OwnsSidecar(s)
+		if beforeWriteSidecarHook != nil {
+			beforeWriteSidecarHook(s.SidecarPath)
+		}
+		replaced, err := locked.replaceVerified(s.SidecarPath, traj, s.ModTime)
+		if err != nil {
+			logger.Printf("watch: write sidecar %s failed: %v", s.SidecarPath, err)
+			failed++
+			return false
+		}
+		// A sidecar that already held this content stays whoever's it was: a
+		// manual sync may have written it during the fetch.
+		if replaced || ours {
+			verified.RecordWrite(s)
+		}
+		size := locked.statSize(s.SidecarPath)
+		logger.Printf("synced %s (%d steps, %dKB) [%s]%s", s.CascadeID, len(traj.Steps), size/1024, reason, session.VerifiedNote(traj))
+		synced++
+		return false
+	}
+	type deferredVerify struct {
+		prepared         *preparedCopy
+		s                discovery.Session
+		endpoint         string
+		key              authRefusal
+		proxied          bool
+		client           daemon.Client
+		answer           error
+		err              error
+		reason           string
+		previousMismatch HeldRefusal
+	}
+	var pendingVerify *deferredVerify
+	defer func() {
+		if pendingVerify != nil {
+			pendingVerify.prepared.close()
+		}
+	}()
+	// finishDeferredVerify starts the isolated verifier from the snapshot
+	// taken inline during the main loop. Running helper startup after the live
+	// pass and probeSkippedEarlyCopies avoids missing a brief live serving
+	// window (agy-reader#r4b9), while the inline snapshot preserves the source
+	// across mid-poll moves.
+	finishDeferredVerify := func() (abort bool) {
+		if pendingVerify == nil {
+			return false
+		}
+		dv := pendingVerify
+		pendingVerify = nil
+		defer dv.prepared.close()
+		if ctx.Err() != nil || stopped() {
+			return true
+		}
+		var (
+			traj           *daemon.Trajectory
+			err            = dv.err
+			reason         = dv.reason
+			verifierFailed bool
+		)
+		recovered, recoveryErr := dv.prepared.verify(ctx, verifier.config)
+		if recoveryErr == nil {
+			traj, err = recovered, nil
+			reason = "verified via isolated agy"
+		} else {
+			verifierFailed = true
+			logger.Printf("watch: isolated verification for %s failed: %v", dv.s.CascadeID, recoveryErr)
+		}
+		answer := dv.answer
+		captureFailed := false
+		var refusal *session.CompletenessError
+		if errors.As(err, &refusal) && refusal.CaptureID != "" && !locked.exists(dv.s.SidecarPath) {
+			err = captureRefusalLocked(ctx, &dv.client, dv.s, refusal, locked, logger)
+			captureFailed = !errors.Is(err, refusal)
+			if !daemon.Served(answer) {
+				// The capture's own requests are evidence too.
+				answer = err
+				credit(answer, dv.key, dv.s.PBPath)
+			}
+		}
+		authErr := errors.Is(err, daemon.ErrAuthentication)
+		accepted := daemon.Served(answer) && answer != nil
+		if !authErr && FetchContactedDaemon(answer, dv.proxied) {
+			tickContactedDaemon = true
+		}
+		if err != nil {
+			failed++
+			if authErr {
+				recordAuthRefusal(dv.s, dv.key, dv.proxied, accepted, err)
+				return false
+			}
+			recordSkip(dv.s, dv.endpoint, err, dv.previousMismatch, verifierFailed, captureFailed)
+			return false
+		}
+		return writeVerified(dv.s, traj, reason)
+	}
 	// reaches is the daemon check of a poll without daemon contact, sent at
 	// most once per poll.
 	reachChecked := false
@@ -1719,12 +2021,14 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		// standalone session before the fetch returns (*client = *next), so they
 		// are taken here and not from client afterwards (agy-reader#zqm3).
 		key := refusalKey(client)
+		fetchClient := *client
 		proxied := daemon.ClientProxied(client)
 		var (
-			traj     *daemon.Trajectory
-			from     *daemon.Client
-			own, err error
-			reason   string
+			traj              *daemon.Trajectory
+			from              *daemon.Client
+			own, err          error
+			reason            string
+			skippedEarlyCheck bool
 		)
 		if preflight != nil {
 			refusedUnread++
@@ -1742,8 +2046,10 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 				continue
 			}
 			fetchCtx := session.WithEarlyCopyBudget(ctx, earlyCopies)
-			if held.reportedStaleCopy(s, endpoint) {
-				fetchCtx = session.SkipEarlyCopyCheck(ctx)
+			doubted := (priorAuthBlocked || len(pending) > 0) && !tickAuthenticated
+			if held.reportedStaleCopy(s, endpoint) && !doubted {
+				fetchCtx = session.SkipEarlyCopyCheck(fetchCtx)
+				skippedEarlyCheck = true
 			}
 			traj, from, own, err = session.FetchCandidatesContext(fetchCtx, client, root, s, pinned, discoverRecoveryConnections)
 			if stopped() {
@@ -1758,26 +2064,24 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		// copy, and a capture that fails to save locally after the daemon
 		// served the trajectory (agy-reader#zf7k) do not change it.
 		answer := own
-		// credit records an answer's evidence for the endpoint and credential
-		// that gave it, before any branch below can postpone the conversation
-		// (agy-reader#18d3). Only the answer of the endpoint and credential
-		// that was asked releases a forbidden-only conversation
-		// (agy-reader#x9w6r).
-		credit := func(outcome error, identity authRefusal) {
-			if daemon.Served(outcome) {
-				tickContactedDaemon = true
-				tickAuthenticated = true
-				served[identity] = true
-				forbidden.release(s.PBPath)
-			}
+		credit(answer, key, s.PBPath)
+		var skippedErr *session.SkippedEarlyCopyError
+		if skippedEarlyCheck && !daemon.Served(answer) && errors.As(own, &skippedErr) && skippedErr.CascadeID != "" {
+			skippedEarlyCopies = append(skippedEarlyCopies, skippedEarlyCopy{
+				s:       s,
+				id:      skippedErr.CascadeID,
+				client:  fetchClient,
+				key:     key,
+				proxied: proxied,
+				totals:  skippedErr.Totals,
+			})
 		}
-		credit(answer, key)
 		// After a content mismatch a standalone session may have served the
 		// conversation and become client. Its own success credits its own
 		// endpoint and credential, as before, beside the first daemon's reply
 		// above (agy-reader#zqm3).
 		if moved := refusalKey(client); err == nil && moved != key {
-			credit(nil, moved)
+			credit(nil, moved, s.PBPath)
 		}
 		if err == nil && from != client {
 			reason += " via standalone session " + from.BaseURL
@@ -1792,14 +2096,27 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			}
 			triedVerifier = true
 			verifier.lastAttempt[s.PBPath] = time.Now()
-			recovered, recoveryErr := verifyCopy(ctx, verifier.config, s)
-			if recoveryErr == nil {
-				traj, err = recovered, nil
-				reason = "verified via isolated agy"
-			} else {
-				verifierFailed = true
-				logger.Printf("watch: isolated verification for %s failed: %v", s.CascadeID, recoveryErr)
+			prepared, prepErr := prepareCopy(ctx, verifier.config, s)
+			if prepErr == nil {
+				if FetchContactedDaemon(answer, proxied) {
+					tickContactedDaemon = true
+				}
+				pendingVerify = &deferredVerify{
+					prepared:         prepared,
+					s:                s,
+					endpoint:         endpoint,
+					key:              key,
+					proxied:          proxied,
+					client:           fetchClient,
+					answer:           answer,
+					err:              err,
+					reason:           reason,
+					previousMismatch: previousMismatch,
+				}
+				continue
 			}
+			verifierFailed = true
+			logger.Printf("watch: isolated verification for %s failed: %v", s.CascadeID, prepErr)
 		}
 		captureFailed := false
 		var refusal *session.CompletenessError
@@ -1809,7 +2126,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			if !daemon.Served(answer) {
 				// The capture's own requests are evidence too.
 				answer = err
-				credit(answer, key)
+				credit(answer, key, s.PBPath)
 			}
 		}
 		authErr := errors.Is(err, daemon.ErrAuthentication)
@@ -1823,23 +2140,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		if err != nil {
 			failed++
 			if authErr {
-				if authRefused != nil {
-					*authRefused = true
-				}
-				switch {
-				case accepted:
-					logger.Printf("watch: skip %s (%v); the daemon returned its trajectory with this credential", s.CascadeID, err)
-				case forbidden.has(s.PBPath, key):
-					// The daemon refused it before while serving another
-					// conversation with this endpoint and credential: it
-					// still answers, as main counted a direct refusal.
-					if FetchContactedDaemon(err, proxied) {
-						tickContactedDaemon = true
-					}
-					logger.Printf("watch: skip %s (%v); refused for this conversation only", s.CascadeID, err)
-				default:
-					pending = append(pending, pendingRefusal{path: s.PBPath, id: s.CascadeID, key: key, err: err})
-				}
+				recordAuthRefusal(s, key, proxied, accepted, err)
 				continue
 			}
 			down := IsConnRefused(err, proxied)
@@ -1856,12 +2157,17 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 				}
 			}
 			if down {
+				probeSkippedEarlyCopies()
 				// Main fetched, and so synced, each slow-current
 				// conversation before this one.
 				if synced == 0 && len(slow) > 0 {
 					confirmSlow(sessions[:i], func() bool {
 						return confirmedSlow == 0 && (standaloneConfirmed == 0 || credentialDoubted())
 					})
+					probeSkippedEarlyCopies()
+				}
+				if finishDeferredVerify() {
+					return
 				}
 				if rejected := settle(); rejected != nil {
 					authBlocked = true
@@ -1877,64 +2183,18 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 				*consecutiveFailures++
 				return
 			}
-			if digest, ok := HoldableRefusal(err); ok && held != nil && ctx.Err() == nil {
-				held.Hold(s, endpoint, digest)
-				if digest == "" && filepath.Ext(s.PBPath) == ".db" && !completeness.IsUnsupported(err) && poll.PrivateDecoded(s.PBPath) {
-					h := held[s.PBPath]
-					h.LiveOpenFailed = true
-					held[s.PBPath] = h
-				}
-				logger.Printf("watch: skip %s (%v); not retrying until its source or the daemon endpoint changes", s.CascadeID, err)
-			} else if verifierFailed && held != nil && ctx.Err() == nil {
-				held.holdUntilRetry(s, endpoint, captureRetryDelay)
-				logger.Printf("watch: skip %s (%v); retrying isolated verification in %s unless its inputs change", s.CascadeID, err, captureRetryDelay)
-			} else if (staleDaemonCopy(err) || held.repeatsStaleCopy(s, endpoint, err)) && held != nil && ctx.Err() == nil {
-				if held.HoldStaleCopy(s, endpoint, err) {
-					logger.Printf("watch: skip %s (%v); retrying every %s without logging again until its source or daemon endpoint changes", s.CascadeID, err, staleCopyRetryDelay(err))
-				}
-			} else if errors.As(err, &refusal) && refusal.Result.State == completeness.Incomplete && held != nil && ctx.Err() == nil {
-				delay := held.holdMismatch(s, endpoint, refusal.Result.Reason, previousMismatch)
-				if delay == 0 {
-					logger.Printf("watch: skip %s (%v); retrying next poll", s.CascadeID, err)
-				} else {
-					logger.Printf("watch: skip %s (%v); retrying in %s unless its source or daemon endpoint changes", s.CascadeID, err, delay)
-				}
-			} else if (captureFailed || errors.Is(err, daemon.ErrRecovery)) && held != nil && ctx.Err() == nil {
-				held.holdUntilRetry(s, endpoint, captureRetryDelay)
-				logger.Printf("watch: skip %s (%v); retrying capture in %s unless its inputs change", s.CascadeID, err, captureRetryDelay)
-			} else {
-				logger.Printf("watch: skip %s (%v)", s.CascadeID, err)
-			}
-			skipped++
+			recordSkip(s, endpoint, err, previousMismatch, verifierFailed, captureFailed)
 			continue
 		}
-		tickHadSuccess = true
-		if ctx.Err() != nil || stopped() {
+		if writeVerified(s, traj, reason) {
 			return
 		}
-		ours := verified.OwnsSidecar(s)
-		if beforeWriteSidecarHook != nil {
-			beforeWriteSidecarHook(s.SidecarPath)
-		}
-		replaced, err := locked.replaceVerified(s.SidecarPath, traj, s.ModTime)
-		if err != nil {
-			logger.Printf("watch: write sidecar %s failed: %v", s.SidecarPath, err)
-			failed++
-			continue
-		}
-		// A sidecar that already held this content stays whoever's it was: a
-		// manual sync may have written it during the fetch.
-		if replaced || ours {
-			verified.RecordWrite(s)
-		}
-		size := locked.statSize(s.SidecarPath)
-		logger.Printf("synced %s (%d steps, %dKB) [%s]%s", s.CascadeID, len(traj.Steps), size/1024, reason, session.VerifiedNote(traj))
-		synced++
 	}
 
 	if refusedUnread > 0 {
 		logger.Printf("watch: credential still rejected; %d unchanged stale conversation(s) refused without re-reading their databases", refusedUnread)
 	}
+	probeSkippedEarlyCopies()
 	if synced == 0 && len(slow) > 0 && ctx.Err() == nil {
 		// The poll would count toward the idle timeout: a refusal that
 		// nothing served (settle below), a carried rejection not cleared, or
@@ -1946,6 +2206,10 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			}
 			return credentialDoubted() || (!tickContactedDaemon && reaches() != nil)
 		})
+		probeSkippedEarlyCopies()
+	}
+	if finishDeferredVerify() {
+		return
 	}
 	if rejected := settle(); rejected != nil {
 		logRejected(rejected)

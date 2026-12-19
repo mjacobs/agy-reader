@@ -135,6 +135,11 @@ func fetchOnce(ctx context.Context, client *daemon.Client, s discovery.Session) 
 				err = fmt.Errorf("%w: %w", daemon.ErrRecovery, err)
 				if earlierTranscript(ctx, client, id, before, err) {
 					err = &StaleTranscriptError{Err: err}
+				} else if ctx.Value(skipEarlyCopyCheckKey{}) != nil {
+					var totals *daemon.TranscriptTotalsError
+					if errors.As(err, &totals) && totals.Steps <= before.StepCount {
+						err = &SkippedEarlyCopyError{CascadeID: id, Totals: *totals, Err: err}
+					}
 				}
 				return nil, err
 			}
@@ -271,6 +276,57 @@ func earlierTranscript(ctx context.Context, client *daemon.Client, id string, be
 	defer cancel()
 	t, err := client.GetTranscript(ctx, id, true, totals.Steps, totals.Generators, totals.Executors)
 	return err == nil && before.EarlierCopy(t.RawJSON)
+}
+
+// SkippedEarlyCopyError wraps a transcript totals refusal whose early-copy
+// check was skipped via SkipEarlyCopyCheck. It carries the persisted cascade ID
+// read from that fetch's snapshot so a later ProbeEarlierTranscript uses the
+// same ID even if the source is moved or archived before probing.
+type SkippedEarlyCopyError struct {
+	CascadeID string
+	Totals    daemon.TranscriptTotalsError
+	Err       error
+}
+
+func (e *SkippedEarlyCopyError) Error() string { return e.Err.Error() }
+func (e *SkippedEarlyCopyError) Unwrap() error { return e.Err }
+
+// ProbeEarlierTranscript runs the raw transcript fetch that SkipEarlyCopyCheck
+// skipped and reports whether any reply carried conversation data for client's
+// endpoint and credential, along with the fetch error (agy-reader#73m4). It
+// bounds each probe by earlyCopyCheckTimeout and, when ctx carries an
+// EarlyCopyBudget, shares that budget across probes so stalled checks cannot
+// accumulate past it (agy-reader#w0c5).
+func ProbeEarlierTranscript(ctx context.Context, client *daemon.Client, id string, totals daemon.TranscriptTotalsError) (carried bool, err error) {
+	if id == "" {
+		return false, &CompletenessError{
+			Result:    completeness.Result{State: completeness.Incomplete, Reason: "persisted cascade identity is empty"},
+			BeforeRPC: true,
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	limit := earlyCopyCheckTimeout
+	if b, ok := ctx.Value(earlyCopyBudgetKey{}).(*EarlyCopyBudget); ok && b != nil {
+		limit = b.take(earlyCopyCheckTimeout)
+		start := time.Now()
+		defer func(granted time.Duration) { b.refund(granted - time.Since(start)) }(limit)
+		if limit <= 0 {
+			return false, &CompletenessError{
+				Result:    completeness.Result{State: completeness.Incomplete, Reason: "early-copy probe budget exhausted"},
+				BeforeRPC: true,
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	ctx, ev := daemon.WithReplyEvidence(ctx)
+	_, err = client.GetTranscript(ctx, id, true, totals.Steps, totals.Generators, totals.Executors)
+	return ev.Carried(), err
 }
 
 // FetchRecover tries a finite scan of existing root-owned candidates

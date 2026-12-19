@@ -332,11 +332,15 @@ func retryInputs(s discovery.Session, endpoint string) HeldRefusal {
 // conversation every retry for as long as the daemon ran (agy-reader#fzpd,
 // agy-reader#mez7).
 func (m RefusalMemo) HoldStaleCopy(s discovery.Session, endpoint string, err error) (log bool) {
+	return m.holdStaleCopy(s, endpoint, err, staleCopyRetryDelay(err))
+}
+
+func (m RefusalMemo) holdStaleCopy(s discovery.Session, endpoint string, err error, delay time.Duration) (log bool) {
 	if m == nil {
 		return true
 	}
 	prev, seen := m[s.PBPath]
-	m.holdUntilRetry(s, endpoint, staleCopyRetryDelay(err))
+	m.holdUntilRetry(s, endpoint, delay)
 	held, ok := m[s.PBPath]
 	if !ok {
 		return true

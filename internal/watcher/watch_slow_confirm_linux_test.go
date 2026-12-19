@@ -143,20 +143,6 @@ func readyScript(t *testing.T, url string) string {
 	return `printf '{"Port":` + port + `,"Token":"isolated"}\n'; cat >/dev/null`
 }
 
-// expiryPoll runs up to polls polls, calling before(poll) first when it is
-// set, and returns the poll that expired the root, or 0 if none did.
-func expiryPoll(w *Watcher, polls int, before func(poll int)) int {
-	for poll := 1; poll <= polls; poll++ {
-		if before != nil {
-			before(poll)
-		}
-		if w.Tick() || w.IdleExpired {
-			return poll
-		}
-	}
-	return 0
-}
-
 // agy-reader#8fdn. A pinned direct daemon stopped before the first poll, and
 // the only conversation is current with a slow check. Before grsx (efa7bf8)
 // the check found it stale, the fetch got a refused connection, and the root
@@ -477,6 +463,7 @@ func TestSlowCurrentConfirmationExpiresNoEarlierThanMain(t *testing.T) {
 		{"n9g8 daemon stops mid-poll", 2, replayN9g8},
 		{"rv-31q1.1 listing does not end the pass", 0, replay31q1Listing},
 		{"9m0n mid-poll archive move", 3, replay9m0n},
+		{"73m4 remembered early copy followed by refusal", 0, func(t *testing.T) (int, *bytes.Buffer) { return replay73m4(t, false) }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -491,9 +478,6 @@ func TestSlowCurrentConfirmationExpiresNoEarlierThanMain(t *testing.T) {
 		})
 	}
 }
-
-// replayPolls is how many polls each replay runs.
-const replayPolls = 6
 
 // rv-y1nh.1 (agy-reader#z8md). A is slow-current, B is refused with 401. The
 // daemon answers A with an empty trajectory on poll 1 and serves it from poll

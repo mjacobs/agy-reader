@@ -3,6 +3,7 @@ package watcher
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/mjacobs/agy-reader/internal/completeness"
+	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/session"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
@@ -321,6 +323,1087 @@ func TestWatchLogsEarlyTranscriptCopyOnceAtTheCaptureDelay(t *testing.T) {
 	}
 	if refusalLines(&logs) != 1 {
 		t.Fatalf("the same early transcript copy was logged again: %s", logs.String())
+	}
+}
+
+// expiryPoll runs up to polls polls, calling before(poll) first when it is
+// set, and returns the poll that expired the root, or 0 if none did.
+func expiryPoll(w *Watcher, polls int, before func(poll int)) int {
+	for poll := 1; poll <= polls; poll++ {
+		if before != nil {
+			before(poll)
+		}
+		if w.Tick() || w.IdleExpired {
+			return poll
+		}
+	}
+	return 0
+}
+
+// replayPolls is how many polls each replay runs.
+const replayPolls = 6
+
+func oversizedTwoStepFixture(t *testing.T) (string, discovery.Session) {
+	t.Helper()
+	return oversizedTwoStepSession(t, t.TempDir(), completeID, completeID)
+}
+
+func oversizedTwoStepSession(t *testing.T, root, filenameID, cascadeID string) (string, discovery.Session) {
+	t.Helper()
+	dbPath := filepath.Join(root, "conversations", filenameID+".db")
+	sidecarPath := strings.TrimSuffix(dbPath, ".db") + ".trajectory.json"
+	secondStep := `{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"second"}}`
+	db := testfixture.Source(t, dbPath, []byte(`{"cascadeId":"`+cascadeID+`","metadata":{},"steps":[`+transcriptStep+`,`+secondStep+`]}`))
+	testfixture.Exec(t, db, "INSERT INTO executor_metadata VALUES(0,zeroblob(67108865))")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root, mkSession(filenameID, dbPath, sidecarPath, info.ModTime())
+}
+
+func addPlainSession(t *testing.T, root, id string) string {
+	t.Helper()
+	dbPath := filepath.Join(root, "conversations", id+".db")
+	db := testfixture.Source(t, dbPath, payloadFor(id, "x"))
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return dbPath
+}
+
+func writeSidecar(t *testing.T, dbPath string) {
+	t.Helper()
+	sidecar := strings.TrimSuffix(dbPath, ".db") + ".trajectory.json"
+	if err := os.WriteFile(sidecar, []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func transcriptEnvelope(header []byte, steps int) []byte {
+	env := protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), header)
+	if steps > 0 {
+		env = protowire.AppendVarint(protowire.AppendTag(env, 3, protowire.VarintType), uint64(steps))
+	}
+	return env
+}
+
+// agy-reader#56c2. When the paired verifier exits before readiness after the
+// watcher identified an earlier copy of an oversized transcript, the retry hold
+// must still remember that the copy was reported so the next poll skips
+// GetCascadeTrajectorySteps and avoids logging the same early copy again.
+func TestFailedVerifierRetryDoesNotRefetchReportedEarlyCopy(t *testing.T) {
+	now := time.Now()
+	old := refusalNow
+	refusalNow = func() time.Time { return now }
+	t.Cleanup(func() { refusalNow = old })
+	root, _ := oversizedTwoStepFixture(t)
+	d := newTranscriptDaemon(t, transcriptHeader, []string{transcriptStep}, [3]int{1, 0, 0})
+	var logs bytes.Buffer
+	w := heldWatcher(t, root, d.URL, &logs)
+	w.verifier = shellVerifier(t, `exit 1`)
+	w.Tick()
+	if got := d.pages.Load(); got != 1 {
+		t.Fatalf("poll 1 paged steps %d times, want 1: %s", got, logs.String())
+	}
+	if got := d.envs.Load(); got != 2 {
+		t.Fatalf("poll 1 fetched %d envelopes, want 2: %s", got, logs.String())
+	}
+	now = now.Add(captureRetryDelay)
+	w.Tick()
+	if got := d.pages.Load(); got != 1 {
+		t.Fatalf("retry after failed verifier paged the reported early copy again (%d calls total): %s", got, logs.String())
+	}
+	if got := d.envs.Load(); got != 3 {
+		t.Fatalf("retry fetched %d envelopes total, want 3 (compact only on poll 2): %s", got, logs.String())
+	}
+	if got := refusalLines(&logs); got != 1 {
+		t.Fatalf("reported early copy logged %d times, want 1: %s", got, logs.String())
+	}
+}
+
+func isFullTranscriptRequest(body []byte) bool {
+	for len(body) > 0 {
+		n, _, k := protowire.ConsumeField(body)
+		if k < 0 {
+			return false
+		}
+		if n == 3 || n == 4 {
+			return true
+		}
+		body = body[k:]
+	}
+	return false
+}
+
+func protoCascadeID(body []byte) string {
+	for len(body) > 0 {
+		n, typ, k := protowire.ConsumeTag(body)
+		if k < 0 {
+			return ""
+		}
+		body = body[k:]
+		if n == 1 && typ == protowire.BytesType {
+			v, vk := protowire.ConsumeBytes(body)
+			if vk < 0 {
+				return ""
+			}
+			return string(v)
+		}
+		vk := protowire.ConsumeFieldValue(n, typ, body)
+		if vk < 0 {
+			return ""
+		}
+		body = body[vk:]
+	}
+	return ""
+}
+
+// rv-1py5.1 (agy-reader#73m4, carried on agy-reader#56c2). Compact transcript
+// responses carry an empty trajectory and totals (1, 0, 0), giving no
+// credential evidence; only the full/raw reply and step page carry A's header
+// and first step. Remembering the early copy after a failed verifier must not
+// suppress that credential evidence when another conversation B returns 401.
+func replay73m4(t *testing.T, aNewer bool) (int, *bytes.Buffer) {
+	now := time.Now()
+	old := refusalNow
+	refusalNow = func() time.Time { return now }
+	t.Cleanup(func() { refusalNow = old })
+	root, a := oversizedTwoStepFixture(t)
+	if aNewer {
+		future := now.Add(time.Hour)
+		if err := os.Chtimes(a.PBPath, future, future); err != nil {
+			t.Fatal(err)
+		}
+	}
+	header := testfixture.Binary(t, testfixture.Message(t, "gemini_coder.Trajectory", []byte(transcriptHeader)).ProtoReflect())
+	step := json.RawMessage(transcriptStep)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/LoadTrajectory"):
+			if bytes.Contains(body, []byte(secondID)) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_, _ = io.WriteString(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") && r.Header.Get("Content-Type") == "application/proto":
+			h := []byte{}
+			if isFullTranscriptRequest(body) {
+				h = header
+			}
+			_, _ = w.Write(transcriptEnvelope(h, 1))
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectorySteps"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"steps": []json.RawMessage{step}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	var logs bytes.Buffer
+	w := heldWatcher(t, root, srv.URL, &logs)
+	w.Interval = captureRetryDelay
+	w.IdleTimeout = 2 * captureRetryDelay
+	w.verifier = shellVerifier(t, `exit 1`)
+	expiry := expiryPoll(w, replayPolls, func(poll int) {
+		if poll == 2 {
+			bTime := now.Add(time.Hour)
+			if aNewer {
+				bTime = now.Add(-time.Hour)
+			}
+			bPath := addPlainSession(t, root, secondID)
+			if err := os.Chtimes(bPath, bTime, bTime); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if poll >= 2 {
+			now = now.Add(captureRetryDelay)
+		}
+		if poll >= 3 && w.AuthBlocked {
+			t.Errorf("poll %d left AuthBlocked set after poll %d despite raw early-copy evidence", poll-1, poll-1)
+		}
+	})
+	return expiry, &logs
+}
+
+func TestFailedVerifierRetryPreservesEarlyCopyCredentialEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		aNewer bool
+	}{
+		{"B newer than A", false},
+		{"A newer than B", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, logs := replay73m4(t, tc.aNewer)
+			if got != 0 {
+				t.Fatalf("root expired on poll %d; b7a1069 keeps polling; logs:\n%s", got, logs)
+			}
+		})
+	}
+}
+
+// A deferred raw transcript probe must use its own timeout instead of the
+// poll's shared EarlyCopyBudget, so a slow early-copy check on another
+// conversation cannot drain the budget and drop credential evidence.
+func TestSkippedEarlyCopyProbeNotStarvedByPollBudget(t *testing.T) {
+	now := time.Now()
+	oldNow := refusalNow
+	refusalNow = func() time.Time { return now }
+	t.Cleanup(func() { refusalNow = oldNow })
+	oldBudget := earlyCopyPollBudget
+	earlyCopyPollBudget = 100 * time.Millisecond
+	t.Cleanup(func() { earlyCopyPollBudget = oldBudget })
+
+	const cID = "33333333-3333-4333-8333-333333333333"
+	root, _ := oversizedTwoStepFixture(t)
+	aHeader := testfixture.Binary(t, testfixture.Message(t, "gemini_coder.Trajectory", []byte(transcriptHeader)).ProtoReflect())
+	step := json.RawMessage(transcriptStep)
+
+	var (
+		refuseB   atomic.Bool
+		retryA    atomic.Bool
+		aRetryRaw atomic.Int64
+		cPages    atomic.Int64
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/LoadTrajectory"):
+			if bytes.Contains(body, []byte(secondID)) && refuseB.Load() {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_, _ = io.WriteString(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") && r.Header.Get("Content-Type") != "application/proto":
+			_, _ = fmt.Fprintf(w, `{"trajectory":%s}`, payloadFor(secondID, "different"))
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") && r.Header.Get("Content-Type") == "application/proto":
+			id := protoCascadeID(body)
+			full := isFullTranscriptRequest(body)
+			if id == completeID && full && retryA.Load() {
+				aRetryRaw.Add(1)
+			}
+			// C returns an empty header on both compact and raw envelopes so
+			// draining earlyCopies on C's stalled step page carries no
+			// credential evidence; only probing A can excuse B's 401.
+			h := []byte{}
+			if full && id == completeID {
+				h = aHeader
+			}
+			_, _ = w.Write(transcriptEnvelope(h, 1))
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectorySteps"):
+			var req struct{ CascadeID string }
+			_ = json.Unmarshal(body, &req)
+			if req.CascadeID == cID {
+				cPages.Add(1)
+				<-r.Context().Done()
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"steps": []json.RawMessage{step}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	var logs bytes.Buffer
+	w := heldWatcher(t, root, srv.URL, &logs)
+	w.Interval = time.Minute
+	w.IdleTimeout = 2 * time.Minute
+	w.verifier = shellVerifier(t, `exit 1`)
+
+	// Poll 1: A logs its early copy and spends the first verifier attempt.
+	w.Tick()
+	// Poll 2: C drains the shared budget on a slow step page and spends attempt 2.
+	now = now.Add(time.Minute)
+	_, c := oversizedTwoStepSession(t, root, cID, cID)
+	w.Tick()
+	// Poll 3: B spends attempt 3 so verifier.order puts A, then C, then B on retry.
+	now = now.Add(time.Minute)
+	bPath := addPlainSession(t, root, secondID)
+	w.Tick()
+	if cPages.Load() == 0 {
+		t.Fatalf("expected C's slow step page to run before retry; logs:\n%s", logs.String())
+	}
+
+	// Invalidate C's and B's holds so C drains the budget again and B returns 401
+	// right after C on A's retry poll.
+	writeSidecar(t, c.PBPath)
+	writeSidecar(t, bPath)
+	refuseB.Store(true)
+	cPages.Store(0)
+	retryA.Store(true)
+	now = now.Add(captureRetryDelay - 2*time.Minute)
+	if w.Tick() || w.IdleExpired {
+		t.Fatalf("retry poll expired the root; logs:\n%s", logs.String())
+	}
+	if cPages.Load() == 0 {
+		t.Fatalf("C did not drain earlyCopies on A's retry poll; logs:\n%s", logs.String())
+	}
+	if aRetryRaw.Load() != 1 {
+		t.Fatalf("A raw probe ran %d times on retry poll, want 1; logs:\n%s", aRetryRaw.Load(), logs.String())
+	}
+	if w.AuthBlocked {
+		t.Fatalf("retry poll left AuthBlocked set after probing A; logs:\n%s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "refuses only this one") {
+		t.Fatalf("expected B to be marked forbidden-only using A's probe; logs:\n%s", logs.String())
+	}
+}
+
+// On a proxied client, FetchContactedDaemon returns false for
+// TranscriptTotalsError, so a skipped early-copy check must still be probed
+// when tickContactedDaemon is false.
+func TestFailedVerifierRetryPreservesProxiedDaemonContact(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		retrySteps   int
+		retryHeader  bool
+		retryStatus  int
+		wantFailures int
+		wantListings int
+	}{
+		{"carried raw reply", 1, true, http.StatusOK, 0, 0},
+		{"non-serving nil error", 0, false, http.StatusOK, 0, 0},
+		{"non-serving 404 error", 1, false, http.StatusNotFound, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			old := refusalNow
+			refusalNow = func() time.Time { return now }
+			t.Cleanup(func() { refusalNow = old })
+			root, _ := oversizedTwoStepFixture(t)
+			header := testfixture.Binary(t, testfixture.Message(t, "gemini_coder.Trajectory", []byte(transcriptHeader)).ProtoReflect())
+			step := json.RawMessage(transcriptStep)
+
+			var (
+				onRetry  atomic.Bool
+				rawCalls atomic.Int64
+				listings atomic.Int64
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/LoadTrajectory"):
+					_, _ = io.WriteString(w, `{}`)
+				case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") && r.Header.Get("Content-Type") == "application/proto":
+					full := isFullTranscriptRequest(body)
+					if !onRetry.Load() {
+						h := []byte{}
+						if full {
+							h = header
+						}
+						_, _ = w.Write(transcriptEnvelope(h, 1))
+						return
+					}
+					if !full {
+						_, _ = w.Write(transcriptEnvelope(nil, tc.retrySteps))
+						return
+					}
+					rawCalls.Add(1)
+					if tc.retryStatus != http.StatusOK {
+						http.Error(w, "missing", tc.retryStatus)
+						return
+					}
+					h := []byte{}
+					if tc.retryHeader {
+						h = header
+					}
+					_, _ = w.Write(transcriptEnvelope(h, tc.retrySteps))
+				case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectorySteps"):
+					_ = json.NewEncoder(w).Encode(map[string]any{"steps": []json.RawMessage{step}})
+				default:
+					listings.Add(1)
+					http.Error(w, "listing unavailable", http.StatusInternalServerError)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			proxyURL, err := url.Parse(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
+			t.Cleanup(transport.CloseIdleConnections)
+			client := daemon.NewClient("http://daemon.invalid:41234")
+			client.HTTP.Transport = transport
+
+			var logs bytes.Buffer
+			w := heldWatcher(t, root, client.BaseURL, &logs)
+			w.Client = client
+			w.Interval = time.Minute
+			w.IdleTimeout = 2 * time.Minute
+			w.verifier = shellVerifier(t, `exit 1`)
+
+			w.Tick()
+			onRetry.Store(true)
+			now = now.Add(captureRetryDelay)
+			w.Tick()
+			if rawCalls.Load() != 1 {
+				t.Fatalf("proxied retry probed raw transcript %d times, want 1; logs:\n%s", rawCalls.Load(), logs.String())
+			}
+			if w.ConsecutiveFailures != tc.wantFailures {
+				t.Fatalf("consecutiveFailures = %d, want %d; logs:\n%s", w.ConsecutiveFailures, tc.wantFailures, logs.String())
+			}
+			if got := int(listings.Load()); got != tc.wantListings {
+				t.Fatalf("listing RPC called %d times, want %d; logs:\n%s", got, tc.wantListings, logs.String())
+			}
+		})
+	}
+}
+
+// agy-reader#w0c5. Through a forward proxy, stalled step pages on multiple
+// skipped early-copy probes must share one poll-wide budget instead of
+// accumulating a fresh earlyCopyCheckTimeout per conversation before watch
+// tries the healthy listing RPC.
+func TestSkippedEarlyCopyStalledProxiedProbesShareBudget(t *testing.T) {
+	now := time.Now()
+	oldNow := refusalNow
+	refusalNow = func() time.Time { return now }
+	t.Cleanup(func() { refusalNow = oldNow })
+	oldBudget := earlyCopyPollBudget
+	earlyCopyPollBudget = 100 * time.Millisecond
+	t.Cleanup(func() { earlyCopyPollBudget = oldBudget })
+
+	ids := []string{
+		"11111111-1111-4111-8111-111111111111",
+		"22222222-2222-4222-8222-222222222222",
+		"33333333-3333-4333-8333-333333333333",
+	}
+	root := t.TempDir()
+	headers := make(map[string][]byte, len(ids))
+	for _, id := range ids {
+		oversizedTwoStepSession(t, root, id, id)
+		headers[id] = testfixture.Binary(t, testfixture.Message(t, "gemini_coder.Trajectory", []byte(`{"cascadeId":"`+id+`","metadata":{}}`)).ProtoReflect())
+	}
+	step := json.RawMessage(transcriptStep)
+
+	var (
+		onPoll2        atomic.Bool
+		poll2RawEnvs   atomic.Int64
+		poll2StepPages atomic.Int64
+		poll2Listings  atomic.Int64
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/LoadTrajectory"):
+			_, _ = io.WriteString(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") && r.Header.Get("Content-Type") == "application/proto":
+			id := protoCascadeID(body)
+			full := isFullTranscriptRequest(body)
+			if !onPoll2.Load() {
+				h := []byte{}
+				if full {
+					h = headers[id]
+				}
+				_, _ = w.Write(transcriptEnvelope(h, 1))
+				return
+			}
+			if full {
+				poll2RawEnvs.Add(1)
+			}
+			_, _ = w.Write(transcriptEnvelope(nil, 1))
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectorySteps"):
+			if onPoll2.Load() {
+				poll2StepPages.Add(1)
+				<-r.Context().Done()
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"steps": []json.RawMessage{step}})
+		case strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories"):
+			if onPoll2.Load() {
+				poll2Listings.Add(1)
+			}
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	proxyURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
+	t.Cleanup(transport.CloseIdleConnections)
+	client := daemon.NewClient("http://daemon.invalid:41234")
+	client.HTTP.Transport = transport
+
+	var logs bytes.Buffer
+	w := heldWatcher(t, root, client.BaseURL, &logs)
+	w.Client = client
+	w.Interval = time.Minute
+	w.IdleTimeout = 2 * time.Minute
+
+	w.Tick()
+	if w.ConsecutiveFailures != 0 || refusalLines(&logs) != len(ids) {
+		t.Fatalf("poll 1 failures=%d refusalLines=%d, want 0 and %d; logs:\n%s", w.ConsecutiveFailures, refusalLines(&logs), len(ids), logs.String())
+	}
+
+	onPoll2.Store(true)
+	now = now.Add(captureRetryDelay)
+	start := time.Now()
+	w.Tick()
+	elapsed := time.Since(start)
+	if got := poll2StepPages.Load(); got != 1 {
+		t.Fatalf("poll 2 sent %d stalled step-page requests in %v, want 1 within budget; logs:\n%s", got, elapsed, logs.String())
+	}
+	if got := poll2RawEnvs.Load(); got != 1 {
+		t.Fatalf("poll 2 sent %d raw probe envelopes in %v, want 1 within budget; logs:\n%s", got, elapsed, logs.String())
+	}
+	if got := poll2Listings.Load(); got != 1 {
+		t.Fatalf("poll 2 sent %d listing RPCs, want 1; logs:\n%s", got, logs.String())
+	}
+	if w.ConsecutiveFailures != 0 || w.IdleExpired {
+		t.Fatalf("poll 2 failures=%d idleExpired=%v; logs:\n%s", w.ConsecutiveFailures, w.IdleExpired, logs.String())
+	}
+}
+
+// agy-reader#w49d. Through a forward proxy with the production five-second
+// budget, one stalled skipped early-copy probe (A) must not consume the
+// budget and starve a prompt later probe (B) whose reply resolves a 401 on C.
+func TestSkippedEarlyCopyStalledProbePreservesCredentialEvidence(t *testing.T) {
+	now := time.Now()
+	oldNow := refusalNow
+	refusalNow = func() time.Time { return now }
+	t.Cleanup(func() { refusalNow = oldNow })
+
+	const (
+		aID = "11111111-1111-4111-8111-111111111111"
+		bID = "22222222-2222-4222-8222-222222222222"
+		cID = "33333333-3333-4333-8333-333333333333"
+	)
+	root, a := oversizedTwoStepSession(t, t.TempDir(), aID, aID)
+	_, b := oversizedTwoStepSession(t, root, bID, bID)
+	aTime := now.Add(-time.Minute)
+	bTime := now.Add(-2 * time.Minute)
+	if err := os.Chtimes(a.PBPath, aTime, aTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(b.PBPath, bTime, bTime); err != nil {
+		t.Fatal(err)
+	}
+	headers := map[string][]byte{
+		aID: testfixture.Binary(t, testfixture.Message(t, "gemini_coder.Trajectory", []byte(`{"cascadeId":"`+aID+`","metadata":{}}`)).ProtoReflect()),
+		bID: testfixture.Binary(t, testfixture.Message(t, "gemini_coder.Trajectory", []byte(`{"cascadeId":"`+bID+`","metadata":{}}`)).ProtoReflect()),
+	}
+	step := json.RawMessage(transcriptStep)
+
+	var onPoll2 atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/LoadTrajectory"):
+			if onPoll2.Load() && bytes.Contains(body, []byte(cID)) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_, _ = io.WriteString(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") && r.Header.Get("Content-Type") == "application/proto":
+			id := protoCascadeID(body)
+			full := isFullTranscriptRequest(body)
+			if !onPoll2.Load() {
+				var h []byte
+				if full {
+					h = headers[id]
+				}
+				_, _ = w.Write(transcriptEnvelope(h, 1))
+				return
+			}
+			var h []byte
+			if full && id == bID {
+				h = headers[bID]
+			}
+			_, _ = w.Write(transcriptEnvelope(h, 1))
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectorySteps"):
+			var req struct{ CascadeID string }
+			_ = json.Unmarshal(body, &req)
+			if onPoll2.Load() && req.CascadeID == aID {
+				<-r.Context().Done()
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"steps": []json.RawMessage{step}})
+		case strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories"):
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	proxyURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
+	t.Cleanup(transport.CloseIdleConnections)
+	client := daemon.NewClient("http://daemon.invalid:41234")
+	client.HTTP.Transport = transport
+
+	var logs bytes.Buffer
+	w := heldWatcher(t, root, client.BaseURL, &logs)
+	w.Client = client
+	w.Interval = time.Minute
+	w.IdleTimeout = 2 * time.Minute
+
+	w.Tick()
+	if w.ConsecutiveFailures != 0 || refusalLines(&logs) != 2 {
+		t.Fatalf("poll 1 failures=%d refusalLines=%d, want 0 and 2; logs:\n%s", w.ConsecutiveFailures, refusalLines(&logs), logs.String())
+	}
+
+	onPoll2.Store(true)
+	now = now.Add(captureRetryDelay)
+	cPath := addPlainSession(t, root, cID)
+	cTime := bTime.Add(-time.Minute)
+	if err := os.Chtimes(cPath, cTime, cTime); err != nil {
+		t.Fatal(err)
+	}
+	if w.Tick() || w.AuthBlocked || w.ConsecutiveFailures != 0 || w.IdleExpired {
+		t.Fatalf("poll 2 authBlocked=%v failures=%d idleExpired=%v; logs:\n%s", w.AuthBlocked, w.ConsecutiveFailures, w.IdleExpired, logs.String())
+	}
+	if !strings.Contains(logs.String(), "refuses only this one") {
+		t.Fatalf("expected C refusal to be classified as specific to C; logs:\n%s", logs.String())
+	}
+
+	if err := os.Remove(cPath); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if w.Tick() || w.AuthBlocked || w.ConsecutiveFailures != 0 || w.IdleExpired {
+		t.Fatalf("poll 3 authBlocked=%v failures=%d idleExpired=%v; logs:\n%s", w.AuthBlocked, w.ConsecutiveFailures, w.IdleExpired, logs.String())
+	}
+}
+
+// agy-reader#r8mh. Multiple stalled skipped early-copy probes in one store
+// during credential doubt must not stack five-second timeouts serially and
+// delay polling another healthy store past its watch interval.
+func TestSkippedEarlyCopyStalledProbesDoNotDelayOtherStores(t *testing.T) {
+	now := time.Now()
+	oldNow := refusalNow
+	refusalNow = func() time.Time { return now }
+	t.Cleanup(func() { refusalNow = oldNow })
+
+	aIDs := []string{
+		"11111111-1111-4111-8111-111111111111",
+		"22222222-2222-4222-8222-222222222222",
+		"33333333-3333-4333-8333-333333333333",
+		"44444444-4444-4444-8444-444444444444",
+	}
+	const (
+		cID = "55555555-5555-4555-8555-555555555555"
+		dID = "66666666-6666-4666-8666-666666666666"
+	)
+	root1 := t.TempDir()
+	headers := make(map[string][]byte, len(aIDs))
+	isA := make(map[string]bool, len(aIDs))
+	for i, id := range aIDs {
+		_, s := oversizedTwoStepSession(t, root1, id, id)
+		mtime := now.Add(-time.Duration(i+1) * time.Minute)
+		if err := os.Chtimes(s.PBPath, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		headers[id] = testfixture.Binary(t, testfixture.Message(t, "gemini_coder.Trajectory", []byte(`{"cascadeId":"`+id+`","metadata":{}}`)).ProtoReflect())
+		isA[id] = true
+	}
+	root2 := t.TempDir()
+	step := json.RawMessage(transcriptStep)
+
+	var (
+		onPoll2        atomic.Bool
+		firstStallNano atomic.Int64
+		firstDReqNano  atomic.Int64
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/LoadTrajectory"):
+			if bytes.Contains(body, []byte(dID)) {
+				firstDReqNano.CompareAndSwap(0, time.Now().UnixNano())
+			}
+			if onPoll2.Load() && bytes.Contains(body, []byte(cID)) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_, _ = io.WriteString(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") && r.Header.Get("Content-Type") != "application/proto":
+			if bytes.Contains(body, []byte(dID)) {
+				firstDReqNano.CompareAndSwap(0, time.Now().UnixNano())
+				_, _ = fmt.Fprintf(w, `{"trajectory":%s}`, payloadFor(dID, "x"))
+				return
+			}
+			http.NotFound(w, r)
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") && r.Header.Get("Content-Type") == "application/proto":
+			id := protoCascadeID(body)
+			full := isFullTranscriptRequest(body)
+			var h []byte
+			if !onPoll2.Load() && full {
+				h = headers[id]
+			}
+			_, _ = w.Write(transcriptEnvelope(h, 1))
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectorySteps"):
+			var req struct{ CascadeID string }
+			_ = json.Unmarshal(body, &req)
+			if onPoll2.Load() && isA[req.CascadeID] {
+				firstStallNano.CompareAndSwap(0, time.Now().UnixNano())
+				<-r.Context().Done()
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"steps": []json.RawMessage{step}})
+		case strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories"):
+			_, _ = io.WriteString(w, `{}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	proxyURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
+	t.Cleanup(transport.CloseIdleConnections)
+	client := daemon.NewClient("http://daemon.invalid:41234")
+	client.HTTP.Transport = transport
+
+	var logs1, logs2 bytes.Buffer
+	w1 := heldWatcher(t, root1, client.BaseURL, &logs1)
+	w1.Client = client
+	w1.Interval = 10 * time.Second
+	w1.IdleTimeout = 2 * time.Minute
+
+	w2 := heldWatcher(t, root2, client.BaseURL, &logs2)
+	w2.Client = client
+	w2.Interval = 10 * time.Second
+	w2.IdleTimeout = 2 * time.Minute
+
+	w1.Tick()
+	if w1.ConsecutiveFailures != 0 || refusalLines(&logs1) != len(aIDs) {
+		t.Fatalf("poll 1 failures=%d refusalLines=%d, want 0 and %d; logs:\n%s", w1.ConsecutiveFailures, refusalLines(&logs1), len(aIDs), logs1.String())
+	}
+
+	onPoll2.Store(true)
+	cTime := now.Add(-5 * time.Minute)
+	now = now.Add(captureRetryDelay)
+	cPath := addPlainSession(t, root1, cID)
+	if err := os.Chtimes(cPath, cTime, cTime); err != nil {
+		t.Fatal(err)
+	}
+	dPath := addPlainSession(t, root2, dID)
+
+	w1.Tick()
+	w2.Tick()
+
+	stallAt := firstStallNano.Load()
+	dAt := firstDReqNano.Load()
+	if stallAt == 0 || dAt == 0 {
+		t.Fatalf("missing timestamps stallAt=%d dAt=%d; logs1:\n%s\nlogs2:\n%s", stallAt, dAt, logs1.String(), logs2.String())
+	}
+	if elapsed := time.Unix(0, dAt).Sub(time.Unix(0, stallAt)); elapsed >= 10*time.Second {
+		t.Fatalf("second store waited %s behind stalled probes, want <10s; logs1:\n%s\nlogs2:\n%s", elapsed, logs1.String(), logs2.String())
+	}
+	if _, err := cache.Read(strings.TrimSuffix(dPath, ".db") + ".trajectory.json"); err != nil {
+		t.Fatalf("expected second store conversation to sync: %v\nlogs2:\n%s", err, logs2.String())
+	}
+}
+
+// rv-6kth.3 (agy-reader#akh2). Archiving a renamed conversation mid-poll before
+// a deferred raw probe runs must not fall back to the filename ID; the probe
+// must keep the persisted cascade ID read in that poll's snapshot.
+func TestFailedVerifierRetryArchiveUsesPersistedCascadeID(t *testing.T) {
+	now := time.Now()
+	old := refusalNow
+	refusalNow = func() time.Time { return now }
+	t.Cleanup(func() { refusalNow = old })
+
+	const (
+		filenameID = "11111111-1111-4111-8111-111111111111"
+		internalID = "22222222-2222-4222-8222-222222222222"
+		bID        = "33333333-3333-4333-8333-333333333333"
+	)
+	root, a := oversizedTwoStepSession(t, t.TempDir(), filenameID, internalID)
+	header := testfixture.Binary(t, testfixture.Message(t, "gemini_coder.Trajectory", []byte(`{"cascadeId":"`+internalID+`","metadata":{}}`)).ProtoReflect())
+	step := json.RawMessage(transcriptStep)
+
+	var (
+		refuseB         atomic.Bool
+		archiveOnB      atomic.Bool
+		filenameRawHits atomic.Int64
+		internalRawHits atomic.Int64
+	)
+	archivePath := filepath.Join(root, "archived-a.db")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/LoadTrajectory"):
+			if bytes.Contains(body, []byte(bID)) && refuseB.Load() {
+				if archiveOnB.CompareAndSwap(true, false) {
+					_ = os.Rename(a.PBPath, archivePath)
+				}
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_, _ = io.WriteString(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") && r.Header.Get("Content-Type") != "application/proto":
+			_, _ = fmt.Fprintf(w, `{"trajectory":%s}`, payloadFor(bID, "different"))
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") && r.Header.Get("Content-Type") == "application/proto":
+			id := protoCascadeID(body)
+			full := isFullTranscriptRequest(body)
+			if full && id == filenameID {
+				filenameRawHits.Add(1)
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+			if id != internalID {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+			h := []byte{}
+			if full {
+				internalRawHits.Add(1)
+				h = header
+			}
+			_, _ = w.Write(transcriptEnvelope(h, 1))
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectorySteps"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"steps": []json.RawMessage{step}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	var logs bytes.Buffer
+	w := heldWatcher(t, root, srv.URL, &logs)
+	w.Interval = time.Minute
+	w.IdleTimeout = 2 * time.Minute
+	w.verifier = shellVerifier(t, `exit 1`)
+
+	// Poll 1: A logs its early copy with persisted internalID and spends attempt 1.
+	w.Tick()
+	// Poll 2: B spends attempt 2 so A sorts before B when A retries.
+	now = now.Add(time.Minute)
+	bPath := addPlainSession(t, root, bID)
+	w.Tick()
+	// Invalidate B's hold and move A out of conversations/ when B gets 401.
+	writeSidecar(t, bPath)
+	refuseB.Store(true)
+	archiveOnB.Store(true)
+	internalRawHits.Store(0)
+
+	now = now.Add(captureRetryDelay - time.Minute)
+	if w.Tick() || w.IdleExpired {
+		t.Fatalf("retry poll expired the root; logs:\n%s", logs.String())
+	}
+	if filenameRawHits.Load() != 0 {
+		t.Fatalf("probe used filename ID %s instead of persisted ID %s (%d hits); logs:\n%s", filenameID, internalID, filenameRawHits.Load(), logs.String())
+	}
+	if internalRawHits.Load() != 1 {
+		t.Fatalf("probe requested persisted ID %s %d times, want 1; logs:\n%s", internalID, internalRawHits.Load(), logs.String())
+	}
+	if w.AuthBlocked {
+		t.Fatalf("retry poll left AuthBlocked set after mid-poll archive; logs:\n%s", logs.String())
+	}
+	// Poll 4: B keeps returning 401 after A is archived; watch must keep polling.
+	now = now.Add(time.Minute)
+	if w.Tick() || w.IdleExpired {
+		t.Fatalf("poll after archive expired the root; logs:\n%s", logs.String())
+	}
+}
+
+// agy-reader#r4b9. A slow-failing isolated verifier on A must not run before
+// B's live request and A's deferred raw probe. Otherwise the verifier outlasts
+// A's brief raw-serving window, leaving B's 401 to set AuthBlocked and expire
+// the root on the next poll after B is removed.
+func TestDeferredVerifierPreservesBriefEarlyCopyWindow(t *testing.T) {
+	now := time.Now()
+	old := refusalNow
+	refusalNow = func() time.Time { return now }
+	t.Cleanup(func() { refusalNow = old })
+
+	const (
+		filenameID = "11111111-1111-4111-8111-111111111111"
+		internalID = "22222222-2222-4222-8222-222222222222"
+		bID        = "33333333-3333-4333-8333-333333333333"
+	)
+	root, _ := oversizedTwoStepSession(t, t.TempDir(), filenameID, internalID)
+	header := testfixture.Binary(t, testfixture.Message(t, "gemini_coder.Trajectory", []byte(`{"cascadeId":"`+internalID+`","metadata":{}}`)).ProtoReflect())
+	step := json.RawMessage(transcriptStep)
+
+	var (
+		refuseB            atomic.Bool
+		onPoll3            atomic.Bool
+		poll3CompactAtNano atomic.Int64
+		aRawWithinWindow   atomic.Bool
+		aRawAfterWindow    atomic.Bool
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/LoadTrajectory"):
+			if bytes.Contains(body, []byte(bID)) && refuseB.Load() {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_, _ = io.WriteString(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") && r.Header.Get("Content-Type") != "application/proto":
+			_, _ = fmt.Fprintf(w, `{"trajectory":%s}`, payloadFor(bID, "different"))
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") && r.Header.Get("Content-Type") == "application/proto":
+			id := protoCascadeID(body)
+			full := isFullTranscriptRequest(body)
+			if id != internalID {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+			if !onPoll3.Load() {
+				h := []byte{}
+				if full {
+					h = header
+				}
+				_, _ = w.Write(transcriptEnvelope(h, 1))
+				return
+			}
+			if !full {
+				_, _ = w.Write(transcriptEnvelope(nil, 1))
+				poll3CompactAtNano.CompareAndSwap(0, time.Now().UnixNano())
+				return
+			}
+			startNano := poll3CompactAtNano.Load()
+			if startNano == 0 || time.Since(time.Unix(0, startNano)) > 2*time.Second {
+				aRawAfterWindow.Store(true)
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+			aRawWithinWindow.Store(true)
+			_, _ = w.Write(transcriptEnvelope(header, 1))
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectorySteps"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"steps": []json.RawMessage{step}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	var logs bytes.Buffer
+	w := heldWatcher(t, root, srv.URL, &logs)
+	w.Interval = time.Minute
+	w.IdleTimeout = 2 * time.Minute
+	w.verifier = shellVerifier(t, `sleep 5; exit 1`)
+
+	// Poll 1: A records its earlier copy and spends attempt 1.
+	w.Tick()
+	// Poll 2: B spends attempt 2 so verifier.order puts A before B on poll 3.
+	now = now.Add(time.Minute)
+	bPath := addPlainSession(t, root, bID)
+	w.Tick()
+
+	// Poll 3: invalidate B's hold, refuse B with 401, and open A's 2s raw window.
+	writeSidecar(t, bPath)
+	refuseB.Store(true)
+	onPoll3.Store(true)
+	now = now.Add(captureRetryDelay - time.Minute)
+	if w.Tick() || w.IdleExpired {
+		t.Fatalf("poll 3 expired the root; logs:\n%s", logs.String())
+	}
+	if aRawAfterWindow.Load() || !aRawWithinWindow.Load() {
+		t.Fatalf("poll 3 raw probe withinWindow=%v afterWindow=%v, want true/false; logs:\n%s", aRawWithinWindow.Load(), aRawAfterWindow.Load(), logs.String())
+	}
+	if w.AuthBlocked {
+		t.Fatalf("poll 3 set AuthBlocked despite A's valid raw reply inside its 2s window; logs:\n%s", logs.String())
+	}
+
+	// Poll 4: remove B while A is held again; watch must not expire.
+	if err := os.Remove(bPath); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if w.Tick() || w.IdleExpired {
+		t.Fatalf("poll 4 expired the root after B was removed; logs:\n%s", logs.String())
+	}
+}
+
+// rv-6kth.2 (agy-reader#892cy). When the daemon advertises different totals on
+// retry after a failed verifier, the skipped early-copy check must still be
+// queued so a later 401 on another conversation triggers the raw probe.
+func TestFailedVerifierRetryChangedTotalsPreservesCredentialEvidence(t *testing.T) {
+	now := time.Now()
+	old := refusalNow
+	refusalNow = func() time.Time { return now }
+	t.Cleanup(func() { refusalNow = old })
+
+	root, _ := oversizedTwoStepFixture(t)
+	header := testfixture.Binary(t, testfixture.Message(t, "gemini_coder.Trajectory", []byte(transcriptHeader)).ProtoReflect())
+	step := json.RawMessage(transcriptStep)
+
+	var (
+		refuseB atomic.Bool
+		zeroA   atomic.Bool
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/LoadTrajectory"):
+			if bytes.Contains(body, []byte(secondID)) && refuseB.Load() {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			_, _ = io.WriteString(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") && r.Header.Get("Content-Type") != "application/proto":
+			_, _ = fmt.Fprintf(w, `{"trajectory":%s}`, payloadFor(secondID, "different"))
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") && r.Header.Get("Content-Type") == "application/proto":
+			steps := 1
+			if zeroA.Load() {
+				steps = 0
+			}
+			h := []byte{}
+			if isFullTranscriptRequest(body) {
+				h = header
+			}
+			_, _ = w.Write(transcriptEnvelope(h, steps))
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectorySteps"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"steps": []json.RawMessage{step}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	var logs bytes.Buffer
+	w := heldWatcher(t, root, srv.URL, &logs)
+	w.Interval = time.Minute
+	w.IdleTimeout = 2 * time.Minute
+	w.verifier = shellVerifier(t, `exit 1`)
+
+	// Poll 1: A reports totals (1, 0, 0) and spends verifier attempt 1.
+	w.Tick()
+	// Poll 2: B returns empty trajectory and spends verifier attempt 2 so A sorts first.
+	now = now.Add(time.Minute)
+	bPath := addPlainSession(t, root, secondID)
+	w.Tick()
+	// Invalidate B's hold, refuse B with 401, and change A's advertised totals to (0, 0, 0).
+	writeSidecar(t, bPath)
+	refuseB.Store(true)
+	zeroA.Store(true)
+
+	// Poll 3 (A's retry): A runs before B with changed totals (0, 0, 0).
+	now = now.Add(captureRetryDelay - time.Minute)
+	if w.Tick() || w.IdleExpired {
+		t.Fatalf("retry poll with changed totals expired the root; logs:\n%s", logs.String())
+	}
+	if w.AuthBlocked {
+		t.Fatalf("retry poll with changed totals left AuthBlocked set; logs:\n%s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "refuses only this one") {
+		t.Fatalf("expected B to be marked forbidden-only after changed totals probe; logs:\n%s", logs.String())
+	}
+	// Poll 4: 1 minute later while A is held again, B's 401 must not expire watch.
+	now = now.Add(time.Minute)
+	if w.Tick() || w.IdleExpired {
+		t.Fatalf("poll after changed-totals retry expired the root; logs:\n%s", logs.String())
 	}
 }
 

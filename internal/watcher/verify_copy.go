@@ -169,17 +169,6 @@ func (p *preparedCopy) verify(ctx context.Context, config verifierConfig) (*daem
 	return trajectory, nil
 }
 
-func verifyCopy(ctx context.Context, config verifierConfig, source discovery.Session) (*daemon.Trajectory, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	prepared, err := prepareCopy(ctx, config, source)
-	if err != nil {
-		return nil, err
-	}
-	defer prepared.close()
-	return prepared.verify(ctx, config)
-}
-
 func backupConversation(ctx context.Context, source, destination string) error {
 	absolute, err := storepath.Abs(source)
 	if err != nil {
