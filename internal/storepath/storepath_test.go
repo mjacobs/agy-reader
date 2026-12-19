@@ -184,6 +184,46 @@ func TestResolveFile(t *testing.T) {
 	}
 }
 
+// TestResolveNeighboringSymlinkParent is agy-reader#0690: when ".." leaves a
+// neighboring symlink, Resolve must resolve link/.. on disk instead of
+// text-cleaning into another symlink with the same target.
+func TestResolveNeighboringSymlinkParent(t *testing.T) {
+	skipOnWindows(t)
+	base := physicalTemp(t)
+	mkdir(t, filepath.Join(base, "home/work"))
+	mkdir(t, filepath.Join(base, "home/.gemini/live"))
+	mkdir(t, filepath.Join(base, "archive/antigravity/conversations"))
+	mkdir(t, filepath.Join(base, "archive/live"))
+
+	archiveStore := filepath.Join(base, "archive/antigravity")
+	ideLink := filepath.Join(base, "home/.gemini/antigravity")
+	symlink(t, archiveStore, ideLink)
+	symlink(t, filepath.Join(base, "archive/live"), filepath.Join(base, "home/.gemini/jump"))
+	symlink(t, archiveStore, filepath.Join(base, "home/.gemini/same_target"))
+	symlink(t, "live", filepath.Join(base, "home/.gemini/stay"))
+
+	t.Chdir(filepath.Join(base, "home/work"))
+	for _, tc := range []struct {
+		name, path, want string
+	}{
+		{"neighboring link + ..", base + "/home/.gemini/jump/../antigravity", archiveStore},
+		{"neighboring link + .. + subfolder + ..", base + "/home/.gemini/jump/../antigravity/conversations/..", archiveStore},
+		{"neighboring link + . + ..", base + "/home/.gemini/jump/./../antigravity", archiveStore},
+		{"relative neighboring link + ..", "../.gemini/jump/../antigravity", archiveStore},
+		{"neighboring link to same target + ..", base + "/home/.gemini/same_target/../antigravity", archiveStore},
+		{"direct IDE link + .. + same name", base + "/home/.gemini/antigravity/../antigravity", ideLink},
+		{"relative direct IDE link + .. + same name", "../.gemini/antigravity/../antigravity", "../.gemini/antigravity"},
+		{"direct IDE link + subfolder + ..", base + "/home/.gemini/antigravity/conversations/..", ideLink},
+		{"local link staying in same directory", base + "/home/.gemini/stay/../antigravity", ideLink},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Resolve(tc.path); got != tc.want {
+				t.Errorf("Resolve(%q) = %q, want %q", tc.path, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestResolveLinkBudget follows as many links as Linux does before a "..".
 //
 // From 21 links up, Linux itself sometimes refuses a path that is within its 40

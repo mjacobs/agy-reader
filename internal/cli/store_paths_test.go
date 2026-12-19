@@ -370,6 +370,27 @@ func TestRootThroughMovedStore(t *testing.T) {
 	checkStore(t, p.at("moved/antigravity"), ideStoreID, discovery.SurfaceCLI, "")
 }
 
+// TestRootFromNeighboringLinkAndRelativeHome is agy-reader#0690: when a root
+// goes up from a neighboring link into a T3 Code store that the default IDE
+// link also points to, it reaches the store by its own name and finds the T3
+// Code daemon rather than the IDE daemon, even with HOME=.. .
+func TestRootFromNeighboringLinkAndRelativeHome(t *testing.T) {
+	p := newStorePaths(t)
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	p.mkdir("home/work", "archive/live")
+	p.store("archive/antigravity", t3StoreID)
+	daemon := p.t3Daemon("archive/antigravity")
+	p.link(p.at("archive/antigravity"), "home/.gemini/antigravity")
+	p.link(p.at("archive/live"), "home/.gemini/jump")
+	t.Setenv("HOME", "..")
+	t.Chdir(p.at("home/work"))
+
+	checkStore(t, p.at("home/.gemini/jump/../antigravity"), t3StoreID, discovery.SurfaceCLI, daemon)
+	checkStore(t, "../.gemini/jump/../antigravity", t3StoreID, discovery.SurfaceCLI, daemon)
+	checkStore(t, p.at("archive/antigravity"), t3StoreID, discovery.SurfaceCLI, daemon)
+}
+
 // TestUsageHomeBeyondLinkLimit is agy-reader#tn6j: HOME needs 41 links, which Linux
 // refuses, although each ".." in it opens on its own. The report must say so, not
 // show zero calls as if the store had no activity. A usable HOME reads the same store.

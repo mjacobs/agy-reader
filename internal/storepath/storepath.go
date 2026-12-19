@@ -46,17 +46,14 @@ const (
 // on Windows, which applies ".." to the spelling itself.
 //
 // Names are kept where they can be, because a store can be recognized by the name
-// it is reached by. When path cleaned as text opens the same folder, that is the
-// result. Otherwise only a link directly before a ".." that leads elsewhere is
-// replaced by its target.
+// it is reached by. Earlier links keep their names when ".." stays inside them.
+// When ".." leaves a link to go elsewhere, that "link/.." is resolved on disk;
+// a link keeps its name after ".." only when the next element returns immediately
+// through that same link name to the same folder, rather than text-cleaning across
+// a neighboring link (agy-reader#0690).
 func Resolve(path string) string {
 	if runtime.GOOS == "windows" || !hasParent(path) {
 		return path
-	}
-	// Only for a folder: two names of one file can be in different folders, and
-	// the files beside it matter too.
-	if text := filepath.Clean(path); sameFolder(path, text) {
-		return text
 	}
 	dir := follow(path)
 	// follow looks up one prefix at a time, in fewer links than the path needs.
@@ -192,25 +189,42 @@ type resolver struct {
 // walk applies the elements of path to dir. dir is "" for the working
 // directory, and has ".." elements only at its start.
 func (r *resolver) walk(dir, path string) string {
+	leftLink := ""
 	for _, name := range elements(path) {
 		switch {
 		case name == ".":
 		case name == ".." && r.stopped:
 			dir = filepath.Join(dir, unopenable)
+			leftLink = ""
 		case name == "..":
-			dir = r.parent(dir)
+			prev := dir
+			var followed bool
+			dir, followed = r.parent(dir)
+			if followed && !r.stopped {
+				leftLink = prev
+			} else {
+				leftLink = ""
+			}
 		default:
-			dir = filepath.Join(dir, name)
+			next := filepath.Join(dir, name)
+			if leftLink != "" && name == filepath.Base(leftLink) && sameFolder(leftLink, next) {
+				dir = leftLink
+			} else {
+				dir = next
+			}
+			leftLink = ""
 		}
 	}
 	return dir
 }
 
-// parent returns the folder that the operating system opens at dir/.. .
-func (r *resolver) parent(dir string) string {
+// parent returns the folder that the operating system opens at dir/.. and
+// reports whether the lookup left a symbolic link to get there.
+func (r *resolver) parent(dir string) (string, bool) {
+	followed := false
 	for !r.stopped {
 		if dir == "" || filepath.Base(dir) == ".." {
-			return filepath.Join(dir, "..")
+			return filepath.Join(dir, ".."), followed
 		}
 		up := dir + string(filepath.Separator) + ".."
 		if _, err := StatParent(up); err != nil {
@@ -220,9 +234,9 @@ func (r *resolver) parent(dir string) string {
 		holder := filepath.Dir(dir)
 		if sameFolder(up, holder) {
 			if holder == "." {
-				return ""
+				return "", followed
 			}
-			return holder
+			return holder, followed
 		}
 		// Only a link has a parent other than the folder it is in.
 		target, err := os.Readlink(dir)
@@ -230,6 +244,7 @@ func (r *resolver) parent(dir string) string {
 			r.stopped = true
 			break
 		}
+		followed = true
 		r.links++
 		switch {
 		case filepath.IsAbs(target):
@@ -239,7 +254,7 @@ func (r *resolver) parent(dir string) string {
 		}
 		dir = r.walk(holder, target)
 	}
-	return filepath.Join(dir, unopenable)
+	return filepath.Join(dir, unopenable), followed
 }
 
 func sameFolder(a, b string) bool {
