@@ -63,6 +63,9 @@ type Watcher struct {
 	watchLock *os.File
 	// lockedStore is the folder that Root opened when it took watchLock.
 	lockedStore os.FileInfo
+	// originStore is the folder that Root first opened, used to distinguish a
+	// retargeted alias from an ordinary primary root when its path closes.
+	originStore os.FileInfo
 	// lockedOnce is set once this root, not a repeat, got a lock of its own. If it
 	// then leads to a store that it cannot lock, that is no error, and the watch ends
 	// as idle only if polling the store would have let it.
@@ -370,6 +373,10 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 		if resolved, err := filepath.EvalSymlinks(key); err == nil {
 			key = resolved
 		}
+		var originStore os.FileInfo
+		if !pending {
+			originStore, _ = os.Stat(root)
+		}
 		logger := log.New(os.Stderr, labels[i], log.LstdFlags)
 		w := &Watcher{
 			Ctx:         ctx,
@@ -379,6 +386,7 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 			Logger:      logger,
 			Interval:    interval,
 			IdleTimeout: idleTimeout,
+			originStore: originStore,
 			pending:     pending && !seen[key],
 			repeat:      seen[key],
 		}
@@ -415,12 +423,24 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 				allIdleExpired = false
 				continue
 			}
-			if w.watchLock != nil && w.leadsElsewhere() {
-				// Another process may own the store that the path leads to now,
-				// and another watch may want the one it left (agy-reader#1hvz).
-				w.Logger.Printf("watch: %s leads to another store now; its lock is needed before syncing goes on", w.Root)
-				_ = w.giveLock().Close()
-				w.waitingForOwner, w.lockUnwritable = false, false
+			if w.originStore == nil {
+				w.originStore, _ = os.Stat(w.Root)
+			}
+			if w.watchLock != nil {
+				if w.leadsElsewhere() {
+					// Another process may own the store that the path leads to now,
+					// and another watch may want the one it left (agy-reader#1hvz).
+					w.Logger.Printf("watch: %s leads to another store now; its lock is needed before syncing goes on", w.Root)
+					_ = w.giveLock().Close()
+					w.waitingForOwner, w.lockUnwritable = false, false
+				} else if w.retargetedAliasDeleted(watchers) {
+					// A retargeted alias whose path is removed cannot keep its new
+					// store locked while another root still watches its original store
+					// (agy-reader#ea2f). Ordinary deleted primary roots keep their lock.
+					w.Logger.Printf("watch: %s closed after retargeting; releasing its store lock", w.Root)
+					_ = w.giveLock().Close()
+					w.waitingForOwner, w.lockUnwritable = false, false
+				}
 			}
 			if w.watchLock == nil {
 				lock, err := acquireWatchLock(w.Root)
@@ -694,6 +714,30 @@ func (w *Watcher) holdLock(lock *os.File) {
 func (w *Watcher) leadsElsewhere() bool {
 	store, err := os.Stat(w.Root)
 	return err == nil && !os.SameFile(store, w.lockedStore)
+}
+
+// retargetedAliasDeleted reports whether w holds a lock on a store other than
+// the one it first opened, its own path no longer exists, and another
+// root in watchers still opens w's original store (agy-reader#ea2f, #pat3).
+func (w *Watcher) retargetedAliasDeleted(watchers []*Watcher) bool {
+	if w.watchLock == nil || w.originStore == nil || w.lockedStore == nil {
+		return false
+	}
+	if os.SameFile(w.lockedStore, w.originStore) {
+		return false
+	}
+	if _, err := os.Stat(w.Root); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	for _, other := range watchers {
+		if other == w {
+			continue
+		}
+		if info, err := os.Stat(other.Root); err == nil && os.SameFile(info, w.originStore) {
+			return true
+		}
+	}
+	return false
 }
 
 // poll runs a Tick of w under the lock of holder.
@@ -1097,6 +1141,7 @@ func (w *Watcher) takeOver(holder *Watcher, verifier verifierConfig) bool {
 		IdleTimeout:     w.IdleTimeout,
 		watchLock:       w.watchLock,
 		lockedStore:     w.lockedStore,
+		originStore:     w.originStore,
 		watchRootRecord: w.watchRootRecord,
 		recordedRoot:    w.recordedRoot,
 	}

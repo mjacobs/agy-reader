@@ -3,6 +3,7 @@
 package watcher
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -322,6 +323,343 @@ func TestRunLoopRootsThatSwapStores(t *testing.T) {
 	if log := w.log(); strings.Contains(log, "another watcher") {
 		t.Error("the watch waited for its own lock")
 	}
+	srv.Close()
+	w.ends("after the daemon stopped")
+}
+
+func assertStoreLocked(t *testing.T, store, why string) {
+	t.Helper()
+	lock, err := acquireWatchLock(store)
+	if err != nil {
+		t.Fatalf("acquireWatchLock(%s) %s: %v", store, why, err)
+	}
+	if lock != nil {
+		_ = lock.Close()
+		t.Fatalf("expected %s to remain locked %s", store, why)
+	}
+}
+
+func assertStoreUnlocked(t *testing.T, store, why string) {
+	t.Helper()
+	lock, err := acquireWatchLock(store)
+	if err != nil {
+		t.Fatalf("acquireWatchLock(%s) %s: %v", store, why, err)
+	}
+	if lock == nil {
+		t.Fatalf("expected %s lock to be released %s", store, why)
+	}
+	_ = lock.Close()
+}
+
+// An ordinary deleted primary root keeps its lock even when its link is removed,
+// both alone and when a direct path is also watched.
+func TestRunLoopOrdinaryDeletedPrimaryRootKeepsLock(t *testing.T) {
+	t.Run("single primary alias", func(t *testing.T) {
+		store, alias, srv := newAliasedStore(t)
+		w := startWatch(t, 50*time.Millisecond, false, alias)
+		waitForSync(t, store, "aaa")
+
+		remove(t, alias)
+		w.runsOn("while its single primary alias is removed")
+		assertStoreLocked(t, store, "when an ordinary single primary root is deleted")
+
+		symlinkT(t, store, alias)
+		seedPB(t, store, "conversations", "bbb", time.Now())
+		waitForSync(t, store, "bbb")
+		if log := w.log(); strings.Contains(log, "another watcher") {
+			t.Errorf("watch waited for its own lock after alias returned:\n%s", log)
+		}
+		srv.Close()
+		w.ends("after the daemon stopped")
+	})
+
+	t.Run("primary alias alongside direct path without retarget", func(t *testing.T) {
+		store, alias, srv := newAliasedStore(t)
+		w := startWatch(t, 50*time.Millisecond, false, alias, store)
+		waitForSync(t, store, "aaa")
+
+		remove(t, alias)
+		seedPB(t, store, "conversations", "bbb", time.Now())
+		waitForSync(t, store, "bbb")
+		assertStoreLocked(t, store, "when an untargeted primary alias is deleted with direct path present")
+
+		srv.Close()
+		w.ends("after the daemon stopped")
+	})
+}
+
+// agy-reader#ea2f: when a first-listed alias retargets to a second store and is
+// then deleted while the direct path for the first store remains, watch must
+// release its lock on the retargeted store so another watcher can sync it.
+func TestRunLoopRetargetedAliasDeletedReleasesLockWhileDirectRemains(t *testing.T) {
+	storeA, alias, srv := newAliasedStore(t)
+	storeB := filepath.Join(t.TempDir(), "store-b")
+	seedPB(t, storeB, "conversations", "bbb", time.Now())
+	advertiseCLIDaemon(t, storeB, srv.URL)
+
+	w := startWatch(t, 50*time.Millisecond, false, alias, storeA)
+	waitForSync(t, storeA, "aaa")
+
+	// Retarget alias to store-b and let alias lock and sync it.
+	remove(t, alias)
+	symlinkT(t, storeB, alias)
+	waitForSync(t, storeB, "bbb")
+
+	// Delete alias while store-a continues syncing under its direct path.
+	remove(t, alias)
+	waitForWatchFile(t, w.logs, "closed after retargeting; releasing its store lock")
+	seedPB(t, storeA, "conversations", "a2", time.Now())
+	waitForSync(t, storeA, "a2")
+
+	// store-b's lock is released, while store-a remains locked by the first watch.
+	assertStoreUnlocked(t, storeB, "after retargeted alias was deleted while direct path remained")
+	assertStoreLocked(t, storeA, "while direct path continues syncing store-a")
+
+	// Another process can own store-b; if alias later returns pointing to store-b,
+	// this watch waits for that owner, and resumes syncing once it exits.
+	releaseB := ownStore(t, storeB)
+	symlinkT(t, storeB, alias)
+	waitForWatchFile(t, w.logs, "another watcher owns this store")
+	releaseB()
+	seedPB(t, storeB, "conversations", "b2", time.Now())
+	waitForSync(t, storeB, "b2")
+
+	srv.Close()
+	w.ends("after the daemon stopped")
+}
+
+func TestRunLoopRetargetedAliasDeleteEdgeCases(t *testing.T) {
+	t.Run("retargeted single primary alias keeps lock when deleted", func(t *testing.T) {
+		storeA, alias, srv := newAliasedStore(t)
+		storeB := filepath.Join(t.TempDir(), "store-b")
+		seedPB(t, storeB, "conversations", "bbb", time.Now())
+		advertiseCLIDaemon(t, storeB, srv.URL)
+
+		w := startWatch(t, 50*time.Millisecond, false, alias)
+		waitForSync(t, storeA, "aaa")
+
+		remove(t, alias)
+		symlinkT(t, storeB, alias)
+		waitForSync(t, storeB, "bbb")
+
+		remove(t, alias)
+		w.runsOn("while its retargeted single primary alias is removed")
+		assertStoreLocked(t, storeB, "when no direct path remains in the watch")
+
+		symlinkT(t, storeB, alias)
+		seedPB(t, storeB, "conversations", "ccc", time.Now())
+		waitForSync(t, storeB, "ccc")
+		if log := w.log(); strings.Contains(log, "another watcher") {
+			t.Errorf("watch waited for its own lock after retargeted alias returned:\n%s", log)
+		}
+		srv.Close()
+		w.ends("after the daemon stopped")
+	})
+
+	t.Run("retargeted back to origin then deleted keeps origin lock", func(t *testing.T) {
+		storeA, alias, srv := newAliasedStore(t)
+		storeB := filepath.Join(t.TempDir(), "store-b")
+		seedPB(t, storeB, "conversations", "bbb", time.Now())
+		advertiseCLIDaemon(t, storeB, srv.URL)
+
+		w := startWatch(t, 50*time.Millisecond, false, alias, storeA)
+		waitForSync(t, storeA, "aaa")
+
+		remove(t, alias)
+		symlinkT(t, storeB, alias)
+		waitForSync(t, storeB, "bbb")
+
+		remove(t, alias)
+		symlinkT(t, storeA, alias)
+		seedPB(t, storeA, "conversations", "a2", time.Now())
+		waitForSync(t, storeA, "a2")
+
+		// Now delete alias while it is back on store-a: store-a keeps its lock via alias.
+		remove(t, alias)
+		seedPB(t, storeA, "conversations", "a3", time.Now())
+		waitForSync(t, storeA, "a3")
+		assertStoreLocked(t, storeA, "when alias returned to origin before deletion")
+		assertStoreUnlocked(t, storeB, "after alias moved back to store-a")
+
+		srv.Close()
+		w.ends("after the daemon stopped")
+	})
+
+	t.Run("retargeted alias recreated back to direct path takes lock back", func(t *testing.T) {
+		storeA, alias, srv := newAliasedStore(t)
+		storeB := filepath.Join(t.TempDir(), "store-b")
+		seedPB(t, storeB, "conversations", "bbb", time.Now())
+		advertiseCLIDaemon(t, storeB, srv.URL)
+
+		w := startWatch(t, 50*time.Millisecond, false, alias, storeA)
+		waitForSync(t, storeA, "aaa")
+
+		remove(t, alias)
+		symlinkT(t, storeB, alias)
+		waitForSync(t, storeB, "bbb")
+
+		remove(t, alias)
+		waitForWatchFile(t, w.logs, "closed after retargeting; releasing its store lock")
+		assertStoreUnlocked(t, storeB, "after retargeted alias was deleted")
+
+		symlinkT(t, storeA, alias)
+		seedPB(t, storeA, "conversations", "a2", time.Now())
+		waitForSync(t, storeA, "a2")
+		if log := w.log(); strings.Contains(log, "another watcher") {
+			t.Errorf("watch waited for its own lock when alias returned to store-a:\n%s", log)
+		}
+
+		srv.Close()
+		w.ends("after the daemon stopped")
+	})
+
+	t.Run("retargeted alias keeps lock if direct path also disappeared", func(t *testing.T) {
+		storeA, alias, srv := newAliasedStore(t)
+		storeB := filepath.Join(t.TempDir(), "store-b")
+		seedPB(t, storeB, "conversations", "bbb", time.Now())
+		advertiseCLIDaemon(t, storeB, srv.URL)
+
+		w := startWatch(t, 50*time.Millisecond, false, alias, storeA)
+		waitForSync(t, storeA, "aaa")
+
+		remove(t, alias)
+		symlinkT(t, storeB, alias)
+		waitForSync(t, storeB, "bbb")
+
+		// Remove direct path first, then delete the retargeted alias.
+		if err := os.RemoveAll(storeA); err != nil {
+			t.Fatal(err)
+		}
+		remove(t, alias)
+		w.runsOn("after both direct path and retargeted alias were removed")
+		assertStoreLocked(t, storeB, "when the direct path no longer remains")
+
+		srv.Close()
+		w.ends("after the daemon stopped")
+	})
+}
+
+// agy-reader#gnyw: when a late-appearing alias takes over a closed primary
+// root before holding a lock of its own, it must preserve its originStore so
+// repointing to a second store and deleting the alias still releases the lock.
+func TestRunLoopTakeOverBeforeLockPreservesOriginForRetargetedDelete(t *testing.T) {
+	storeA, first, srv := newAliasedStore(t)
+	storeB := filepath.Join(t.TempDir(), "store-b")
+	seedPB(t, storeB, "conversations", "bbb", time.Now())
+	advertiseCLIDaemon(t, storeB, srv.URL)
+	late := filepath.Join(t.TempDir(), "late")
+
+	logs, err := os.Create(filepath.Join(t.TempDir(), "logs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	w := &watchRun{t: t, logs: logs.Name(), cancel: cancel, done: make(chan error, 1)}
+	stderr := os.Stderr
+	os.Stderr = logs
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		err := runLoop(ctx, []string{first, late, storeA}, 150*time.Millisecond, 300*time.Millisecond, false)
+		if ctx.Err() == context.DeadlineExceeded {
+			err = ctx.Err()
+		}
+		w.done <- err
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-stopped
+		os.Stderr = stderr
+		_ = logs.Close()
+		if t.Failed() {
+			t.Logf("the watch logged:\n%s", w.log())
+		}
+	})
+
+	waitForSync(t, storeA, "aaa")
+
+	// Late alias appears pointing to store-a and stands by without its own lock.
+	symlinkT(t, storeA, late)
+	waitForWatchFile(t, w.logs, "already synced")
+
+	// Primary root disappears and store-a gets a new conversation; the next poll
+	// takes over store-a through late and syncs a2 under the existing lock.
+	remove(t, first)
+	seedPB(t, storeA, "conversations", "a2", time.Now())
+	waitForSync(t, storeA, "a2")
+
+	// Repoint late to store-b before the following poll, sync there, then delete
+	// late while the direct store-a root remains open.
+	remove(t, late)
+	symlinkT(t, storeB, late)
+	waitForSync(t, storeB, "bbb")
+
+	remove(t, late)
+	waitForWatchFile(t, w.logs, "closed after retargeting; releasing its store lock")
+	assertStoreUnlocked(t, storeB, "after retargeted late alias was deleted while direct path remained")
+	assertStoreLocked(t, storeA, "while direct path continues syncing store-a")
+
+	srv.Close()
+	w.ends("after the daemon stopped")
+}
+
+// agy-reader#pat3: a temporary permission change on the folder holding a
+// retargeted alias must not release the lock on its retargeted store.
+func TestRunLoopRetargetedAliasPermissionErrorKeepsLock(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	storeA := filepath.Join(t.TempDir(), "store-a")
+	seedPB(t, storeA, "conversations", "aaa", time.Now())
+	srv := fakeDaemon(t, nil)
+	t.Cleanup(srv.Close)
+	advertiseCLIDaemon(t, storeA, srv.URL)
+
+	linksDir := filepath.Join(t.TempDir(), "links")
+	if err := os.Mkdir(linksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(linksDir, "alias")
+	symlinkT(t, storeA, alias)
+
+	storeB := filepath.Join(t.TempDir(), "store-b")
+	seedPB(t, storeB, "conversations", "bbb", time.Now())
+	advertiseCLIDaemon(t, storeB, srv.URL)
+
+	w := startWatch(t, 50*time.Millisecond, false, alias, storeA)
+	waitForSync(t, storeA, "aaa")
+
+	// Retarget alias to store-b and let it lock and sync store-b.
+	remove(t, alias)
+	symlinkT(t, storeB, alias)
+	waitForSync(t, storeB, "bbb")
+	assertStoreLocked(t, storeB, "after retargeted alias synced store-b")
+
+	// Temporarily block access to the folder containing the alias.
+	if err := os.Chmod(linksDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(linksDir, 0o755) })
+
+	w.runsOn("while parent folder of retargeted alias has chmod 000")
+	assertStoreLocked(t, storeB, "while retargeted alias hits EACCES")
+	if log := w.log(); strings.Contains(log, "closed after retargeting") {
+		t.Errorf("watch released lock on EACCES:\n%s", log)
+	}
+
+	// Restore permissions and verify the same watch still owns and syncs store-b.
+	if err := os.Chmod(linksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	seedPB(t, storeB, "conversations", "b2", time.Now())
+	waitForSync(t, storeB, "b2")
+	if log := w.log(); strings.Contains(log, "another watcher") {
+		t.Errorf("watch lost ownership during temporary EACCES:\n%s", log)
+	}
+
 	srv.Close()
 	w.ends("after the daemon stopped")
 }
