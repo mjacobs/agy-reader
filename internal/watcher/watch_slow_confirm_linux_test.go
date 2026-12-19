@@ -299,6 +299,63 @@ func TestSlowCurrentQuotedRefusalChecksTheListing(t *testing.T) {
 	}
 }
 
+// agy-reader#5r11. Unpinned, confirmed shared server and standalone session.
+// A and B are current (slow on poll 1 only); C has no transcript. The shared
+// server returns a quoted-refusal 502 for A and B, 401 for C, and a valid
+// listing. The standalone daemon serves B in full and refuses A. On poll 1,
+// B's standalone success keeps the poll out of the idle streak without proving
+// the shared credential, so the deferred listing probe must still run to
+// explain C's 401. After poll 1, C is removed and the slow hooks are cleared;
+// otherwise the stale AuthBlocked state expires the root on poll 3.
+func TestSlowCurrentStandaloneFallbackChecksSharedListing(t *testing.T) {
+	isolateTestHome(t)
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	root, a, _ := walFixtureWithSidecar(t, "current")
+	b := addWALWithSidecar(t, root, secondID, time.Now().Add(-time.Hour))
+	cPath := addWALConversation(t, root, thirdID, time.Now().Add(-2*time.Hour))
+	shared := newRoutedDaemon(t, func(id, rpc string) (int, string) {
+		switch {
+		case rpc == "GetAllCascadeTrajectories":
+			return http.StatusOK, `{}`
+		case id == thirdID:
+			return http.StatusUnauthorized, "unauthorized"
+		default:
+			return http.StatusBadGateway, quotedRefusal
+		}
+	})
+	standalone := newRoutedDaemon(t, func(id, rpc string) (int, string) {
+		if id == secondID {
+			return serve(rpc, payloadFor(secondID, "x"))
+		}
+		return http.StatusUnauthorized, "unauthorized"
+	})
+	advertiseCLIDaemon(t, root, standalone.URL)
+	withSharedServer(t, &discovery.Connection{BaseURL: shared.URL, Token: "shared-secret", Shared: true})
+	logs := new(bytes.Buffer)
+	w := slowWatcher(t, root, shared.URL, logs)
+	w.UrlPinned = false
+	w.Client = &daemon.Client{BaseURL: shared.URL, HTTP: &http.Client{Timeout: time.Second}, CSRFToken: "shared-secret", Shared: true}
+	slowCopiesOf(t, w, []string{a.PBPath, b.PBPath})
+
+	got := expiryPoll(w, replayPolls, func(poll int) {
+		if poll == 2 {
+			if shared.count("") == 0 {
+				t.Errorf("poll 1 skipped the shared-server listing probe after standalone fallback; AuthBlocked=%v", w.AuthBlocked)
+			}
+			if w.AuthBlocked {
+				t.Errorf("poll 1 left AuthBlocked set even though the shared listing answers")
+			}
+			if err := os.Remove(cPath); err != nil {
+				t.Fatal(err)
+			}
+			w.Verification.SetPrivateReadHooks(nil, nil)
+		}
+	})
+	if got != 0 {
+		t.Fatalf("root expired on poll %d; logs:\n%s", got, logs)
+	}
+}
+
 // agy-reader#f31e (rv-0cha.2). The dxp3 setup with the idle timeout disabled,
 // as the agy-pair launcher runs watch. A confirmation cannot change whether
 // watch exits then, so it must not copy the database and start the helper;

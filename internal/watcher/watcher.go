@@ -1366,6 +1366,12 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 	defer locked.close()
 	authBlocked = priorAuthBlocked
 	confirmedSlow := 0
+	// standaloneConfirmed counts confirmations served by a standalone session
+	// after the shared server failed. Like verifiedSlow they keep the poll out
+	// of the idle streak without proving the shared credential, so they do not
+	// end the confirmation pass or suppress a deferred listing probe
+	// (agy-reader#5r11).
+	standaloneConfirmed := 0
 	// verifiedSlow counts confirmations by the isolated verifier. Like
 	// confirmedSlow they keep the poll out of the idle streak, but they are no
 	// evidence about the live daemon, so they do not end the confirmation pass
@@ -1373,7 +1379,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 	verifiedSlow := 0
 	defer func() {
 		if confirmed != nil {
-			*confirmed = confirmedSlow + verifiedSlow
+			*confirmed = confirmedSlow + standaloneConfirmed + verifiedSlow
 		}
 	}()
 	if ctx.Err() != nil {
@@ -1524,6 +1530,22 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		heldReader = poll.ReadSourceDigest
 		liveReader = poll.LiveSourceDigest
 	}
+	// credentialDoubted reports whether the poll still has an unproven
+	// authentication refusal or carried rejection.
+	credentialDoubted := func() bool {
+		if tickAuthenticated {
+			return false
+		}
+		if authBlocked {
+			return true
+		}
+		for _, p := range pending {
+			if !served[p.key] {
+				return true
+			}
+		}
+		return false
+	}
 	// confirmSlow sends main's fetch of each slow-current conversation in
 	// candidates while needed reports that the poll would still count toward
 	// the idle timeout, and credits each reply as main's loop credited it.
@@ -1535,7 +1557,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		// rv-31q1.1).
 		quotedRefusal := false
 		defer func() {
-			if !quotedRefusal || ctx.Err() != nil || !needed() {
+			if !quotedRefusal || ctx.Err() != nil || !needed() || !credentialDoubted() {
 				return
 			}
 			if answerProbe == nil {
@@ -1564,10 +1586,12 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			// Credited as main credits that fetch: its own answer for key, and
 			// a standalone session that served it after a content mismatch
 			// for that session's endpoint and credential (agy-reader#zqm3).
+			servedClient := daemon.Served(own)
 			if moved := refusalKey(client); err == nil && moved != key {
 				tickContactedDaemon = true
 				tickAuthenticated = true
 				served[moved] = true
+				servedClient = true
 			}
 			if daemon.Served(own) {
 				tickContactedDaemon = true
@@ -1591,8 +1615,17 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			switch {
 			case err == nil:
 				// Main synced it here, whichever daemon served it
-				// (agy-reader#4616).
-				confirmedSlow++
+				// (agy-reader#4616). A standalone fallback after a shared
+				// server failure leaves client pointing at the shared server
+				// and carries no evidence about its credential, so it keeps
+				// the poll out of the idle streak without ending the
+				// confirmation pass or suppressing a deferred listing probe
+				// (agy-reader#5r11).
+				if servedClient {
+					confirmedSlow++
+				} else {
+					standaloneConfirmed++
+				}
 				logger.Printf("watch: %s is current; the daemon served it (not rewritten)", s.CascadeID)
 			case authErr:
 				if authRefused != nil {
@@ -1812,7 +1845,9 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 				// Main fetched, and so synced, each slow-current
 				// conversation before this one.
 				if synced == 0 && len(slow) > 0 {
-					confirmSlow(sessions[:i], func() bool { return confirmedSlow == 0 })
+					confirmSlow(sessions[:i], func() bool {
+						return confirmedSlow == 0 && (standaloneConfirmed == 0 || credentialDoubted())
+					})
 				}
 				if rejected := settle(); rejected != nil {
 					authBlocked = true
@@ -1895,17 +1930,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			if confirmedSlow > 0 {
 				return false
 			}
-			if !tickAuthenticated {
-				if authBlocked {
-					return true
-				}
-				for _, p := range pending {
-					if !served[p.key] {
-						return true
-					}
-				}
-			}
-			return !tickContactedDaemon && reaches() != nil
+			return credentialDoubted() || (!tickContactedDaemon && reaches() != nil)
 		})
 	}
 	if rejected := settle(); rejected != nil {
