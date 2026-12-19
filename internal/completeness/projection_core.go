@@ -249,6 +249,9 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 	if typ.Name() != "CORTEX_STEP_TYPE_GENERIC" {
 		return nil, nil
 	}
+	if clearedCall161(step) {
+		return nil, nil
+	}
 	// Only an ask_question wrapper may carry the interactions it completed,
 	// and only a run_command, view_file or read_file wrapper the permission request it completed;
 	// qualifyNativeStep requires them to equal the presented native Step's.

@@ -254,7 +254,7 @@ func desktopApprovalRecords(step, generic, payload protoreflect.Message, payload
 }
 
 var desktopOversizeRead = regexp.MustCompile(`^file size \([1-9][0-9]* bytes / [0-9]+(?:\.[0-9]+)? MB\) exceeds the 100 MB limit$`)
-var desktopOffsetRead = regexp.MustCompile(`^([1-9][0-9]*|0) bytes\) of lines `)
+var desktopOffsetRead = regexp.MustCompile(`^([1-9][0-9]*|0) bytes\) of lines ([1-9][0-9]*)-([1-9][0-9]*)$`)
 
 // Failed desktop reads present their requested range without file contents.
 // The outer error and tool call stay on the step, including the byte offset.
@@ -275,11 +275,18 @@ func desktopFailedRead(step, generic protoreflect.Message) (proto.Message, bool)
 	called, _ := calledArguments(step)
 	a, aOK := positiveCommandDuration(string(called["StartLine"]))
 	b, bOK := positiveCommandDuration(string(called["EndLine"]))
-	if !aOK || !bOK || a > 1<<32 || b > 1<<32 {
+	_, hasEnd := genericArg(generic, "EndLine")
+	_, hasOffset := genericArg(generic, "ByteOffset")
+	if !aOK || a > 1<<32 || (hasEnd && (!bOK || b > 1<<32)) {
 		return nil, false
 	}
-	names := []string{"Path", "StartLine", "EndLine"}
-	if _, hasOffset := genericArg(generic, "ByteOffset"); hasOffset {
+	names := []string{"Path", "StartLine"}
+	if hasEnd {
+		names = append(names, "EndLine")
+	} else if !hasOffset || !renderOnlyDesktopResult(tool143Get(generic, "result").Message()) {
+		return nil, false
+	}
+	if hasOffset {
 		names = append(names, "ByteOffset")
 	}
 	if !exactGenericArgs(step, generic, names...) {
@@ -289,14 +296,20 @@ func desktopFailedRead(step, generic protoreflect.Message) (proto.Message, bool)
 	if offset, hasOffset := called["ByteOffset"]; hasOffset {
 		prefix := fmt.Sprintf("invalid ByteOffset: offset %s is beyond the content length (", offset)
 		detail, matches := strings.CutPrefix(failure, prefix)
-		length := desktopOffsetRead.FindStringSubmatch(detail)
+		parts := desktopOffsetRead.FindStringSubmatch(detail)
 		value, valid := positiveCommandDuration(string(offset))
-		if !matches || !valid || len(length) != 2 || a > b {
+		if !matches || !valid || parts == nil || parts[2] != string(called["StartLine"]) {
 			return nil, false
 		}
-		contentBytes, err := strconv.ParseUint(length[1], 10, 64)
-		if err != nil || value <= contentBytes || detail != fmt.Sprintf("%d bytes) of lines %d-%d", contentBytes, a, b) {
+		contentBytes, err := strconv.ParseUint(parts[1], 10, 64)
+		last, ok := positiveCommandDuration(parts[3])
+		if err != nil || value <= contentBytes || !ok || last < a || last > 1<<32 || (hasEnd && last != b) {
 			return nil, false
+		}
+		// With no EndLine the error names the last available line, but
+		// agy presents only the requested start in the file view.
+		if !hasEnd {
+			return viewWithLines(step, path, false, a-1, 0), true
 		}
 	} else if a > b {
 		if failure != fmt.Sprintf("invalid line range: StartLine %d is greater than EndLine %d", a, b) {

@@ -38,7 +38,8 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 	// Offline reconstruction retains the recorded permission exchange verbatim.
 	offlineApproval := offline && hasPermissions && hasInteractions && argumentsPresented(generic, step) &&
 		(name == "exa.cortex.core.tools.RunCommand" || name == "exa.cortex.core.tools.FileEdit")
-	failedInvoke := offline && name == "exa.cortex.core.tools.InvokeSubagent" && statusName(step) == "CORTEX_STEP_STATUS_ERROR" && step.Has(f.ByName("error"))
+	failedInvoke := name == "exa.cortex.core.tools.InvokeSubagent" && statusName(step) == "CORTEX_STEP_STATUS_ERROR" &&
+		step.Has(f.ByName("error")) && (offline || unavailableSubagent161(step, generic, result, p))
 	// T3 Code ACP approvals (agy 1.5.16) also admit toolSummary on commands.
 	acpApproval := hasPermissions && hasInteractions && acpModernPermissions1516(step, generic, p, name)
 	desktopApproval := hasPermissions && hasInteractions && desktopPersistedApproval(step, generic, p, name)
@@ -351,8 +352,17 @@ func qualifiedTimer1510(step, generic, result, payload protoreflect.Message) boo
 		dur, _ := genericArg(generic, "DurationSeconds")
 		prompt, _ := genericArg(generic, "Prompt")
 		called, _ := calledArguments(step)
+		outcome := tool143Get(payload, "outcome").String()
+		if outcome == "cancelled" {
+			if _, ok := literalString(called["Prompt"]); !ok ||
+				!historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN") ||
+				!historicalTransitions(step, desktopPending, desktopRunning, desktopDone) ||
+				!result.Has(result.Descriptor().Fields().ByName("step_render_info")) || tool143Get(result, "full_output_uri").String() == "" {
+				return false
+			}
+		}
 		if _, ok := positiveCommandDuration(dur); !ok || string(called["DurationSeconds"]) != dur || prompt == "" ||
-			statusName(step) != "CORTEX_STEP_STATUS_DONE" || tool143Get(payload, "outcome").String() != "fired" {
+			statusName(step) != "CORTEX_STEP_STATUS_DONE" || (outcome != "fired" && outcome != "cancelled") {
 			return false
 		}
 	}
@@ -399,7 +409,8 @@ func qualifiedTimer1510(step, generic, result, payload protoreflect.Message) boo
 		}
 		switch tool143Get(payload, "outcome").String() {
 		case "cancelled":
-			return text == "Wait cancelled."
+			// The unconditional cancelled timer retained a measured duration.
+			return text == "Wait cancelled." && (hasCond || measured)
 		case "fired":
 			if measured {
 				return text == "" && onlyFields(result, fieldSet("result", "full_output_uri", "payload", "step_render_info"))
