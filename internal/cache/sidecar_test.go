@@ -777,6 +777,206 @@ func TestReplaceVerifiedInRefusesMismatchedSourceDir(t *testing.T) {
 	}
 }
 
+func TestReplaceVerifiedInSnapshotFallback(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	convDir := filepath.Join(base, "conversations")
+	snapDir := filepath.Join(base, "snapshot")
+	otherDir := filepath.Join(base, "other")
+	for _, dir := range []string{convDir, snapDir, otherDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const id = "11111111-1111-4111-8111-111111111111"
+	raw := []byte(`{"cascadeId":"` + id + `","steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"verified"},"metadata":{}}],"metadata":{}}`)
+	snapDB := filepath.Join(snapDir, id+".db")
+	testfixture.Source(t, snapDB, raw)
+	snap, err := completeness.ReadSyncSnapshot(context.Background(), snapDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, res, _ := snap.Verify(raw, raw)
+	if res.State != completeness.Verified {
+		t.Fatalf("Verify = %+v", res)
+	}
+
+	sub, err := os.OpenRoot(convDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+
+	// Mismatched source dir must still be refused even with SnapshotPath set.
+	mismatched := &daemon.Trajectory{
+		RawJSON:      raw,
+		Verification: att,
+		SourcePath:   filepath.Join(otherDir, id+".db"),
+		SnapshotPath: snapDB,
+	}
+	if _, err := cache.ReplaceVerifiedIn(sub, id+".trajectory.json", mismatched, time.Now()); err == nil {
+		t.Fatal("expected ReplaceVerifiedIn to refuse mismatched source dir even with SnapshotPath")
+	}
+
+	// Modified live source in convDir must still be refused rather than falling back.
+	liveDB := filepath.Join(convDir, id+".db")
+	changedRaw := []byte(`{"cascadeId":"` + id + `","steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"changed"},"metadata":{}}],"metadata":{}}`)
+	testfixture.Source(t, liveDB, changedRaw)
+	modified := &daemon.Trajectory{
+		RawJSON:      raw,
+		Verification: att,
+		SourcePath:   liveDB,
+		SnapshotPath: snapDB,
+	}
+	if _, err := cache.ReplaceVerifiedIn(sub, id+".trajectory.json", modified, time.Now()); err == nil {
+		t.Fatal("expected ReplaceVerifiedIn to refuse stale attestation when live source still exists")
+	}
+
+	// A dangling symlink at SourcePath is still present via Lstat, so it must
+	// not fall back to SnapshotPath.
+	if err := os.Rename(liveDB, filepath.Join(otherDir, id+".db")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("missing", id+".db"), liveDB); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.ReplaceVerifiedIn(sub, id+".trajectory.json", modified, time.Now()); err == nil {
+		t.Fatal("expected ReplaceVerifiedIn to refuse dangling symlink SourcePath even with SnapshotPath")
+	}
+	if err := os.Remove(liveDB); err != nil {
+		t.Fatal(err)
+	}
+
+	// When the live source is archived out of convDir and no sidecar exists yet,
+	// SnapshotPath satisfies the check and publishes the sidecar.
+	stamp := time.Now().Add(-time.Minute)
+	replaced, err := cache.ReplaceVerifiedIn(sub, id+".trajectory.json", modified, stamp)
+	if err != nil || !replaced {
+		t.Fatalf("ReplaceVerifiedIn after archive = (%v, %v), want (true, nil)", replaced, err)
+	}
+	sidecarPath := filepath.Join(convDir, id+".trajectory.json")
+	if _, err := os.Stat(sidecarPath); err != nil {
+		t.Fatalf("expected published sidecar after archive: %v", err)
+	}
+
+	// When a sidecar already exists (even with the same timestamp), SnapshotPath
+	// fallback must refuse to overwrite it.
+	if err := os.WriteFile(sidecarPath, changedRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(sidecarPath, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.ReplaceVerifiedIn(sub, id+".trajectory.json", modified, stamp); err == nil {
+		t.Fatal("expected ReplaceVerifiedIn to refuse overwriting existing sidecar from SnapshotPath")
+	}
+	got, err := os.ReadFile(sidecarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, changedRaw) {
+		t.Fatalf("existing sidecar was modified: got %s, want %s", got, changedRaw)
+	}
+
+	// A symlink at the sidecar path pointing to an unverified capture must still
+	// be refused by SnapshotPath fallback.
+	unverifiedTarget := filepath.Join(otherDir, "unverified.json")
+	if created, err := cache.Capture(unverifiedTarget, &daemon.Trajectory{
+		CascadeID: id,
+		RawJSON:   changedRaw,
+	}, id, "unsupported projection", stamp); err != nil || !created {
+		t.Fatalf("Capture target = (%v, %v), want (true, nil)", created, err)
+	}
+	if err := os.Remove(sidecarPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(unverifiedTarget, sidecarPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.ReplaceVerifiedIn(sub, id+".trajectory.json", modified, stamp); err == nil {
+		t.Fatal("expected ReplaceVerifiedIn to refuse overwriting symlink sidecar from SnapshotPath")
+	}
+
+	// An existing unverified capture file is replaced with the verified export.
+	if err := os.Remove(sidecarPath); err != nil {
+		t.Fatal(err)
+	}
+	if created, err := cache.CaptureIn(sub, id+".trajectory.json", &daemon.Trajectory{
+		CascadeID: id,
+		RawJSON:   changedRaw,
+	}, id, "unsupported projection", stamp); err != nil || !created {
+		t.Fatalf("CaptureIn = (%v, %v), want (true, nil)", created, err)
+	}
+	replaced, err = cache.ReplaceVerifiedIn(sub, id+".trajectory.json", modified, stamp)
+	if err != nil || !replaced {
+		t.Fatalf("ReplaceVerifiedIn over unverified capture = (%v, %v), want (true, nil)", replaced, err)
+	}
+	got, err = os.ReadFile(sidecarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := completeness.ReadAttestation(got); a == nil || a.State != "" {
+		t.Fatalf("expected verified attestation after replacing unverified capture, got %+v", a)
+	}
+	if !bytes.Contains(got, []byte(`"verified"`)) {
+		t.Fatalf("expected verified payload in replaced sidecar, got %s", got)
+	}
+
+	// When SnapshotFallback reports a changed archived source, missing
+	// destinations must not be populated with the stale backup.
+	if err := os.Remove(sidecarPath); err != nil {
+		t.Fatal(err)
+	}
+	changedSnapDB := filepath.Join(snapDir, "changed-"+id+".db")
+	testfixture.Source(t, changedSnapDB, changedRaw)
+	staleFallback := &daemon.Trajectory{
+		RawJSON:      raw,
+		Verification: att,
+		SourcePath:   liveDB,
+		SnapshotPath: snapDB,
+		SnapshotFallback: func(ctx context.Context) (*completeness.Snapshot, error) {
+			return completeness.ReadSyncSnapshot(ctx, changedSnapDB)
+		},
+	}
+	if _, err := cache.ReplaceVerifiedIn(sub, id+".trajectory.json", staleFallback, stamp); err == nil {
+		t.Fatal("expected ReplaceVerifiedIn to refuse publishing when SnapshotFallback reflects a changed source")
+	}
+	if _, err := os.Lstat(sidecarPath); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected missing sidecar after SnapshotFallback refusal, got %v", err)
+	}
+
+	// Case-folded duplicate keys in an existing sidecar must never be accepted
+	// as an unverified capture for SnapshotPath replacement.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{
+			name: "agyReader case variant",
+			body: `{"cascadeId":"` + id + `","agyreader":{"completeness":{"state":""}},"agyReader":{"completeness":{"state":"unverified","reason":"r"}}}`,
+		},
+		{
+			name: "cascadeId case variant",
+			body: `{"cascadeId":"` + id + `","cascadeid":"` + id + `","agyReader":{"completeness":{"state":"unverified","reason":"r"}}}`,
+		},
+		{
+			name: "state case variant",
+			body: `{"cascadeId":"` + id + `","agyReader":{"completeness":{"state":"unverified","State":"verified","reason":"r"}}}`,
+		},
+	} {
+		if err := os.WriteFile(sidecarPath, []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cache.ReplaceVerifiedIn(sub, id+".trajectory.json", modified, stamp); err == nil {
+			t.Fatalf("%s: expected ReplaceVerifiedIn to refuse case-folded duplicate JSON keys", tc.name)
+		}
+		_ = os.Remove(sidecarPath)
+	}
+}
+
 func TestCaptureInRefusesMismatchedSourceDir(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

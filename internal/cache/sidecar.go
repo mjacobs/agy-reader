@@ -131,6 +131,7 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 			}
 		}
 	}
+	usedSnapshot := false
 	if sourcePath != "" {
 		if err := verifySourceDir(dst, sourcePath, true); err != nil {
 			return false, err
@@ -142,6 +143,14 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 			snapshot, err = completeness.ReadLegacySnapshotIn(ctx, dst.dir, filepath.Base(sourcePath))
 		} else {
 			snapshot, err = completeness.ReadSyncSnapshot(ctx, sourcePath)
+			if err != nil && (t.SnapshotPath != "" || t.SnapshotFallback != nil) && sourceNotExist(dst, sourcePath) {
+				if t.SnapshotFallback != nil {
+					snapshot, err = t.SnapshotFallback(ctx)
+				} else {
+					snapshot, err = completeness.ReadSyncSnapshot(ctx, t.SnapshotPath)
+				}
+				usedSnapshot = err == nil
+			}
 		}
 		if err != nil {
 			return false, fmt.Errorf("cache: completeness unknown: %w", err)
@@ -183,6 +192,16 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 		}
 		data = append(data, '\n')
 	}
+	var (
+		unverifiedInfo    os.FileInfo
+		replaceUnverified bool
+	)
+	if usedSnapshot {
+		unverifiedInfo, replaceUnverified, err = readUnverifiedSnapshotTarget(dst, data)
+		if err != nil {
+			return false, err
+		}
+	}
 	data, err = preserveReaderMetadataFrom(dst, data)
 	if err != nil {
 		return false, err
@@ -219,6 +238,29 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 	}
 	if err := verifySourceDir(dst, sourcePath, false); err != nil {
 		return false, err
+	}
+	if usedSnapshot {
+		publish := dst.link
+		if replaceUnverified {
+			// Replace only the exact unverified capture inode we inspected; if a
+			// manual sync replaced it concurrently, fail closed.
+			publish = func(tmpPath, dstPath string) error {
+				nowInfo, statErr := dst.lstat()
+				if statErr != nil || !os.SameFile(unverifiedInfo, nowInfo) {
+					return errRefuseSnapshotOverwrite
+				}
+				return dst.rename(tmpPath, dstPath)
+			}
+		}
+		// Fail closed if a sidecar appeared concurrently (e.g., manual sync
+		// before archiving) so a stale snapshot never replaces a newer export.
+		if err := dst.publishAtomic(data, verifiedAt, dst.chtimes, publish); err != nil {
+			if errors.Is(err, fs.ErrExist) {
+				return false, errRefuseSnapshotOverwrite
+			}
+			return false, err
+		}
+		return true, nil
 	}
 	_, rewrote, err := dst.writeAtomicWithStamp(data, verifiedAt, dst.chtimes)
 	if err != nil {
@@ -491,6 +533,129 @@ func Exists(sidecarPath string) bool {
 	return false
 }
 
+var errRefuseSnapshotOverwrite = errors.New("cache: refusing to overwrite existing sidecar from archived snapshot")
+
+func readUnverifiedSnapshotTarget(dst sidecarTarget, fresh []byte) (os.FileInfo, bool, error) {
+	info, statErr := dst.lstat()
+	if errors.Is(statErr, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if statErr != nil {
+		return nil, false, fmt.Errorf("stat existing sidecar: %w", statErr)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, errRefuseSnapshotOverwrite
+	}
+	current, err := dst.readFile()
+	if err != nil {
+		return nil, false, errRefuseSnapshotOverwrite
+	}
+	afterInfo, err := dst.lstat()
+	if err != nil || !os.SameFile(info, afterInfo) {
+		return nil, false, errRefuseSnapshotOverwrite
+	}
+	if !objectKeysUniqueFold(current) {
+		return nil, false, errRefuseSnapshotOverwrite
+	}
+	a := completeness.ReadAttestation(current)
+	if a == nil || a.State != "unverified" {
+		return nil, false, errRefuseSnapshotOverwrite
+	}
+	if !sameOrEmptyCascadeID(current, fresh) {
+		return nil, false, errRefuseSnapshotOverwrite
+	}
+	return info, true, nil
+}
+
+func objectKeysUniqueFold(b []byte) bool {
+	const maxDepth = 10000
+	decoder := json.NewDecoder(bytes.NewReader(b))
+	decoder.UseNumber()
+	type frame struct {
+		seen      map[string]bool
+		expectKey bool
+	}
+	var open []frame
+	valueDone := func() {
+		if n := len(open); n > 0 && open[n-1].seen != nil {
+			open[n-1].expectKey = true
+		}
+	}
+	for {
+		tok, err := decoder.Token()
+		if err != nil {
+			return err == io.EOF && len(open) == 0
+		}
+		if n := len(open); n > 0 && open[n-1].seen != nil && open[n-1].expectKey {
+			if d, isDelim := tok.(json.Delim); isDelim && d == '}' {
+				open = open[:n-1]
+				valueDone()
+				continue
+			}
+			key, ok := tok.(string)
+			if !ok {
+				return false
+			}
+			low := strings.ToLower(key)
+			if open[n-1].seen[low] {
+				return false
+			}
+			open[n-1].seen[low] = true
+			open[n-1].expectKey = false
+			continue
+		}
+		if d, isDelim := tok.(json.Delim); isDelim {
+			switch d {
+			case '{':
+				if len(open) >= maxDepth {
+					return false
+				}
+				open = append(open, frame{seen: map[string]bool{}, expectKey: true})
+			case '[':
+				if len(open) >= maxDepth {
+					return false
+				}
+				open = append(open, frame{})
+			case ']':
+				if len(open) == 0 || open[len(open)-1].seen != nil {
+					return false
+				}
+				open = open[:len(open)-1]
+				valueDone()
+			case '}':
+				return false
+			}
+			continue
+		}
+		valueDone()
+	}
+}
+
+func sameOrEmptyCascadeID(current, fresh []byte) bool {
+	var curObj, freshObj struct {
+		CascadeID string `json:"cascadeId"`
+	}
+	if json.Unmarshal(current, &curObj) != nil {
+		return false
+	}
+	if curObj.CascadeID == "" {
+		return true
+	}
+	if json.Unmarshal(fresh, &freshObj) != nil || freshObj.CascadeID == "" {
+		return false
+	}
+	return strings.EqualFold(curObj.CascadeID, freshObj.CascadeID)
+}
+
+func sourceNotExist(dst sidecarTarget, sourcePath string) bool {
+	if dst.dir != nil {
+		_, err := dst.dir.Lstat(filepath.Base(sourcePath))
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	_, err := os.Lstat(sourcePath)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
 func verifySourceDir(dst sidecarTarget, sourcePath string, allowMissing bool) error {
 	if dst.dir == nil || sourcePath == "" || filepath.Ext(sourcePath) == ".pb" {
 		return nil
@@ -526,6 +691,13 @@ func (s sidecarTarget) readFile() ([]byte, error) {
 
 func (s sidecarTarget) stat() (os.FileInfo, error) {
 	return s.statPath(s.path)
+}
+
+func (s sidecarTarget) lstat() (os.FileInfo, error) {
+	if s.dir != nil {
+		return s.dir.Lstat(s.path)
+	}
+	return os.Lstat(s.path)
 }
 
 func (s sidecarTarget) statPath(name string) (os.FileInfo, error) {
@@ -638,6 +810,10 @@ func (s sidecarTarget) writeAtomicWithStamp(data []byte, mtime time.Time, stamp 
 	return err == nil, err == nil, err
 }
 
+// beforePublishHook is a test seam invoked right before publishAtomic
+// executes its final link/rename.
+var beforePublishHook func(path string)
+
 func (s sidecarTarget) publishAtomic(data []byte, mtime time.Time, stamp func(string, time.Time, time.Time) error, publish func(string, string) error) error {
 	tmp, tmpPath, err := s.createTemp()
 	if err != nil {
@@ -667,7 +843,17 @@ func (s sidecarTarget) publishAtomic(data []byte, mtime time.Time, stamp func(st
 		_ = s.remove(tmpPath)
 		return fmt.Errorf("close temp sidecar: %w", err)
 	}
-	if err := publish(tmpPath, s.path); err != nil {
+	unlock, err := s.lockDir()
+	if err != nil {
+		_ = s.remove(tmpPath)
+		return err
+	}
+	if beforePublishHook != nil {
+		beforePublishHook(s.path)
+	}
+	err = publish(tmpPath, s.path)
+	unlock()
+	if err != nil {
 		_ = s.remove(tmpPath)
 		return fmt.Errorf("publish sidecar: %w", err)
 	}

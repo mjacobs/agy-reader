@@ -2,6 +2,7 @@ package watcher
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 
 	"google.golang.org/protobuf/encoding/protowire"
 
+	"github.com/mjacobs/agy-reader/internal/cache"
 	"github.com/mjacobs/agy-reader/internal/completeness"
 	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
@@ -1323,6 +1325,645 @@ func TestDeferredVerifierPreservesBriefEarlyCopyWindow(t *testing.T) {
 	now = now.Add(time.Minute)
 	if w.Tick() || w.IdleExpired {
 		t.Fatalf("poll 4 expired the root after B was removed; logs:\n%s", logs.String())
+	}
+}
+
+// agy-reader#k2kn. When a conversation is archived out of conversations/ during
+// the same poll before deferred isolated verification writes its transcript,
+// writeVerified must still verify against the prepared snapshot and publish
+// A's .trajectory.json.
+func TestDeferredVerifierPublishesAfterMidPollArchive(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		locked bool
+	}{
+		{"unlocked store", false},
+		{"locked store", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateTestHome(t)
+			t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "valid")
+			root, s, _ := completeFixture(t)
+			old := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(s.PBPath, old, old); err != nil {
+				t.Fatal(err)
+			}
+			seedPB(t, root, "conversations", "denied", time.Now().Add(-2*time.Hour))
+			archiveDir := filepath.Join(root, "archive")
+			if err := os.MkdirAll(archiveDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			archivedPath := filepath.Join(archiveDir, filepath.Base(s.PBPath))
+
+			var archived atomic.Bool
+			live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if requestID(r) == "denied" {
+					if archived.CompareAndSwap(false, true) {
+						if err := os.Rename(s.PBPath, archivedPath); err != nil {
+							t.Errorf("rename %s -> %s: %v", s.PBPath, archivedPath, err)
+						}
+					}
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
+				_, _ = io.WriteString(w, `{}`)
+			}))
+			t.Cleanup(live.Close)
+
+			isolated := newPayloadDaemon(t, completePayload("current"))
+			var logs bytes.Buffer
+			w := authWatcher(t, root, daemon.NewClient(live.URL), &logs)
+			w.IdleTimeout = w.Interval
+			w.verifier = readyVerifier(t, isolated.URL)
+			if tc.locked {
+				info, err := os.Stat(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				w.polled = info
+			}
+			w.IdleTicks = 1
+
+			expired, synced := oneTick(t, w, &logs)
+			if !archived.Load() {
+				t.Fatalf("expected denied LoadTrajectory to archive A; logs:\n%s", logs.String())
+			}
+			if synced != 1 || expired || w.IdleTicks != 0 {
+				t.Fatalf("synced=%d expired=%v idleTicks=%d; logs:\n%s", synced, expired, w.IdleTicks, logs.String())
+			}
+			if strings.Contains(logs.String(), "write sidecar") || strings.Contains(logs.String(), "sync blocked") {
+				t.Fatalf("unexpected write failure or sync blocked; logs:\n%s", logs.String())
+			}
+			traj, err := cache.Read(s.SidecarPath)
+			if err != nil {
+				t.Fatalf("expected A's sidecar %s to be published: %v\nlogs:\n%s", s.SidecarPath, err, logs.String())
+			}
+			if len(traj.Steps) != 1 || traj.Steps[0].UserInput == nil || traj.Steps[0].UserInput.UserResponse != "current" {
+				t.Fatalf("unexpected A sidecar payload: %+v", traj.Steps)
+			}
+		})
+	}
+}
+
+// agy-reader#3yjc (rv-thz0.2). An existing unverified capture must not block
+// deferred isolated verification from promoting it to a verified export when
+// the database is archived mid-poll.
+func TestDeferredVerifierReplacesUnverifiedCaptureAfterMidPollArchive(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		locked bool
+	}{
+		{"unlocked store", false},
+		{"locked store", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateTestHome(t)
+			t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "valid")
+			root, s, _ := completeFixture(t)
+			old := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(s.PBPath, old, old); err != nil {
+				t.Fatal(err)
+			}
+			created, err := cache.Capture(s.SidecarPath, &daemon.Trajectory{
+				CascadeID:  completeID,
+				RawJSON:    completePayload("older"),
+				SourcePath: s.PBPath,
+			}, completeID, "unsupported projection", old)
+			if err != nil || !created {
+				t.Fatalf("seed Capture = (%v, %v), want (true, nil)", created, err)
+			}
+			seedPB(t, root, "conversations", "denied", time.Now().Add(-2*time.Hour))
+			archiveDir := filepath.Join(root, "archive")
+			if err := os.MkdirAll(archiveDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			archivedPath := filepath.Join(archiveDir, filepath.Base(s.PBPath))
+
+			var archived atomic.Bool
+			live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if requestID(r) == "denied" {
+					if archived.CompareAndSwap(false, true) {
+						if err := os.Rename(s.PBPath, archivedPath); err != nil {
+							t.Errorf("rename %s -> %s: %v", s.PBPath, archivedPath, err)
+						}
+					}
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
+				_, _ = io.WriteString(w, `{}`)
+			}))
+			t.Cleanup(live.Close)
+
+			isolated := newPayloadDaemon(t, completePayload("current"))
+			var logs bytes.Buffer
+			w := authWatcher(t, root, daemon.NewClient(live.URL), &logs)
+			w.IdleTimeout = w.Interval
+			w.verifier = readyVerifier(t, isolated.URL)
+			if tc.locked {
+				info, err := os.Stat(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				w.polled = info
+			}
+			w.IdleTicks = 1
+
+			expired, synced := oneTick(t, w, &logs)
+			if !archived.Load() {
+				t.Fatalf("expected denied LoadTrajectory to archive A; logs:\n%s", logs.String())
+			}
+			if synced != 1 || expired || w.IdleTicks != 0 {
+				t.Fatalf("synced=%d expired=%v idleTicks=%d; logs:\n%s", synced, expired, w.IdleTicks, logs.String())
+			}
+			if strings.Contains(logs.String(), "write sidecar") || strings.Contains(logs.String(), "sync blocked") {
+				t.Fatalf("unexpected write failure or sync blocked; logs:\n%s", logs.String())
+			}
+			raw, err := os.ReadFile(s.SidecarPath)
+			if err != nil {
+				t.Fatalf("read A's sidecar %s: %v\nlogs:\n%s", s.SidecarPath, err, logs.String())
+			}
+			att := completeness.ReadAttestation(raw)
+			if att == nil || att.State != "" {
+				t.Fatalf("expected verified attestation (empty state), got %+v\nsidecar:\n%s", att, raw)
+			}
+			traj, err := cache.Read(s.SidecarPath)
+			if err != nil {
+				t.Fatalf("read A's sidecar trajectory: %v", err)
+			}
+			if len(traj.Steps) != 1 || traj.Steps[0].UserInput == nil || traj.Steps[0].UserInput.UserResponse != "current" {
+				t.Fatalf("unexpected A sidecar payload: %+v", traj.Steps)
+			}
+		})
+	}
+}
+
+// agy-reader#2755 (rv-kche.2). If A gains a turn and a verified export is
+// saved before A's database is archived mid-poll, deferred verification's
+// SnapshotPath fallback must not overwrite the newer export with the stale
+// backup.
+func TestDeferredVerifierDoesNotOverwriteNewerSidecarAfterMidPollArchive(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		locked bool
+	}{
+		{"unlocked store", false},
+		{"locked store", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateTestHome(t)
+			t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "valid")
+			root, s, db := completeFixture(t)
+			t.Cleanup(func() { _ = db.Close() })
+			old := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(s.PBPath, old, old); err != nil {
+				t.Fatal(err)
+			}
+			s.ModTime = old
+			seedPB(t, root, "conversations", "denied", time.Now().Add(-2*time.Hour))
+			archiveDir := filepath.Join(root, "archive")
+			if err := os.MkdirAll(archiveDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			archivedPath := filepath.Join(archiveDir, filepath.Base(s.PBPath))
+
+			twoStepRaw := []byte(fmt.Sprintf(`{"cascadeId":%q,"metadata":{},"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"current"}},{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"second"}}]}`, completeID))
+			var updated atomic.Bool
+			live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if requestID(r) == "denied" {
+					if updated.CompareAndSwap(false, true) {
+						m := testfixture.Message(t, "gemini_coder.Trajectory", twoStepRaw).ProtoReflect()
+						steps := m.Get(m.Descriptor().Fields().ByName("steps")).List()
+						step2 := steps.Get(1).Message()
+						sf := step2.Descriptor().Fields()
+						testfixture.Exec(t, db, "INSERT INTO steps VALUES(?,?,?,?,?,?,?,?,?,?,?)", 1, int32(step2.Get(sf.ByName("type")).Enum()), int32(step2.Get(sf.ByName("status")).Enum()), 0, nil, nil, nil, nil, nil, testfixture.Binary(t, step2), 0)
+						if err := db.Close(); err != nil {
+							t.Errorf("close db: %v", err)
+						}
+						snap, err := completeness.ReadSyncSnapshot(r.Context(), s.PBPath)
+						if err != nil {
+							t.Errorf("ReadSyncSnapshot: %v", err)
+						} else {
+							att, res, _ := snap.Verify(twoStepRaw, twoStepRaw)
+							if res.State != completeness.Verified {
+								t.Errorf("Verify two-step = %+v", res)
+							} else if err := cache.WriteVerified(s.SidecarPath, &daemon.Trajectory{RawJSON: twoStepRaw, Verification: att, SourcePath: s.PBPath}, s.ModTime); err != nil {
+								t.Errorf("WriteVerified two-step: %v", err)
+							}
+						}
+						if err := os.Rename(s.PBPath, archivedPath); err != nil {
+							t.Errorf("rename %s -> %s: %v", s.PBPath, archivedPath, err)
+						}
+					}
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
+				_, _ = io.WriteString(w, `{}`)
+			}))
+			t.Cleanup(live.Close)
+
+			isolated := newPayloadDaemon(t, completePayload("current"))
+			var logs bytes.Buffer
+			w := authWatcher(t, root, daemon.NewClient(live.URL), &logs)
+			w.IdleTimeout = w.Interval
+			w.verifier = readyVerifier(t, isolated.URL)
+			if tc.locked {
+				info, err := os.Stat(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				w.polled = info
+			}
+			w.IdleTicks = 1
+
+			oneTick(t, w, &logs)
+			if !updated.Load() {
+				t.Fatalf("expected denied LoadTrajectory to update and archive A; logs:\n%s", logs.String())
+			}
+			traj, err := cache.Read(s.SidecarPath)
+			if err != nil {
+				t.Fatalf("read A's sidecar %s: %v\nlogs:\n%s", s.SidecarPath, err, logs.String())
+			}
+			if len(traj.Steps) != 2 || traj.Steps[1].UserInput == nil || traj.Steps[1].UserInput.UserResponse != "second" {
+				t.Fatalf("A's 2-step sidecar was overwritten: %+v\nlogs:\n%s", traj.Steps, logs.String())
+			}
+		})
+	}
+}
+
+// agy-reader#vzdk (rv-thz0.1). If A gains a turn after prepareCopy and is
+// archived mid-poll with no existing sidecar, deferred verification must not
+// publish the earlier 1-step snapshot as a verified export.
+func TestDeferredVerifierDoesNotExportStaleArchiveAfterMidPollAppend(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		locked bool
+	}{
+		{"unlocked store", false},
+		{"locked store", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateTestHome(t)
+			t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "valid")
+			root, s, db := completeFixture(t)
+			t.Cleanup(func() { _ = db.Close() })
+			old := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(s.PBPath, old, old); err != nil {
+				t.Fatal(err)
+			}
+			s.ModTime = old
+			seedPB(t, root, "conversations", "denied", time.Now().Add(-2*time.Hour))
+			archiveDir := filepath.Join(root, "archive")
+			if err := os.MkdirAll(archiveDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			archivedPath := filepath.Join(archiveDir, filepath.Base(s.PBPath))
+
+			twoStepRaw := []byte(fmt.Sprintf(`{"cascadeId":%q,"metadata":{},"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"current"}},{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"second"}}]}`, completeID))
+			var updated atomic.Bool
+			live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if requestID(r) == "denied" {
+					if updated.CompareAndSwap(false, true) {
+						m := testfixture.Message(t, "gemini_coder.Trajectory", twoStepRaw).ProtoReflect()
+						steps := m.Get(m.Descriptor().Fields().ByName("steps")).List()
+						step2 := steps.Get(1).Message()
+						sf := step2.Descriptor().Fields()
+						testfixture.Exec(t, db, "INSERT INTO steps VALUES(?,?,?,?,?,?,?,?,?,?,?)", 1, int32(step2.Get(sf.ByName("type")).Enum()), int32(step2.Get(sf.ByName("status")).Enum()), 0, nil, nil, nil, nil, nil, testfixture.Binary(t, step2), 0)
+						if err := db.Close(); err != nil {
+							t.Errorf("close db: %v", err)
+						}
+						if err := os.Rename(s.PBPath, archivedPath); err != nil {
+							t.Errorf("rename %s -> %s: %v", s.PBPath, archivedPath, err)
+						}
+					}
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
+				_, _ = io.WriteString(w, `{}`)
+			}))
+			t.Cleanup(live.Close)
+
+			isolated := newPayloadDaemon(t, completePayload("current"))
+			var logs bytes.Buffer
+			w := authWatcher(t, root, daemon.NewClient(live.URL), &logs)
+			w.IdleTimeout = w.Interval
+			w.verifier = readyVerifier(t, isolated.URL)
+			if tc.locked {
+				info, err := os.Stat(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				w.polled = info
+			}
+			w.IdleTicks = 1
+
+			_, synced := oneTick(t, w, &logs)
+			if !updated.Load() {
+				t.Fatalf("expected denied LoadTrajectory to update and archive A; logs:\n%s", logs.String())
+			}
+			if synced != 0 || strings.Contains(logs.String(), "synced ") {
+				t.Fatalf("expected stale 1-step backup not to be synced (synced=%d); logs:\n%s", synced, logs.String())
+			}
+			if _, err := os.Lstat(s.SidecarPath); !os.IsNotExist(err) {
+				t.Fatalf("expected stale 1-step sidecar not to be published, got stat err=%v; logs:\n%s", err, logs.String())
+			}
+			snap, err := completeness.ReadSyncSnapshot(t.Context(), archivedPath)
+			if err != nil {
+				t.Fatalf("ReadSyncSnapshot archivedPath: %v", err)
+			}
+			if snap.StepCount != 2 {
+				t.Fatalf("archived DB StepCount = %d, want 2", snap.StepCount)
+			}
+		})
+	}
+}
+
+// agy-reader#p4kh (rv-ypde.1). When A is in WAL mode, a checkpoint updates
+// the main database header, a second turn is appended only to -wal, and
+// .db/-wal/-shm are archived together, deferred verification must not promote
+// an existing unverified capture to a verified 1-step export.
+func TestDeferredVerifierDoesNotExportUnverifiedWALAfterCheckpointAndAppend(t *testing.T) {
+	isolateTestHome(t)
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "valid")
+	root, s, db := completeFixture(t)
+	t.Cleanup(func() { _ = db.Close() })
+	testfixture.Exec(t, db, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA user_version=1")
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(s.PBPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	s.ModTime = old
+	created, err := cache.Capture(s.SidecarPath, &daemon.Trajectory{
+		CascadeID:  completeID,
+		RawJSON:    completePayload("older"),
+		SourcePath: s.PBPath,
+	}, completeID, "unsupported projection", old)
+	if err != nil || !created {
+		t.Fatalf("seed Capture = (%v, %v), want (true, nil)", created, err)
+	}
+	seedPB(t, root, "conversations", "denied", time.Now().Add(-2*time.Hour))
+	archiveDir := filepath.Join(root, "archive")
+	if err := os.MkdirAll(archiveDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archivedPath := filepath.Join(archiveDir, filepath.Base(s.PBPath))
+
+	twoStepRaw := []byte(fmt.Sprintf(`{"cascadeId":%q,"metadata":{},"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"current"}},{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"second"}}]}`, completeID))
+	var updated atomic.Bool
+	live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requestID(r) == "denied" {
+			if updated.CompareAndSwap(false, true) {
+				testfixture.Exec(t, db, "PRAGMA wal_checkpoint(FULL)")
+				m := testfixture.Message(t, "gemini_coder.Trajectory", twoStepRaw).ProtoReflect()
+				steps := m.Get(m.Descriptor().Fields().ByName("steps")).List()
+				step2 := steps.Get(1).Message()
+				sf := step2.Descriptor().Fields()
+				testfixture.Exec(t, db, "INSERT INTO steps VALUES(?,?,?,?,?,?,?,?,?,?,?)", 1, int32(step2.Get(sf.ByName("type")).Enum()), int32(step2.Get(sf.ByName("status")).Enum()), 0, nil, nil, nil, nil, nil, testfixture.Binary(t, step2), 0)
+				for _, suffix := range []string{"", "-wal", "-shm"} {
+					src := s.PBPath + suffix
+					dst := archivedPath + suffix
+					if err := os.Rename(src, dst); err != nil && !os.IsNotExist(err) {
+						t.Errorf("rename %s -> %s: %v", src, dst, err)
+					}
+				}
+			}
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(live.Close)
+
+	isolated := newPayloadDaemon(t, completePayload("current"))
+	var logs bytes.Buffer
+	w := authWatcher(t, root, daemon.NewClient(live.URL), &logs)
+	w.IdleTimeout = w.Interval
+	w.verifier = readyVerifier(t, isolated.URL)
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.polled = info
+	w.IdleTicks = 1
+
+	_, synced := oneTick(t, w, &logs)
+	if !updated.Load() {
+		t.Fatalf("expected denied LoadTrajectory to checkpoint, append, and archive A; logs:\n%s", logs.String())
+	}
+	if synced != 0 || strings.Contains(logs.String(), "synced ") {
+		t.Fatalf("expected stale WAL archive not to promote unverified capture (synced=%d); logs:\n%s", synced, logs.String())
+	}
+	raw, err := os.ReadFile(s.SidecarPath)
+	if err != nil {
+		t.Fatalf("read A's sidecar %s: %v", s.SidecarPath, err)
+	}
+	if att := completeness.ReadAttestation(raw); att == nil || att.State != "unverified" {
+		t.Fatalf("expected sidecar to remain unverified, got %+v\nsidecar:\n%s", att, raw)
+	}
+	snap, err := completeness.ReadSyncSnapshot(t.Context(), archivedPath)
+	if err != nil {
+		t.Fatalf("ReadSyncSnapshot archivedPath: %v", err)
+	}
+	if snap.StepCount != 2 {
+		t.Fatalf("archived DB StepCount = %d, want 2", snap.StepCount)
+	}
+}
+
+// Rollback-to-WAL variant of agy-reader#p4kh: A starts without a -wal at
+// prepareCopy, switches to WAL mode mid-poll, appends step 2 only to -wal, and
+// moves .db/-wal/-shm together to archive/.
+func TestDeferredVerifierDoesNotExportWhenSwitchedToWALAfterPrepareCopy(t *testing.T) {
+	isolateTestHome(t)
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "valid")
+	root, s, db := completeFixture(t)
+	t.Cleanup(func() { _ = db.Close() })
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(s.PBPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	s.ModTime = old
+	created, err := cache.Capture(s.SidecarPath, &daemon.Trajectory{
+		CascadeID:  completeID,
+		RawJSON:    completePayload("older"),
+		SourcePath: s.PBPath,
+	}, completeID, "unsupported projection", old)
+	if err != nil || !created {
+		t.Fatalf("seed Capture = (%v, %v), want (true, nil)", created, err)
+	}
+	seedPB(t, root, "conversations", "denied", time.Now().Add(-2*time.Hour))
+	archiveDir := filepath.Join(root, "archive")
+	if err := os.MkdirAll(archiveDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archivedPath := filepath.Join(archiveDir, filepath.Base(s.PBPath))
+
+	twoStepRaw := []byte(fmt.Sprintf(`{"cascadeId":%q,"metadata":{},"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"current"}},{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"second"}}]}`, completeID))
+	var updated atomic.Bool
+	live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requestID(r) == "denied" {
+			if updated.CompareAndSwap(false, true) {
+				testfixture.Exec(t, db, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0")
+				m := testfixture.Message(t, "gemini_coder.Trajectory", twoStepRaw).ProtoReflect()
+				steps := m.Get(m.Descriptor().Fields().ByName("steps")).List()
+				step2 := steps.Get(1).Message()
+				sf := step2.Descriptor().Fields()
+				testfixture.Exec(t, db, "INSERT INTO steps VALUES(?,?,?,?,?,?,?,?,?,?,?)", 1, int32(step2.Get(sf.ByName("type")).Enum()), int32(step2.Get(sf.ByName("status")).Enum()), 0, nil, nil, nil, nil, nil, testfixture.Binary(t, step2), 0)
+				for _, suffix := range []string{"", "-wal", "-shm"} {
+					src := s.PBPath + suffix
+					dst := archivedPath + suffix
+					if err := os.Rename(src, dst); err != nil && !os.IsNotExist(err) {
+						t.Errorf("rename %s -> %s: %v", src, dst, err)
+					}
+				}
+			}
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(live.Close)
+
+	isolated := newPayloadDaemon(t, completePayload("current"))
+	var logs bytes.Buffer
+	w := authWatcher(t, root, daemon.NewClient(live.URL), &logs)
+	w.IdleTimeout = w.Interval
+	w.verifier = readyVerifier(t, isolated.URL)
+	info, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.polled = info
+	w.IdleTicks = 1
+
+	_, synced := oneTick(t, w, &logs)
+	if !updated.Load() {
+		t.Fatalf("expected denied LoadTrajectory to switch to WAL, append, and archive A; logs:\n%s", logs.String())
+	}
+	if synced != 0 || strings.Contains(logs.String(), "synced ") {
+		t.Fatalf("expected post-prepareCopy WAL archive not to promote unverified capture (synced=%d); logs:\n%s", synced, logs.String())
+	}
+	raw, err := os.ReadFile(s.SidecarPath)
+	if err != nil {
+		t.Fatalf("read A's sidecar %s: %v", s.SidecarPath, err)
+	}
+	if att := completeness.ReadAttestation(raw); att == nil || att.State != "unverified" {
+		t.Fatalf("expected sidecar to remain unverified, got %+v\nsidecar:\n%s", att, raw)
+	}
+	snap, err := completeness.ReadSyncSnapshot(t.Context(), archivedPath)
+	if err != nil {
+		t.Fatalf("ReadSyncSnapshot archivedPath: %v", err)
+	}
+	if snap.StepCount != 2 {
+		t.Fatalf("archived DB StepCount = %d, want 2", snap.StepCount)
+	}
+}
+
+// agy-reader#kd4g (rv-kndz.3). When a journal-free WAL database (header
+// bytes 18..19 == {2, 2}, -wal absent at prepareCopy) reopens, appends a turn
+// only to a new -wal leaving the main .db unchanged, and .db/-wal/-shm are
+// archived together, snapshotForArchivedSource must fail closed instead of
+// promoting an existing unverified capture.
+func TestDeferredVerifierDoesNotExportJournalFreeWALReopenedAndArchived(t *testing.T) {
+	isolateTestHome(t)
+	root, s, db := completeFixture(t)
+	testfixture.Exec(t, db, "PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE)")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(s.PBPath + "-wal"); !os.IsNotExist(err) {
+		t.Fatalf("expected absent -wal after clean WAL close, got err=%v", err)
+	}
+	origBytes, err := os.ReadFile(s.PBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(origBytes) < 20 || origBytes[18] != 2 || origBytes[19] != 2 {
+		t.Fatalf("expected WAL header format bytes [2, 2], got %v", origBytes[18:20])
+	}
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(s.PBPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	s.ModTime = old
+	created, err := cache.Capture(s.SidecarPath, &daemon.Trajectory{
+		CascadeID:  completeID,
+		RawJSON:    completePayload("older"),
+		SourcePath: s.PBPath,
+	}, completeID, "unsupported projection", old)
+	if err != nil || !created {
+		t.Fatalf("seed Capture = (%v, %v), want (true, nil)", created, err)
+	}
+
+	isolated := newPayloadDaemon(t, completePayload("current"))
+	verifier := readyVerifier(t, isolated.URL)
+	prepared, err := prepareCopy(t.Context(), verifier.config, s)
+	if err != nil {
+		t.Fatalf("prepareCopy: %v", err)
+	}
+	defer prepared.close()
+	if prepared.origWAL != nil {
+		t.Fatalf("expected nil origWAL when -wal was absent at prepareCopy")
+	}
+
+	reopened, err := sql.Open("sqlite", s.PBPath)
+	if err != nil {
+		t.Fatalf("reopen db: %v", err)
+	}
+	defer reopened.Close()
+	reopened.SetMaxOpenConns(1)
+	testfixture.Exec(t, reopened, "PRAGMA wal_autocheckpoint=0")
+	twoStepRaw := []byte(fmt.Sprintf(`{"cascadeId":%q,"metadata":{},"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"current"}},{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"second"}}]}`, completeID))
+	m := testfixture.Message(t, "gemini_coder.Trajectory", twoStepRaw).ProtoReflect()
+	steps := m.Get(m.Descriptor().Fields().ByName("steps")).List()
+	step2 := steps.Get(1).Message()
+	sf := step2.Descriptor().Fields()
+	testfixture.Exec(t, reopened, "INSERT INTO steps VALUES(?,?,?,?,?,?,?,?,?,?,?)", 1, int32(step2.Get(sf.ByName("type")).Enum()), int32(step2.Get(sf.ByName("status")).Enum()), 0, nil, nil, nil, nil, nil, testfixture.Binary(t, step2), 0)
+
+	afterBytes, err := os.ReadFile(s.PBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(origBytes, afterBytes) {
+		t.Fatalf("expected main .db bytes to remain unchanged after WAL-only insert")
+	}
+	afterInfo, err := os.Stat(s.PBPath)
+	if err != nil || !afterInfo.ModTime().Equal(old) {
+		t.Fatalf("expected main .db mtime unchanged (%v vs %v, err=%v)", afterInfo, old, err)
+	}
+
+	archiveDir := filepath.Join(root, "archive")
+	if err := os.MkdirAll(archiveDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archivedPath := filepath.Join(archiveDir, filepath.Base(s.PBPath))
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		src := s.PBPath + suffix
+		dst := archivedPath + suffix
+		if err := os.Rename(src, dst); err != nil && !os.IsNotExist(err) {
+			t.Fatalf("rename %s -> %s: %v", src, dst, err)
+		}
+	}
+
+	traj, err := prepared.verify(t.Context(), verifier.config)
+	if err != nil {
+		t.Fatalf("prepared.verify: %v", err)
+	}
+	if replaced, err := cache.ReplaceVerified(s.SidecarPath, traj, s.ModTime); err == nil || replaced {
+		t.Fatalf("expected ReplaceVerified to refuse journal-free WAL archive after reopen (replaced=%v, err=%v)", replaced, err)
+	}
+
+	raw, err := os.ReadFile(s.SidecarPath)
+	if err != nil {
+		t.Fatalf("read A's sidecar %s: %v", s.SidecarPath, err)
+	}
+	if att := completeness.ReadAttestation(raw); att == nil || att.State != "unverified" {
+		t.Fatalf("expected sidecar to remain unverified, got %+v\nsidecar:\n%s", att, raw)
+	}
+	snap, err := completeness.ReadSyncSnapshot(t.Context(), archivedPath)
+	if err != nil {
+		t.Fatalf("ReadSyncSnapshot archivedPath: %v", err)
+	}
+	if snap.StepCount != 2 {
+		t.Fatalf("archived DB StepCount = %d, want 2", snap.StepCount)
 	}
 }
 

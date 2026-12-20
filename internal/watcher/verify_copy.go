@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -86,10 +87,27 @@ type preparedCopy struct {
 	dir         string
 	source      discovery.Session
 	copySession discovery.Session
+	origFile    *os.File
+	origInfo    os.FileInfo
+	origHdr     [100]byte
+	origHdrLen  int
+	origWAL     *os.File
+	walInfo     os.FileInfo
 }
 
 func (p *preparedCopy) close() {
-	if p != nil && p.dir != "" {
+	if p == nil {
+		return
+	}
+	if p.origFile != nil {
+		_ = p.origFile.Close()
+		p.origFile = nil
+	}
+	if p.origWAL != nil {
+		_ = p.origWAL.Close()
+		p.origWAL = nil
+	}
+	if p.dir != "" {
 		_ = os.RemoveAll(p.dir)
 		p.dir = ""
 	}
@@ -98,23 +116,52 @@ func (p *preparedCopy) close() {
 func prepareCopy(ctx context.Context, config verifierConfig, source discovery.Session) (*preparedCopy, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	dir, err := os.MkdirTemp(config.Directory, "agy-reader-verify-")
+	origFile, err := os.Open(source.PBPath)
 	if err != nil {
 		return nil, err
 	}
+	p := &preparedCopy{source: source, origFile: origFile}
+	origInfo, err := origFile.Stat()
+	if err != nil {
+		p.close()
+		return nil, err
+	}
+	p.origInfo = origInfo
+	n, hdrErr := origFile.ReadAt(p.origHdr[:], 0)
+	if hdrErr != nil && !errors.Is(hdrErr, io.EOF) {
+		p.close()
+		return nil, hdrErr
+	}
+	p.origHdrLen = n
+	if origWAL, walErr := os.Open(source.PBPath + "-wal"); walErr == nil {
+		if walInfo, statErr := origWAL.Stat(); statErr == nil {
+			p.origWAL = origWAL
+			p.walInfo = walInfo
+		} else {
+			_ = origWAL.Close()
+		}
+	}
+
+	dir, err := os.MkdirTemp(config.Directory, "agy-reader-verify-")
+	if err != nil {
+		p.close()
+		return nil, err
+	}
+	p.dir = dir
 	root := filepath.Join(dir, ".gemini", "antigravity-cli")
 	conversations := filepath.Join(root, "conversations")
 	if err := os.MkdirAll(conversations, 0700); err != nil {
-		_ = os.RemoveAll(dir)
+		p.close()
 		return nil, err
 	}
 	copySession := source
 	copySession.PBPath = filepath.Join(conversations, filepath.Base(source.PBPath))
+	p.copySession = copySession
 	if err := backupConversation(ctx, source.PBPath, copySession.PBPath); err != nil {
-		_ = os.RemoveAll(dir)
+		p.close()
 		return nil, fmt.Errorf("back up conversation: %w", err)
 	}
-	return &preparedCopy{dir: dir, source: source, copySession: copySession}, nil
+	return p, nil
 }
 
 func (p *preparedCopy) verify(ctx context.Context, config verifierConfig) (*daemon.Trajectory, error) {
@@ -164,9 +211,95 @@ func (p *preparedCopy) verify(ctx context.Context, config verifierConfig) (*daem
 		return nil, err
 	}
 	// WriteVerified checks this attestation against the live SQLite source
-	// immediately before replacing the sidecar. The copy is never a write target.
+	// immediately before replacing the sidecar, or against SnapshotPath when a
+	// deferred verification's source was archived mid-poll. The copy is never a
+	// write target.
 	trajectory.SourcePath = p.source.PBPath
+	trajectory.SnapshotPath = p.copySession.PBPath
+	trajectory.SnapshotFallback = p.snapshotForArchivedSource
 	return trajectory, nil
+}
+
+func (p *preparedCopy) snapshotForArchivedSource(ctx context.Context) (*completeness.Snapshot, error) {
+	if p == nil || p.dir == "" {
+		return nil, errors.New("isolated snapshot no longer open")
+	}
+	if p.origFile == nil {
+		return completeness.ReadSyncSnapshot(ctx, p.copySession.PBPath)
+	}
+	walPath := p.source.PBPath + "-wal"
+	walInfo, walErr := os.Lstat(walPath)
+	if walErr == nil {
+		if p.origWAL == nil || walInfo.Size() != p.walInfo.Size() || !walInfo.ModTime().Equal(p.walInfo.ModTime()) {
+			return nil, errors.New("persisted source WAL changed before archive")
+		}
+	} else if !errors.Is(walErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("stat source WAL: %w", walErr)
+	}
+	if p.origWAL != nil {
+		curWAL, walStatErr := p.origWAL.Stat()
+		if walStatErr != nil || curWAL.Size() != p.walInfo.Size() || !curWAL.ModTime().Equal(p.walInfo.ModTime()) {
+			return nil, errors.New("persisted source WAL changed before archive")
+		}
+	} else if p.origHdrLen >= 20 && p.origHdr[18] == 2 && p.origHdr[19] == 2 {
+		return nil, errors.New("persisted WAL source archived without captured WAL")
+	}
+	curInfo, err := p.origFile.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat open source: %w", err)
+	}
+	var curHdr [100]byte
+	n, hdrErr := p.origFile.ReadAt(curHdr[:], 0)
+	if hdrErr != nil && !errors.Is(hdrErr, io.EOF) {
+		return nil, fmt.Errorf("read open source header: %w", hdrErr)
+	}
+	unchanged := curInfo.Size() == p.origInfo.Size() &&
+		curInfo.ModTime().Equal(p.origInfo.ModTime()) &&
+		n == p.origHdrLen && curHdr == p.origHdr
+	if unchanged {
+		return completeness.ReadSyncSnapshot(ctx, p.copySession.PBPath)
+	}
+	if n >= 20 && curHdr[18] == 2 && curHdr[19] == 2 {
+		return nil, errors.New("persisted WAL source changed before archive")
+	}
+	// The source inode changed before/during archive (for example, a new turn
+	// written and closed). Re-read the open inode so stale backups fail
+	// attestation rather than exporting an incomplete archived transcript.
+	recheckPath, err := copyOpenFile(p.origFile, curInfo, p.dir)
+	if err != nil {
+		return nil, fmt.Errorf("copy modified source inode: %w", err)
+	}
+	return completeness.ReadSyncSnapshot(ctx, recheckPath)
+}
+
+func copyOpenFile(src *os.File, info os.FileInfo, dir string) (string, error) {
+	f, err := os.CreateTemp(dir, "recheck-*.db")
+	if err != nil {
+		return "", err
+	}
+	path := f.Name()
+	cleanup := func() {
+		_ = f.Close()
+		_ = os.Remove(path)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		cleanup()
+		return "", err
+	}
+	if _, err := io.Copy(f, io.NewSectionReader(src, 0, info.Size())); err != nil {
+		cleanup()
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", err
+	}
+	after, err := src.Stat()
+	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+		_ = os.Remove(path)
+		return "", errors.New("source changed while copying")
+	}
+	return path, nil
 }
 
 func backupConversation(ctx context.Context, source, destination string) error {

@@ -1877,7 +1877,6 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		skipped++
 	}
 	writeVerified := func(s discovery.Session, traj *daemon.Trajectory, reason string) (abort bool) {
-		tickHadSuccess = true
 		if ctx.Err() != nil || stopped() {
 			return true
 		}
@@ -1891,6 +1890,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			failed++
 			return false
 		}
+		tickHadSuccess = true
 		// A sidecar that already held this content stays whoever's it was: a
 		// manual sync may have written it during the fetch.
 		if replaced || ours {
