@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   linux:
-    name: Linux (Go and Python helpers)
+    name: Linux (Go)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -61,6 +61,24 @@ jobs:
           go vet ./...
           go test -count=1 ./...
           go build -o /dev/null .
+
+  linux-python:
+    # Separate from the Go tests so that the two run side by side.
+    name: Linux (Python helpers)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The snapshot tests build and run the Go proto printer.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          # Only the printer's go.sum, so this job's small cache never takes
+          # the key of the Go job's full one.
+          cache-dependency-path: scripts/proto-printer/go.sum
 
       - name: Python helper tests (system python3, standard library only)
         # Keep exercising the helpers that work without Python packages.
