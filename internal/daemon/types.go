@@ -36,11 +36,11 @@ type Trajectory struct {
 	// the fetch/write boundary without numeric conversion or schema loss.
 	RawJSON json.RawMessage `json:"-"`
 	// Fetch evidence is process-local. Reading a sidecar cannot grant write authority.
-	Verification     *completeness.Attestation                          `json:"-"`
-	SourcePath       string                                             `json:"-"`
-	SnapshotPath     string                                             `json:"-"`
+	Verification     *completeness.Attestation                             `json:"-"`
+	SourcePath       string                                                `json:"-"`
+	SnapshotPath     string                                                `json:"-"`
 	SnapshotFallback func(context.Context) (*completeness.Snapshot, error) `json:"-"`
-	FromCache        bool                                               `json:"-"`
+	FromCache        bool                                                  `json:"-"`
 }
 
 // ParentReference identifies the source conversation of a trajectory reference.

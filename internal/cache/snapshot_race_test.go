@@ -34,7 +34,7 @@ func TestReplaceVerifiedSnapshotDoesNotClobberConcurrentManualWrite(t *testing.T
 
 	const id = "11111111-1111-4111-8111-111111111111"
 	const (
-		common = `"status":"CORTEX_STEP_STATUS_DONE","metadata":{"toolCall":{"name":"run_command"},"completedAt":"2026-01-01T00:00:02Z"}`
+		common  = `"status":"CORTEX_STEP_STATUS_DONE","metadata":{"toolCall":{"name":"run_command"},"completedAt":"2026-01-01T00:00:02Z"}`
 		payload = `"@type":"type.googleapis.com/exa.cortex.core.tools.RunCommand","commandLine":"echo fixture","cwd":"/fixture","shellName":"bash","sandboxDetails":{"ranInSandbox":true,"sandboxErrors":"fixture denial"}`
 		args    = `"CommandLine":"echo fixture","WaitMsBeforeAsync":"5000","toolSummary":"Fixture"`
 		result  = `"result":"fixture result","fullOutputUri":"file:///fixture/output.txt","stepRenderInfo":{"title":"fixture title"},"payload":{` + payload + `}`
