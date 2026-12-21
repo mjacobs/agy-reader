@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -21,31 +22,41 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-func Message(t testing.TB, name string, data []byte) proto.Message {
-	t.Helper()
+// schemaTypes loads the reader's embedded descriptors once per test process.
+// Rebuilding them for every fixture dominated the suite's run time under the
+// race detector. The resolver is read-only and safe for concurrent use.
+var schemaTypes = sync.OnceValues(func() (*dynamicpb.Types, error) {
 	_, file, _, _ := runtime.Caller(0)
 	b, err := os.ReadFile(filepath.Join(filepath.Dir(file), "../completeness/schema.pb.gz"))
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	r, err := gzip.NewReader(bytes.NewReader(b))
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	defer r.Close()
 	b, err = io.ReadAll(r)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	var set descriptorpb.FileDescriptorSet
 	if err = proto.Unmarshal(b, &set); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	files, err := protodesc.NewFiles(&set)
 	if err != nil {
+		return nil, err
+	}
+	return dynamicpb.NewTypes(files), nil
+})
+
+func Message(t testing.TB, name string, data []byte) proto.Message {
+	t.Helper()
+	types, err := schemaTypes()
+	if err != nil {
 		t.Fatal(err)
 	}
-	types := dynamicpb.NewTypes(files)
 	mt, err := types.FindMessageByName(protoreflect.FullName(name))
 	if err != nil {
 		t.Fatal(err)
