@@ -416,15 +416,19 @@ func (v *storedView) resources(items []any) {
 		if name != "" {
 			first = inlineCode(name)
 		}
-		fmt.Fprintf(&v.body, "%d. %s\n", i+1, first)
+		marker := fmt.Sprintf("%d. ", i+1)
+		fmt.Fprintf(&v.body, "%s%s\n", marker, first)
+		// The bullets belong to the item only when they are indented as far as
+		// its text starts, which moves right as the number gains digits.
+		indent := strings.Repeat(" ", len(marker))
 		if uri != "" {
-			fmt.Fprintf(&v.body, "   - **URI:** %s\n", inlineCode(uri))
+			fmt.Fprintf(&v.body, "%s- **URI:** %s\n", indent, inlineCode(uri))
 		}
 		if mime != "" {
-			fmt.Fprintf(&v.body, "   - **Type:** %s\n", inlineCode(mime))
+			fmt.Fprintf(&v.body, "%s- **Type:** %s\n", indent, inlineCode(mime))
 		}
 		if description != "" {
-			fmt.Fprintf(&v.body, "   - **Description:** %s\n", inlineCode(description))
+			fmt.Fprintf(&v.body, "%s- **Description:** %s\n", indent, inlineCode(description))
 		}
 		if len(entry) > 0 {
 			left[i] = entry

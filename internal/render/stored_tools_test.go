@@ -2,7 +2,9 @@ package render_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -210,6 +212,25 @@ func TestStoredToolStepsKeepPatternListsExact(t *testing.T) {
 	for _, collapsed := range []string{"`build cache/**`", "- **Excludes:**", "- **Extensions:**", "- **Includes:**"} {
 		if strings.Contains(sec, collapsed) {
 			t.Errorf("a list that a code span would change is shown anyway (%s):\n%s", collapsed, sec)
+		}
+	}
+}
+
+// A nested bullet belongs to a numbered item only when it is indented as far as
+// the item's text, which starts further right from item 10 and again from item
+// 100 (agy-reader#jbxj).
+func TestListResourcesIndentsDetailsToTheItemNumber(t *testing.T) {
+	for _, n := range []int{9, 10, 11, 99, 100} {
+		var entries, want []string
+		for i := 1; i <= n; i++ {
+			entries = append(entries, fmt.Sprintf(`{"name":"n%d","uri":"test://%d","mimeType":"text/plain","description":"d%d"}`, i, i, i))
+			indent := strings.Repeat(" ", len(strconv.Itoa(i))+2)
+			want = append(want, fmt.Sprintf("%d. `n%d`\n%s- **URI:** `test://%d`\n%s- **Type:** `text/plain`\n%s- **Description:** `d%d`\n",
+				i, i, indent, i, indent, indent, i))
+		}
+		md := renderString(t, decodeTrajectory(t, `{"steps":[{"type":"CORTEX_STEP_TYPE_LIST_RESOURCES","listResources":{"resources":[`+strings.Join(entries, ",")+`]}}]}`))
+		if list := "**Resources:**\n" + strings.Join(want, ""); !strings.Contains(md, list) {
+			t.Errorf("%d resources: want\n%s\nin\n%s", n, list, md)
 		}
 	}
 }
