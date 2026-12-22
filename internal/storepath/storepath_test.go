@@ -335,6 +335,37 @@ func TestResolveLinkBudgetIsForTheWholePath(t *testing.T) {
 	}
 }
 
+// TestResolveSaysTooManyLinks is agy-reader#trs1: the refusal has to name its
+// cause. hop20, hop20 and hop01 are 41 links, but no ".." has more than 20 of
+// them to look up, so the kernel cannot refuse one early and hide the cause (see
+// TestResolveLinkBudget). The answer is therefore exact on every run.
+func TestResolveSaysTooManyLinks(t *testing.T) {
+	skipOnWindows(t)
+	base := physicalTemp(t)
+	mkdir(t, filepath.Join(base, "launch/live"))
+	launch := filepath.Join(base, "launch")
+	symlink(t, "live", filepath.Join(launch, "hop01"))
+	for i := 2; i <= maxLinks/2; i++ {
+		symlink(t, fmt.Sprintf("hop%02d", i-1), filepath.Join(launch, fmt.Sprintf("hop%02d", i)))
+	}
+	if _, err := os.Stat(launch + "/hop20/.."); err != nil {
+		t.Skipf("this host does not open 20 links: %v", err)
+	}
+	t.Chdir(launch)
+	for _, path := range []string{"hop20/../hop20/../hop01/..", launch + "/hop20/../hop20/../hop01/.."} {
+		if _, err := os.Stat(path); !errors.Is(err, syscall.ELOOP) {
+			t.Skipf("this host does not refuse 41 links: %v", err)
+		}
+		got := Resolve(path)
+		if err := LimitError(got); !errors.Is(err, syscall.ELOOP) {
+			t.Errorf("Resolve(%q) = %q with limit error %v, want %v", path, got, err, syscall.ELOOP)
+		}
+		if _, err := os.Stat(got); err == nil {
+			t.Errorf("Resolve(%q) = %q, which opens", path, got)
+		}
+	}
+}
+
 // TestAbsFromVeryDeepWorkingDirectory pins that a working directory whose path
 // is too long for the system call is no error: a watch on a relative root starts
 // there. $PWD may spell the directory through a short link, whose own parent is

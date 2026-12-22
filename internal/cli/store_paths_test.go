@@ -328,6 +328,25 @@ func TestListRootBeyondLinkLimit(t *testing.T) {
 	if !refused(got, notice, err) {
 		t.Errorf("a root of 41 links lists %q (%v, %q), want a refusal", got, err, notice)
 	}
+	// The refusal has to name its cause (agy-reader#trs1). These are 41 links
+	// with at most 20 before any "..", so the kernel cannot hide it (see
+	// storepath.TestResolveSaysTooManyLinks).
+	tooMany := p.at("launch/hop20/../hop20/../hop01/..")
+	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
+	for _, args := range [][]string{{"--list", "--root", tooMany}, {"--list"}} {
+		if len(args) == 1 {
+			t.Setenv("ANTIGRAVITY_CLI_ROOT", tooMany)
+		}
+		var out, msg bytes.Buffer
+		err := Run(args, &out, &msg)
+		said := msg.String()
+		if err != nil {
+			said += err.Error()
+		}
+		if out.Len() != 0 || !strings.Contains(said, "too many ") {
+			t.Errorf("%q of 41 links lists %q and says %q, want nothing and too many links", args, out.String(), said)
+		}
+	}
 }
 
 // TestRootFromLinkedWorkingDirectory is agy-reader#7pjq: the shell entered a
