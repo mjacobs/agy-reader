@@ -137,7 +137,8 @@ covers it. Reviews kept finding new ways to write a secret, so expect that other
 - A token that agy saved in two pieces of one reply was redacted piece by piece, so its second half
   showed. The pieces are now joined first.
 - Output is also withheld for `declare -p NAME`, `typeset -p`, `readonly -p`, a bare `declare`,
-  `bash -c set` and `ps e`.
+  `bash -c set`, and `ps` with an option that shows each program's environment, such as `ps axe` or
+  `ps -auxe`. On thousands of random option lists, that check was compared with procps 4.0.4 too.
 - Transcripts and search include the saved matches of agy's built-in file search. Matches from
   secrets files are withheld, and the rest are redacted before they get line numbers: a review found
   that numbers hid a YAML `env:` block from the check. Output of `grep -n` and `cat -n` had the same
