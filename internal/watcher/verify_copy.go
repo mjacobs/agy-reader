@@ -90,9 +90,7 @@ type preparedCopy struct {
 	origFile    *os.File
 	origInfo    os.FileInfo
 	origHdr     [100]byte
-	origHdrLen  int
 	origWAL     *os.File
-	walInfo     os.FileInfo
 }
 
 func (p *preparedCopy) close() {
@@ -127,19 +125,12 @@ func prepareCopy(ctx context.Context, config verifierConfig, source discovery.Se
 		return nil, err
 	}
 	p.origInfo = origInfo
-	n, hdrErr := origFile.ReadAt(p.origHdr[:], 0)
-	if hdrErr != nil && !errors.Is(hdrErr, io.EOF) {
+	if _, hdrErr := origFile.ReadAt(p.origHdr[:], 0); hdrErr != nil && !errors.Is(hdrErr, io.EOF) {
 		p.close()
 		return nil, hdrErr
 	}
-	p.origHdrLen = n
 	if origWAL, walErr := os.Open(source.PBPath + "-wal"); walErr == nil {
-		if walInfo, statErr := origWAL.Stat(); statErr == nil {
-			p.origWAL = origWAL
-			p.walInfo = walInfo
-		} else {
-			_ = origWAL.Close()
-		}
+		p.origWAL = origWAL
 	}
 
 	dir, err := os.MkdirTemp(config.Directory, "agy-reader-verify-")
@@ -227,79 +218,44 @@ func (p *preparedCopy) snapshotForArchivedSource(ctx context.Context) (*complete
 	if p.origFile == nil {
 		return completeness.ReadSyncSnapshot(ctx, p.copySession.PBPath)
 	}
-	walPath := p.source.PBPath + "-wal"
-	walInfo, walErr := os.Lstat(walPath)
-	if walErr == nil {
-		if p.origWAL == nil || walInfo.Size() != p.walInfo.Size() || !walInfo.ModTime().Equal(p.walInfo.ModTime()) {
-			return nil, errors.New("persisted source WAL changed before archive")
-		}
-	} else if !errors.Is(walErr, os.ErrNotExist) {
-		return nil, fmt.Errorf("stat source WAL: %w", walErr)
-	}
-	if p.origWAL != nil {
-		curWAL, walStatErr := p.origWAL.Stat()
-		if walStatErr != nil || curWAL.Size() != p.walInfo.Size() || !curWAL.ModTime().Equal(p.walInfo.ModTime()) {
-			return nil, errors.New("persisted source WAL changed before archive")
-		}
-	} else if p.origHdrLen >= 20 && p.origHdr[18] == 2 && p.origHdr[19] == 2 {
-		return nil, errors.New("persisted WAL source archived without captured WAL")
-	}
-	curInfo, err := p.origFile.Stat()
+	state, err := p.archivedState()
 	if err != nil {
-		return nil, fmt.Errorf("stat open source: %w", err)
+		return nil, err
 	}
-	var curHdr [100]byte
-	n, hdrErr := p.origFile.ReadAt(curHdr[:], 0)
-	if hdrErr != nil && !errors.Is(hdrErr, io.EOF) {
-		return nil, fmt.Errorf("read open source header: %w", hdrErr)
+	defer state.close()
+	snapshot, err := p.readArchivedSource(ctx, state)
+	if err != nil {
+		return nil, err
 	}
-	unchanged := curInfo.Size() == p.origInfo.Size() &&
-		curInfo.ModTime().Equal(p.origInfo.ModTime()) &&
-		n == p.origHdrLen && curHdr == p.origHdr
-	if unchanged {
+	if archivedReadHook != nil {
+		archivedReadHook()
+	}
+	after, err := p.archivedState()
+	if err != nil {
+		return nil, err
+	}
+	defer after.close()
+	if !after.unchangedSince(state) {
+		return nil, errors.New("persisted source changed while its archive was read")
+	}
+	return snapshot, nil
+}
+
+func (p *preparedCopy) readArchivedSource(ctx context.Context, state *archivedState) (*completeness.Snapshot, error) {
+	if isWALHeader(p.origHdr) || isWALHeader(state.header) || state.left != nil || state.moved != nil || state.captured != nil {
+		return p.readArchivedWAL(ctx, state)
+	}
+	if sameStat(state.main.info, p.origInfo) && state.header == p.origHdr {
 		return completeness.ReadSyncSnapshot(ctx, p.copySession.PBPath)
-	}
-	if n >= 20 && curHdr[18] == 2 && curHdr[19] == 2 {
-		return nil, errors.New("persisted WAL source changed before archive")
 	}
 	// The source inode changed before/during archive (for example, a new turn
 	// written and closed). Re-read the open inode so stale backups fail
 	// attestation rather than exporting an incomplete archived transcript.
-	recheckPath, err := copyOpenFile(p.origFile, curInfo, p.dir)
+	snapshot, err := p.readPrivately(ctx, &state.main, nil)
 	if err != nil {
-		return nil, fmt.Errorf("copy modified source inode: %w", err)
+		return nil, fmt.Errorf("read modified source inode: %w", err)
 	}
-	return completeness.ReadSyncSnapshot(ctx, recheckPath)
-}
-
-func copyOpenFile(src *os.File, info os.FileInfo, dir string) (string, error) {
-	f, err := os.CreateTemp(dir, "recheck-*.db")
-	if err != nil {
-		return "", err
-	}
-	path := f.Name()
-	cleanup := func() {
-		_ = f.Close()
-		_ = os.Remove(path)
-	}
-	if err := f.Chmod(0o600); err != nil {
-		cleanup()
-		return "", err
-	}
-	if _, err := io.Copy(f, io.NewSectionReader(src, 0, info.Size())); err != nil {
-		cleanup()
-		return "", err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(path)
-		return "", err
-	}
-	after, err := src.Stat()
-	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
-		_ = os.Remove(path)
-		return "", errors.New("source changed while copying")
-	}
-	return path, nil
+	return snapshot, nil
 }
 
 func backupConversation(ctx context.Context, source, destination string) error {
