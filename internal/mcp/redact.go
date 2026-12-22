@@ -579,8 +579,12 @@ func hideLine(line string) string {
 var (
 	// Commands whose output is the environment. envPrints handles env itself.
 	envDumpRe = regexp.MustCompile(`(?m)(?:^|[\s;&|("'` + "`" + `/])printenv\b` +
-		`|(?:^|[;&|({]\s*)(?:set|export|export\s+-p|declare\s+-[a-z]*[xp][a-z]*|typeset\s+-x|compgen\s+-[ve])\s*(?:$|[|;&>)])` +
-		`|/proc/[^/\s]+/environ\b|\bshow-environment\b|\bps\s+[a-z]*e[a-z]*ww|\bdocker\s+(?:compose\s+)?(?:inspect|config)\b`)
+		`|(?:^|[;&|({]\s*)(?:set|export|declare|typeset|readonly|(?:export|declare|typeset)\s+-[a-z]*[xp][a-z]*|compgen\s+-[ve])\s*(?:$|[|;&>)])` +
+		// With -p these print the variables they name, too.
+		`|(?:^|[\s;&|({"'` + "`" + `])(?:declare|typeset|readonly|export|local)\s+(?:[-+][A-Za-z]+\s+)*-[A-Za-z]*p[A-Za-z]*\b` +
+		// "ps e" shows each program's environment. "ps -e" does not.
+		`|\bps\s+[aefghjlnrTuwx]*e[aefghjlnrTuwx]*\b` +
+		`|/proc/[^/\s]+/environ\b|\bshow-environment\b|\bdocker\s+(?:compose\s+)?(?:inspect|config)\b`)
 	// Scripts that can print it.
 	envScriptRe = regexp.MustCompile(`(?s)\b(?:python[0-9.]*|node|bun|deno|ruby|perl|php)\b.*(?:os\.environ|os\.getenv|process\.env|Deno\.env|\bENV\b|%ENV|getenv)`)
 	// Commands whose output is a secret.
@@ -682,6 +686,27 @@ func envOption(word string) (option byte, value string, attached bool) {
 	return '-', "", false
 }
 
+// shellPrints reports words that run a shell on a script, as in "bash -c set",
+// where the script prints the environment.
+func shellPrints(words []string) bool {
+	for i, word := range words {
+		switch word[strings.LastIndexByte(word, '/')+1:] {
+		case "sh", "bash", "zsh", "dash", "ksh":
+		default:
+			continue
+		}
+		for j := i + 1; j+1 < len(words); j++ {
+			if option := words[j]; strings.HasPrefix(option, "-") && !strings.HasPrefix(option, "--") && strings.Contains(option, "c") {
+				if envDumpRe.MatchString(words[j+1]) {
+					return true
+				}
+				break
+			}
+		}
+	}
+	return false
+}
+
 // shellCommands splits shell text into commands and those into words. It knows
 // quotes, escapes, comments and operators, which is enough to find a program's
 // arguments. A quoted word that holds a command itself, as after "bash -c", is
@@ -758,7 +783,8 @@ func revealingCommand(command string) bool {
 	if command == "" {
 		return false
 	}
-	if slices.ContainsFunc(shellCommands(command, 0), envPrints) || envDumpRe.MatchString(command) || envScriptRe.MatchString(command) || secretCommandRe.MatchString(command) {
+	commands := shellCommands(command, 0)
+	if slices.ContainsFunc(commands, envPrints) || slices.ContainsFunc(commands, shellPrints) || envDumpRe.MatchString(command) || envScriptRe.MatchString(command) || secretCommandRe.MatchString(command) {
 		return true
 	}
 	// JavaScript's process.env is spelled like a dotenv file.
@@ -806,7 +832,42 @@ func redactStep(raw json.RawMessage) (json.RawMessage, error) {
 	if !ok {
 		return nil, errNotObject
 	}
+	joinReplyPieces(step)
 	return json.Marshal(redactValue(step, revealingStep(step)))
+}
+
+// joinReplyPieces moves the text of a reply that agy saved in pieces into its
+// first piece, in the order ReplyText joins them. A cut can fall inside a secret,
+// and neither half then looks like one.
+func joinReplyPieces(step map[string]any) {
+	planner, _ := step["plannerResponse"].(map[string]any)
+	replies, _ := planner["steps"].([]any)
+	for _, r := range replies {
+		reply, _ := r.(map[string]any)
+		var pieces []map[string]any
+		var text strings.Builder
+		add := func(v any) {
+			piece, _ := v.(map[string]any)
+			if s, ok := piece["text"].(string); ok {
+				pieces = append(pieces, piece)
+				text.WriteString(s)
+			}
+		}
+		for _, name := range []string{"content", "modelOutput"} {
+			block, _ := reply[name].(map[string]any)
+			items, _ := block["content"].([]any)
+			for _, v := range items {
+				item, _ := v.(map[string]any)
+				add(item["text"])
+			}
+		}
+		add(reply["text"])
+		for i, piece := range pieces {
+			if piece["text"] = ""; i == 0 {
+				piece["text"] = text.String()
+			}
+		}
+	}
 }
 
 func decodeJSON(raw []byte) (any, error) {
@@ -864,7 +925,7 @@ func revealingField(key string, v any) bool {
 				return true
 			}
 		}
-		return isCommand && (envPrints(words) || revealingCommand(strings.Join(words, " ")))
+		return isCommand && (envPrints(words) || shellPrints(words) || revealingCommand(strings.Join(words, " ")))
 	case string:
 		switch {
 		case k == "argumentsjson":
