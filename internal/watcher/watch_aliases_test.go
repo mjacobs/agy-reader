@@ -149,6 +149,7 @@ func TestRunLoopOtherNameTakesOverClosedRoot(t *testing.T) {
 	waitForWatchFile(t, w.logs, "["+store+"] ")
 	seedPB(t, store, "conversations", "ccc", time.Now())
 	waitForSync(t, store, "ccc")
+	waitForWatchFile(t, w.logs, "synced ccc ") // logged after the sidecar is saved
 	if log := w.log(); strings.Contains(log, "another watcher") {
 		t.Error("the watch waited for its own lock")
 	}
