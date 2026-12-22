@@ -23,11 +23,6 @@
   look like passwords, keys or tokens; this works by pattern, so it can miss
   some. `make install` and the release archives now include it next to
   `agy-reader`. See [MCP server](README.md#mcp-server).
-- Release archives for Linux and macOS (x86-64 and ARM64). Pushing a `vX.Y.Z`
-  tag builds them with `make dist` and publishes them with a checksum file, so
-  installing no longer requires Go. See
-  [Releasing](docs/development.md#releasing).
-- `agy-reader --version` prints the reader's version.
 - Live fetch, sync and watch find agy 1.5.25's experimental shared CLI server
   (`agy server start` with `AGY_ENABLE_SHARED_SERVER=1`) through the
   `daemon/cli-server.json` file it publishes, after checking that a running agy
@@ -36,15 +31,6 @@
   server sent the reader to the session's local language server, which
   rejected it with HTTP 401. See
   [Shared CLI server](docs/watch-mode.md#shared-cli-server).
-
-### Changed
-
-- The README now covers what the reader does, installation and the common
-  commands. Its reference sections moved into `docs/` with only their
-  cross-references adjusted: offline export, features, IDE and T3 Code sessions, watch mode,
-  the test pair, doctor, verification, troubleshooting, running as a service,
-  the sidecar contract, and development. Links that pointed at README
-  sections now point at those files.
 
 ### Fixed
 
@@ -399,6 +385,27 @@
 
 - Idle Linux watchers reuse verified conversations when SQLite creates or
   removes empty WAL files during reads.
+
+## v0.1.0 (2026-12-01)
+
+### Added
+
+- Release archives for Linux and macOS (x86-64 and ARM64). Pushing a `vX.Y.Z`
+  tag builds them with `make dist` and publishes them with a checksum file, so
+  installing no longer requires Go. See
+  [Releasing](docs/development.md#releasing).
+- `agy-reader --version` prints the reader's version.
+
+### Changed
+
+- The README now covers what the reader does, installation and the common
+  commands. Its reference sections moved into `docs/` with only their
+  cross-references adjusted: offline export, features, IDE and T3 Code sessions, watch mode,
+  the test pair, doctor, verification, troubleshooting, running as a service,
+  the sidecar contract, and development. Links that pointed at README
+  sections now point at those files.
+
+### Fixed
 
 - agy 1.5.19 conversations can now sync and export when a subagent message
   records where it came from or an executor records its background-task
