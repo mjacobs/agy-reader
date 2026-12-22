@@ -119,6 +119,10 @@ func checkpointMediaReference(uri string) string {
 	// An inline code label avoids interpreting filenames as HTML or Markdown.
 	// Encode delimiters that Markdown could treat as the end of the target.
 	target := strings.NewReplacer("(", "%28", ")", "%29", "[", "%5B", "]", "%5D", "<", "%3C", ">", "%3E", "\\", "%5C", " ", "%20", "\"", "%22").Replace(u.String())
+	// CommonMark decodes character references such as &amp; in a destination, so
+	// one that is part of the stored value gets its "&" written as a reference.
+	// A plain "&" stays: in a web address it separates query parameters.
+	target = entityRef.ReplaceAllString(target, "&amp;$1")
 	label := uri
 	if i := strings.LastIndex(u.Path, "/"); i >= 0 && i+1 < len(u.Path) {
 		label = u.Path[i+1:]
