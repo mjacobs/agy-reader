@@ -1,8 +1,9 @@
 #!/bin/sh
-# Print the license notices of everything compiled into a build of PACKAGE:
-# the Go standard library and each module the package depends on.
+# Print the license notices of everything compiled into a build of each PACKAGE:
+# the Go standard library and every module the packages depend on. The packages
+# must belong to one module.
 #
-# Usage: GOOS=linux GOARCH=amd64 scripts/third-party-licenses.sh ./cmd/agy-reader
+# Usage: GOOS=linux GOARCH=amd64 scripts/third-party-licenses.sh PACKAGE...
 #
 # GOOS and GOARCH select the dependency set, which differs by platform. The
 # module files are read from the Go module cache or local module directories.
@@ -11,8 +12,8 @@
 # notice.
 set -eu
 
-package=${1:?usage: third-party-licenses.sh PACKAGE}
-main=$(go list -f '{{.Module.Path}}' "$package")
+first=${1:?usage: third-party-licenses.sh PACKAGE...}
+main=$(go list -f '{{.Module.Path}}' "$first")
 tab=$(printf '\t')
 
 section() {
@@ -35,9 +36,9 @@ done
 
 # Not piped into sort: a pipeline's status is its last command's, which would
 # hide a failing go list and print a notice list missing every module.
-deps=$(go list -deps -f "{{with .Module}}{{.Path}}${tab}{{.Version}}${tab}{{.Dir}}{{end}}" "$package")
+deps=$(go list -deps -f "{{with .Module}}{{.Path}}${tab}{{.Version}}${tab}{{.Dir}}{{end}}" "$@")
 modules=$(printf '%s\n' "$deps" | sort -u)
-[ -n "$modules" ] || { echo "third-party-licenses: no modules found for $package" >&2; exit 1; }
+[ -n "$modules" ] || { echo "third-party-licenses: no modules found for $*" >&2; exit 1; }
 
 # Split the tabs explicitly so an empty workspace module version keeps its field.
 printf '%s\n' "$modules" | while IFS= read -r module; do

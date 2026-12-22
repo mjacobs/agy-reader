@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/mjacobs/agy-reader/internal/cli"
 )
 
 // The test binary doubles as the server, so the test covers the real process.
@@ -43,6 +45,9 @@ func TestServesOverStdio(t *testing.T) {
 			t.Errorf("server did not exit cleanly: %v", err)
 		}
 	}()
+	if got, want := session.InitializeResult().ServerInfo.Version, cli.Version(); got != want {
+		t.Errorf("server reports version %q, want agy-reader's %q", got, want)
+	}
 	res, err := session.CallTool(ctx, &sdk.CallToolParams{Name: "get_session", Arguments: map[string]any{"session_id": id}})
 	if err != nil {
 		t.Fatal(err)

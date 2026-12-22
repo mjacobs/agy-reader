@@ -6,7 +6,8 @@ import (
 	"runtime/debug"
 )
 
-// version is set at build time for release binaries (printed by --version):
+// version is set at build time for the release binaries of agy-reader and
+// agy-reader-mcp (printed by --version):
 //
 //	go build -ldflags "-X github.com/mjacobs/agy-reader/internal/cli.version=v0.1.0"
 //

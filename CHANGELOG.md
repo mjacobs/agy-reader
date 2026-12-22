@@ -18,6 +18,11 @@
   `.trajectory.json` files only and counts each call once, even when the
   daemon retried it or a restored copy repeats it. See
   [Token usage](docs/usage.md).
+- `agy-reader-mcp`, a read-only MCP server, lets Claude Code, opencode and
+  other MCP clients list, search and read saved sessions. It hides values that
+  look like passwords, keys or tokens; this works by pattern, so it can miss
+  some. `make install` and the release archives now include it next to
+  `agy-reader`. See [MCP server](README.md#mcp-server).
 - Release archives for Linux and macOS (x86-64 and ARM64). Pushing a `vX.Y.Z`
   tag builds them with `make dist` and publishes them with a checksum file, so
   installing no longer requires Go. See

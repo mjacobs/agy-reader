@@ -27,8 +27,8 @@ func TestThirdPartyLicensesWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := filepath.Join(root, "scripts", "third-party-licenses.sh")
-	licenses := func(dir, pkg string) *exec.Cmd {
-		cmd := exec.Command("sh", script, pkg)
+	licenses := func(dir string, pkgs ...string) *exec.Cmd {
+		cmd := exec.Command("sh", append([]string{script}, pkgs...)...)
 		cmd.Dir = dir
 		return cmd
 	}
@@ -42,7 +42,12 @@ func TestThirdPartyLicensesWorkspace(t *testing.T) {
 		}
 		return out
 	}
-	want := output(licenses(root, "./cmd/agy-reader"))
+	want := output(licenses(root, "./cmd/agy-reader", "./cmd/agy-reader-mcp"))
+	// Only the MCP server links the SDK, so its section shows that packages
+	// after the first are covered.
+	if !bytes.Contains(want, []byte("\ngithub.com/modelcontextprotocol/go-sdk ")) {
+		t.Fatalf("missing MCP SDK license section in output with headers:\n%s", headers(bytes.Split(want, []byte("\n"))))
+	}
 
 	other := t.TempDir()
 	if err := os.Mkdir(filepath.Join(other, "unlicensed"), 0755); err != nil {
@@ -69,7 +74,7 @@ replace example.org/unlicensed => ./unlicensed
 	initWork.Dir = other
 	output(initWork)
 	t.Setenv("GOWORK", filepath.Join(other, "go.work"))
-	if got := output(licenses(root, "./cmd/agy-reader")); !bytes.Equal(got, want) {
+	if got := output(licenses(root, "./cmd/agy-reader", "./cmd/agy-reader-mcp")); !bytes.Equal(got, want) {
 		t.Fatalf("agy-reader license output differs between workspace and standalone builds:\n%s", firstDifference(want, got))
 	}
 

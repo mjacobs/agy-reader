@@ -64,15 +64,17 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: make dist VERSION="$VERSION"
 
-      - name: Check the Linux binary reports the tag
+      - name: Check the Linux binaries report the tag
         env:
           VERSION: ${{ github.ref_name }}
         run: |
           mkdir "$RUNNER_TEMP/unpacked"
           tar -C "$RUNNER_TEMP/unpacked" -xzf "dist/agy-reader_${VERSION}_linux_amd64.tar.gz"
-          got=$("$RUNNER_TEMP/unpacked/agy-reader" --version)
-          echo "$got"
-          test "$got" = "agy-reader ${VERSION}"
+          for name in agy-reader agy-reader-mcp; do
+            got=$("$RUNNER_TEMP/unpacked/$name" --version)
+            echo "$got"
+            test "$got" = "$name ${VERSION}"
+          done
 
       - name: Publish the release
         env:

@@ -106,8 +106,8 @@ succeeded; if CI is still running, wait for it and re-run the release
 workflow. It also refuses to publish if the tag was moved to another commit
 while it was building. Do not move a release tag once it is pushed; release a
 new version instead. It then runs the Go tests, builds
-one archive per platform with `make dist`, checks that the Linux binary
-reports the tag, and publishes the archives and
+one archive per platform with `make dist`, checks that both Linux binaries
+report the tag, and publishes the archives and
 `checksums.txt` as a GitHub release with generated notes. A tag with a suffix,
 such as `v0.2.0-rc.1`, is published as a pre-release, so the README's link to
 the latest release keeps pointing at the last full release.
@@ -123,11 +123,11 @@ To build the same archives locally, without publishing anything:
 make dist VERSION=v0.1.0   # writes dist/*.tar.gz and dist/checksums.txt
 ```
 
-Archives are built for Linux and macOS on x86-64 and ARM64. Each holds the
-binary, `LICENSE`, and `THIRD_PARTY_LICENSES.txt`, which
+Archives are built for Linux and macOS on x86-64 and ARM64. Each holds
+`agy-reader`, `agy-reader-mcp`, `LICENSE`, and `THIRD_PARTY_LICENSES.txt`, which
 [`scripts/third-party-licenses.sh`](../scripts/third-party-licenses.sh) writes
-from the license files of the Go standard library and of every module in that
-platform's build; a module without a license file fails the build. `agy-reader
---version` prints the tag for a release binary, the module version for
-`go install …@vX.Y.Z`, and the Go toolchain's pseudo-version for a build from
-a checkout.
+from the license files of the Go standard library and of every module in either
+program's build for that platform; a module without a license file fails the
+build. `--version` on either program prints the tag for a release binary, the
+module version for `go install …@vX.Y.Z`, and the Go toolchain's pseudo-version
+for a build from a checkout.
