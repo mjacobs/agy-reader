@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"slices"
 	"strings"
 	"sync/atomic"
 )
@@ -61,14 +62,59 @@ func lowerASCII(data []byte) []byte {
 	return out
 }
 
+// holdsRuns is false only for data that certainly lacks one of the runs.
 func holdsRuns(data []byte, runs []string) bool {
 	lower := lowerASCII(data)
 	for _, run := range runs {
-		if !bytes.Contains(lower, []byte(run)) {
+		if !bytes.Contains(lower, []byte(run)) && !piecesHoldRun(lower, run) {
 			return foldsToASCII(data)
 		}
 	}
 	return true
+}
+
+var textKey = []byte(`"text"`)
+
+// piecesHoldRun reports a run that may lie across pieces of one reply, each
+// saved as a "text" string of its own. It joins every such string to the one
+// before it, whatever they belong to: the caller checks the real text later.
+func piecesHoldRun(lower []byte, run string) bool {
+	keep := len(run) - 1 // of the text so far, all that can start the run
+	if keep < 1 {
+		return false
+	}
+	var tail []byte
+	for {
+		at := bytes.Index(lower, textKey)
+		if at < 0 {
+			return false
+		}
+		lower = lower[at+len(textKey):]
+		value := bytes.TrimLeft(lower, " \t\r\n:")
+		if len(value) == 0 || value[0] != '"' {
+			continue // an object that holds the string
+		}
+		value = value[1:]
+		end := 0
+		for end < len(value) && value[end] != '"' {
+			if value[end] == '\\' {
+				end++
+			}
+			end++
+		}
+		end = min(end, len(value))
+		head := value[:min(end, keep)]
+		if bytes.Contains(append(tail[:len(tail):len(tail)], head...), []byte(run)) {
+			return true
+		}
+		if end >= keep {
+			tail = value[end-keep : end]
+		} else {
+			tail = append(tail[:len(tail):len(tail)], head...)
+			tail = tail[max(0, len(tail)-keep):]
+		}
+		lower = value[end:]
+	}
 }
 
 // foldsToASCII reports the two letters outside ASCII whose lower case is an
@@ -154,23 +200,32 @@ type searchResult struct {
 	stale  int // searched in a copy older than the session file
 }
 
-// search scans sessions newest first and stops once it has skip+limit hits and
-// knows whether there are more. Nothing is indexed on disk: an index would be a
+// search scans sessions, the most recently active first, and stops once it has
+// skip+limit hits and knows whether there are more. The order comes from the
+// steps, as in a listing: a file that was copied or restored is newer than the
+// session in it. Nothing is indexed on disk: an index would be a
 // second, unmanaged copy of private transcripts.
 func (s *Store) search(ctx context.Context, entries []entry, f filter, query string, skip, limit, maxMatches int) (searchResult, error) {
 	terms := searchTerms(query)
 	runs := asciiRuns(terms)
 	var res searchResult
 	var failed, stale atomic.Int64
+	type candidate struct {
+		entry
+		cachedSummary
+	}
+	all := make([]candidate, len(entries))
+	if err := forEach(ctx, len(entries), func(i int) { all[i] = candidate{entries[i], s.summarize(ctx, entries[i])} }); err != nil {
+		return res, err
+	}
+	all = slices.DeleteFunc(all, func(c candidate) bool { return f != (filter{}) && !f.match(c.cachedSummary) })
+	slices.SortStableFunc(all, func(a, b candidate) int { return b.updated.Compare(a.updated) })
 	// Start small, since a common word fills a page from the newest sessions.
-	for start, batch := 0, 32; start < len(entries); start, batch = start+batch, min(batch*2, 512) {
-		part := entries[start:min(start+batch, len(entries))]
+	for start, batch := 0, 32; start < len(all); start, batch = start+batch, min(batch*2, 512) {
+		part := all[start:min(start+batch, len(all))]
 		found := make([]*SearchHit, len(part))
 		err := forEach(ctx, len(part), func(i int) {
-			e := part[i]
-			if f != (filter{}) && !f.match(s.summarize(ctx, e)) {
-				return
-			}
+			e := part[i].entry
 			var matches []Match
 			var total int
 			from, err := s.load(ctx, e, false, func(data []byte) (err error) {
@@ -185,7 +240,7 @@ func (s *Store) search(ctx context.Context, entries []entry, f filter, query str
 				stale.Add(1)
 			}
 			if total > 0 {
-				found[i] = &SearchHit{Summary: s.summarize(ctx, e).summary, MatchingSteps: total, Matches: matches}
+				found[i] = &SearchHit{Summary: part[i].summary, MatchingSteps: total, Matches: matches}
 			}
 		})
 		if err != nil {
