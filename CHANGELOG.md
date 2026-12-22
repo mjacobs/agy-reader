@@ -4,6 +4,10 @@
 
 ### Added
 
+- Sync and export agy 1.6.2 conversations. agy 1.6.2 saves two new settings in
+  every conversation, and the reader refused all of them. It also accepts the
+  edits agy 1.6.2 rejects for leaving out the replacement text. See
+  [agy 1.6.2 compatibility](docs/compatibility/agy-1.6.2.md).
 - Sync and export agy 1.6.1 conversations that save subagent model descriptions
   or read XLSX workbooks. Spreadsheet views retain the stored file reference
   and selected sheet and cells.
@@ -39,6 +43,9 @@
 
 ### Fixed
 
+- Conversations in which agy 1.6.1 or later read a skill file sync again. These
+  releases save the file without line numbers, and the reader looked for the
+  numbers to find the skill's name and description.
 - `export-offline ../chat.pb` reads a legacy `.pb` session even when its own absolute path is
   over Linux's 4,096-byte limit, by opening it relative to the working directory. Before, it
   failed with "file name too long" (agy-reader#k0nt).
