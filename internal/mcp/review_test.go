@@ -338,12 +338,30 @@ func TestSavedFileMatchesHideSecrets(t *testing.T) {
 		"phrase":             {line("notes.md", 1, "plain walrus"), line("a.yaml", 1, "password: amber cedar")},
 		"value on two lines": {line("notes.md", 1, "plain walrus"), line("a.yaml", 1, "  password: amber\n"), line("a.yaml", 2, "    quiet cedar\n")},
 		"yaml block":         {line("notes.md", 1, "plain walrus"), line("a.yaml", 1, "password: |"), line("a.yaml", 2, "  quiet cedar")},
+		"env block": {line("notes.md", 1, "plain walrus"), line("a.yaml", 8, "  environment:"), line("a.yaml", 9, "    region: cedar"),
+			line("a.yaml", 10, "    zone: quiet cedar")},
+		"env block, gap": {line("notes.md", 1, "plain walrus"), line("a.yaml", 1, "env:"), line("a.yaml", 5, "  region: cedar")},
+		"env list":       {line("notes.md", 1, "plain walrus"), line("a.yaml", 1, "env:"), line("a.yaml", 2, "- name: region"), line("a.yaml", 3, "  value: cedar")},
+		// Assignments give each other away, also from separate lines and files.
+		"assignments, gaps":  {line("notes.md", 1, "plain walrus"), line("a", 1, "a=1"), line("a", 5, "region=x cedar"), line("a", 9, "b=2")},
+		"assignments, files": {line("notes.md", 1, "plain walrus"), line("a", 1, "a=1"), line("b", 1, "region=x cedar"), line("c", 1, "b=2")},
+		"quoted, two lines":  {line("notes.md", 1, "plain walrus"), line("a.toml", 1, `password = "amber`), line("a.toml", 2, `cedar"`)},
 		"private key":        {line("notes.md", 1, "plain walrus"), line("a.txt", 1, strings.Split(fakePEM, "\n")[0]), line("a.txt", 2, "cedar")},
 	} {
 		tr := transcript{steps: []json.RawMessage{json.RawMessage(grepStep("x", results...))}}
 		text := tr.markdown(0)
 		if strings.Contains(text, hidden) || !strings.Contains(text, "[REDACTED") || !strings.Contains(text, "plain walrus") {
 			t.Errorf("%s: %s", name, text)
+		}
+	}
+	// Numbers from grep -n or cat -n do not hide the block either.
+	for _, text := range []string{
+		"8:  environment:\n9:    region: cedar\n10:    zone: quiet cedar\n11:  image: x",
+		"     8\t  environment:\n     9\t    region: cedar\n    10\t    zone: quiet cedar\n    11\t  image: x",
+		"1: env:\n2: - name: region\n3:   value: cedar\n4: image: x",
+	} {
+		if got := redactText(text); strings.Contains(got, hidden) || !strings.HasSuffix(got, "image: x") {
+			t.Errorf("got %q", got)
 		}
 	}
 	// A search in a secrets file hides everything it found.
