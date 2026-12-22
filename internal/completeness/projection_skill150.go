@@ -9,7 +9,7 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// Derive metadata from the saved numbered read only. Each generation applies
+// Derive metadata from the saved read only. Each generation applies
 // to the entire trajectory, including when checking an older presentation.
 type skillRules int
 
@@ -18,10 +18,13 @@ const (
 	skillLiteralNoBlank            // timestamped (agy-reader#yakm)
 	skillLiteralAny                // every read (desktop 2.39)
 	skillQuoted1530                // quoted fields and trailing directives
+	skillUnnumbered161             // lines saved without their numbers
 )
 
+const skillNewest = skillUnnumbered161
+
 func skillMetadata150(historical proto.Message) proto.Message {
-	out, _ := skillMetadata(historical, skillQuoted1530)
+	out, _ := skillMetadata(historical, skillNewest)
 	return out
 }
 
@@ -81,12 +84,14 @@ func skillMetadata(historical proto.Message, rules skillRules) (proto.Message, s
 // with or without the two timestamp lines.
 // Complete reads, with or without the timestamp lines, also accept the
 // single-line forms in singleLineSkill1530.
+// Since agy 1.6.1 a read keeps its header but no longer numbers the lines. The
+// same forms apply to a read whose first line is a bare "---".
 // Block lines have no trailing white space, and a block neither starts nor
 // ends with a blank line. Any other order, key, form, indentation, escape or
 // chomping indicator returns false, so the comparison falls back to the
 // presentation without metadata.
 func skillFrontmatter150(content string) (map[string]string, bool) {
-	values, _, ok := skillFrontmatter(content, skillQuoted1530)
+	values, _, ok := skillFrontmatter(content, skillNewest)
 	return values, ok
 }
 
@@ -123,10 +128,26 @@ func skillFrontmatter(content string, rules skillRules) (map[string]string, skil
 	if _, window, ok := strings.Cut(lines[0], "). Showing bytes "); partial && (!ok || !strings.HasPrefix(window, "0-")) {
 		return nil, used, false
 	}
+	if len(lines) < 2 {
+		return nil, used, false
+	}
+	numbered := lines[1] != "---"
+	if !numbered {
+		if rules < skillUnnumbered161 {
+			return nil, used, false
+		}
+		used = skillUnnumbered161
+	}
+	line := func(n int) (string, bool) {
+		if !numbered {
+			return lines[n], true
+		}
+		return strings.CutPrefix(lines[n], strconv.Itoa(n)+": ")
+	}
 	var body []string
 	closed := 0
 	for n := 1; n < len(lines) && closed == 0; n++ {
-		text, ok := strings.CutPrefix(lines[n], strconv.Itoa(n)+": ")
+		text, ok := line(n)
 		switch {
 		case !ok, n == 1 && text != "---":
 			return nil, used, false
@@ -138,11 +159,18 @@ func skillFrontmatter(content string, rules skillRules) (map[string]string, skil
 	}
 	// A read cut at the byte limit can end partway through the last line of
 	// its window, so a closing "---" there might continue in the file.
-	// The next numbered line must also be present, since the limit can stop
-	// the text before the window's last line.
-	if closed == 0 || (partial && (!beforeLastPartialLine150(lines[0], closed) || closed+1 >= len(lines) ||
-		!strings.HasPrefix(lines[closed+1], strconv.Itoa(closed+1)+": "))) || len(body) < 2 {
+	// The next line must also be present, since the limit can stop the text
+	// before the window's last line.
+	if closed == 0 || len(body) < 2 {
 		return nil, used, false
+	}
+	if partial {
+		if !beforeLastPartialLine150(lines[0], closed) || closed+1 >= len(lines) {
+			return nil, used, false
+		}
+		if _, ok := line(closed + 1); !ok {
+			return nil, used, false
+		}
 	}
 	// The captured swarm monitor skill adds this flag after its folded
 	// description. It stays in the saved content, outside the displayed name
@@ -166,7 +194,7 @@ func skillFrontmatter(content string, rules skillRules) (map[string]string, skil
 	// No quoted form was captured together with an argument hint.
 	if !partial && !hinted && rules >= skillQuoted1530 {
 		if values, ok := singleLineSkill1530(body); ok {
-			return values, skillQuoted1530, true
+			return values, max(used, skillQuoted1530), true
 		}
 	}
 	// agy 1.5.6 also prepends these timestamps to the captured folded form.
@@ -195,9 +223,10 @@ func skillFrontmatter(content string, rules skillRules) (map[string]string, skil
 		// final line break (agy-reader#yakm). Untimestamped, it stays
 		// unobserved.
 		if !ok && (rules >= skillLiteralAny || timestamped && rules >= skillLiteralNoBlank) {
-			used = skillLiteralAny
 			if timestamped {
-				used = skillLiteralNoBlank
+				used = max(used, skillLiteralNoBlank)
+			} else {
+				used = max(used, skillLiteralAny)
 			}
 			description, ok = literalSkillScalarNoBlank(body[2:])
 		}

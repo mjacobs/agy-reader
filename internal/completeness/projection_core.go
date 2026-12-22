@@ -358,6 +358,13 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 		// An edit_file call rejected for its missing Path also keeps its
 		// entire wrapper (qualifyInvalidEditPath).
 		if statusName(step) == "CORTEX_STEP_STATUS_INVALID" && genericToolName(step) == "edit_file" {
+			// agy 1.6.2 also rejects an ordered edit without a Replacement.
+			if errorStartsWith(step, "invalid arguments:\n- at '/Edits/") {
+				if err := qualifyMissingReplacement162(step, generic); err != nil {
+					return nil, err
+				}
+				return nil, nil
+			}
 			if err := qualifyInvalidEditPath(step, generic); err != nil {
 				return nil, err
 			}
@@ -1225,6 +1232,9 @@ func qualifyResultless(step, generic protoreflect.Message) (proto.Message, error
 	case "exit_plan_mode", "edit_file":
 		if status == "CORTEX_STEP_STATUS_ERROR" && errorStartsWith(step, preToolHookDenial) {
 			return projectRejected1530(step, generic, tool)
+		}
+		if tool == "edit_file" && status == "CORTEX_STEP_STATUS_ERROR" && errorStartsWith(step, missingReplacement) {
+			return projectMissingReplacement162(step, generic)
 		}
 	}
 	if tool == "send_message" {

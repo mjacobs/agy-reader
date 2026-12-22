@@ -53,7 +53,7 @@ func compareProjections147(source, historical proto.Message, raw []byte) Result 
 // Compare whole-trajectory projections, including those derived by earlier
 // readers. A response cannot select different generations for individual reads.
 func compareSkillMetadata(projected proto.Message, raw []byte) Result {
-	for rules := skillQuoted1530; ; {
+	for rules := skillNewest; ; {
 		candidate, newest := skillMetadata(projected, rules)
 		r := compareProjection(candidate, raw)
 		if r.State != Incomplete || newest == skillOriginal {
