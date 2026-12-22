@@ -90,10 +90,9 @@ Checked against your real sessions, with nothing from them committed:
 
 Wu's automatic review (OpenAI, since Claude wrote this) read each commit. I fixed all 16 findings
 from the first two rounds and, from the rounds after that, all but one that could expose a hidden
-value. These are left, all rare:
+value. That one and three search gaps were fixed later; see "Fixed since" below. These are left, all
+rare:
 
-- **Can expose a value:** `env -vu TERM`, with the flags combined, is not recognized as printing the
-  environment. If a value it prints contains a space, the part after the space can show.
 - If two stores hold the same session, and the copy with a session file can't be read, a good
   sidecar in the other store is not used.
 - A linked database can be reported as newer than its sidecar when it isn't. The text returned is
@@ -108,16 +107,12 @@ value. These are left, all rare:
   even one from an earlier turn that certainly never ran.
 - If you restore a database under a session name that already has an equally new or newer sidecar,
   the server returns the sidecar's text, which may be from the old conversation.
-- Search orders sessions by file time, so a copied or restored old session can rank too high.
 - A numeric argument with a secret-sounding name, such as `maxToken`, is hidden in a way that leaves
   the arguments text invalid as JSON.
-- Search misses text that appears only in the saved matches of agy's built-in file search, because the
-  transcript text leaves those matches out.
 - `get_tool_calls` shows `call_mcp_tool`, without arguments, for a saved MCP call whose details are
   only inside its result. Filtering by the real tool name misses it.
 - `get_session` doesn't show why a turn was canceled or timed out; `agy-reader` does.
 - A sidecar that holds only `{}` and is newer than its session file makes the session look empty.
-- Search can miss a word that agy saved in two pieces of one reply.
 - If a parent link is repaired while the server runs, listings can show the old parent until a restart.
 - `since` goes by when the last step started, so it can leave out a session whose last command started
   before that time and finished after it.
@@ -131,8 +126,23 @@ Nine reviews of the branch found 47 different issues. Thirty are fixed. Twenty-f
 secrets: cookie values, YAML values, unquoted passwords, authorization headers, signed links and,
 most often, environment variables printed by a command. Because the reviews kept finding new shell
 code that got past the checks for that last group, the server now hides such output by default.
-Sixteen are in the list above. The other, that one-step pages come back empty, was wrong; a test now
+Sixteen were in the list above. The other, that one-step pages come back empty, was wrong; a test now
 covers it. Reviews kept finding new ways to write a secret, so expect that others remain.
+
+### Fixed since
+
+- `env -vu TERM` and the other ways to write an option of `env` with its value (`-iu X`, `--uns X`,
+  `-S '-u X'`, BSD's `-P`) no longer pass for a command that runs a program. On 12,000 random
+  argument lists, the check never cleared one with which GNU `env` 9.4 printed the environment.
+- A token that agy saved in two pieces of one reply was redacted piece by piece, so its second half
+  showed. The pieces are now joined first.
+- Output is also withheld for `declare -p NAME`, `typeset -p`, `readonly -p`, a bare `declare`,
+  `bash -c set` and `ps e`.
+- Transcripts and search include the saved matches of agy's built-in file search. Matches from
+  secrets files are withheld. agy also saves a raw copy of the output; it is left out, because its
+  lines can't be judged by file.
+- Search finds a word saved in pieces, and orders sessions by their last step. The first search
+  after a start now takes as long as a first listing, since it reads every session's times.
 
 The reviews did not file their findings as wu issues, so they still show as open there.
 
