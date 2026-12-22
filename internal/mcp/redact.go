@@ -833,7 +833,34 @@ func redactStep(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, errNotObject
 	}
 	joinReplyPieces(step)
+	redactGrepResults(step)
 	return json.Marshal(redactValue(step, revealingStep(step)))
+}
+
+// redactGrepResults turns the matches of a file search into one text, which is
+// then redacted whole: a value can cover lines that are separate matches. One
+// search can cover many files, so each match is first judged by its own path.
+func redactGrepResults(step map[string]any) {
+	grep, _ := step["grepSearch"].(map[string]any)
+	delete(grep, "matches") // only this function writes it
+	results, _ := grep["results"].([]any)
+	if len(results) == 0 {
+		return
+	}
+	var kept []grepResult
+	for _, r := range results {
+		var match grepResult
+		raw, err := json.Marshal(r)
+		if err != nil || json.Unmarshal(raw, &match) != nil {
+			continue
+		}
+		if match.Content != "" && revealingArgs(r) {
+			match.Content = withheld
+		}
+		kept = append(kept, match)
+	}
+	grep["results"] = []any{}
+	grep["matches"] = grepText(kept)
 }
 
 // joinReplyPieces moves the text of a reply that agy saved in pieces into its

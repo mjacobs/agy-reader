@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -292,5 +293,117 @@ func TestListRecoversAfterPermissionRepair(t *testing.T) {
 	c.decode("list_sessions", nil, &out)
 	if len(out.Sessions) != 1 {
 		t.Errorf("after the repair: %+v", out)
+	}
+}
+
+func grepStep(query string, results ...grepResult) string {
+	b, err := json.Marshal(results)
+	if err != nil {
+		panic(err)
+	}
+	return step("GREP_SEARCH", stamp(1), fmt.Sprintf(`"grepSearch":{"query":%q,"searchPathUri":"file:///w","matchPerLine":true,"results":%s}`, query, b))
+}
+
+func TestSearchFindsSavedFileMatches(t *testing.T) {
+	root, dir := emptyRoot(t)
+	write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", grepStep("feed",
+		grepResult{RelativePath: "zoo/keeper.go", AbsolutePath: "/w/zoo/keeper.go", Content: "\tfeed(walrus) // ```\n", LineNumber: 41},
+		grepResult{RelativePath: "zoo/keeper.go", AbsolutePath: "/w/zoo/keeper.go", Content: "\tfeed(otter)\n", LineNumber: 57},
+		grepResult{AbsolutePath: "/w/zoo/list.txt"},
+	)), day(1))
+	c := connect(t, root)
+	for _, query := range []string{"walrus", "list.txt", `"42: feed(walrus)"`} {
+		var found searchOutput
+		c.decode("search_sessions", map[string]any{"query": query}, &found)
+		if want := query != `"42: feed(walrus)"`; (len(found.Sessions) == 1) != want { // a tab is no space
+			t.Errorf("%s: %+v", query, found)
+		}
+	}
+	// What a search finds, the transcript shows.
+	text, _ := c.call("get_session", map[string]any{"session_id": idNew})
+	if want := "````\nzoo/keeper.go\n42: \tfeed(walrus) // ```\n--\n58: \tfeed(otter)\n/w/zoo/list.txt\n````\n"; !strings.Contains(text, want) {
+		t.Errorf("got %s", text)
+	}
+}
+
+// Showing the matches must not show what they hold.
+func TestSavedFileMatchesHideSecrets(t *testing.T) {
+	const hidden = "cedar"
+	line := func(path string, n int, content string) grepResult {
+		return grepResult{RelativePath: path, AbsolutePath: "/w/" + path, Content: content, LineNumber: n}
+	}
+	for name, results := range map[string][]grepResult{
+		"secrets file":       {line("notes.md", 1, "plain walrus"), line(".env", 2, "region cedar")},
+		"absolute path only": {line("notes.md", 1, "plain walrus"), {AbsolutePath: "/w/tls/server.key", Content: "cedar"}},
+		"phrase":             {line("notes.md", 1, "plain walrus"), line("a.yaml", 1, "password: amber cedar")},
+		"value on two lines": {line("notes.md", 1, "plain walrus"), line("a.yaml", 1, "  password: amber\n"), line("a.yaml", 2, "    quiet cedar\n")},
+		"yaml block":         {line("notes.md", 1, "plain walrus"), line("a.yaml", 1, "password: |"), line("a.yaml", 2, "  quiet cedar")},
+		"private key":        {line("notes.md", 1, "plain walrus"), line("a.txt", 1, strings.Split(fakePEM, "\n")[0]), line("a.txt", 2, "cedar")},
+	} {
+		tr := transcript{steps: []json.RawMessage{json.RawMessage(grepStep("x", results...))}}
+		text := tr.markdown(0)
+		if strings.Contains(text, hidden) || !strings.Contains(text, "[REDACTED") || !strings.Contains(text, "plain walrus") {
+			t.Errorf("%s: %s", name, text)
+		}
+	}
+	// A search in a secrets file hides everything it found.
+	all := strings.Replace(grepStep("x", line("a", 1, "cedar")), "file:///w", "file:///w/.env", 1)
+	if text := (transcript{steps: []json.RawMessage{json.RawMessage(all)}}).markdown(0); strings.Contains(text, hidden) {
+		t.Errorf("got %s", text)
+	}
+}
+
+func TestSearchFindsWordSavedInPieces(t *testing.T) {
+	reply := func(pieces ...string) string {
+		var items []string
+		for _, p := range pieces {
+			items = append(items, fmt.Sprintf(`{"text": {"text": %q}}`, p))
+		}
+		return step("PLANNER_RESPONSE", stamp(1), `"plannerResponse":{"steps":[{"content":{"content":[`+strings.Join(items, ",")+`]}}]}`)
+	}
+	for _, pieces := range [][]string{
+		{"Feed the wal", "rus now"},
+		{"Feed the \"w", "a", "l", "rus\" now"},
+		{"wal", "rus"},
+		{"wal", "", "rus"},
+		{"WAL", "RUS"},
+	} {
+		root, dir := emptyRoot(t)
+		write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", message(1, "hello"), reply(pieces...)), day(1))
+		c := connect(t, root)
+		var found searchOutput
+		c.decode("search_sessions", map[string]any{"query": "walrus"}, &found)
+		if len(found.Sessions) != 1 || found.Sessions[0].Matches[0].Step != 2 {
+			t.Errorf("%q: %+v", pieces, found)
+		}
+		// Text of separate steps is not one word.
+		c.decode("search_sessions", map[string]any{"query": "hellofeed"}, &found)
+		if len(found.Sessions) != 0 {
+			t.Errorf("%q: %+v", pieces, found)
+		}
+	}
+}
+
+// A copied or restored file is newer than the session in it.
+func TestSearchOrdersByActivity(t *testing.T) {
+	root, dir := emptyRoot(t)
+	write(t, dir, idOld+sidecarSuffix, session(idOld, "/w", "m", stamp(1), "", message(1, "walrus")), day(20))
+	write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(9), "", message(9, "walrus")), day(9))
+	for i := range 40 { // more than the first batch
+		id := fmt.Sprintf("66666666-6666-4666-8666-%012d", i)
+		write(t, dir, id+sidecarSuffix, session(id, "/w", "m", stamp(2), "", message(2, "otter")), day(19))
+	}
+	c := connect(t, root)
+	var got []string
+	for offset := range 2 {
+		var found searchOutput
+		c.decode("search_sessions", map[string]any{"query": "walrus", "limit": 1, "offset": offset}, &found)
+		if len(found.Sessions) != 1 {
+			t.Fatalf("page %d: %+v", offset, found)
+		}
+		got = append(got, found.Sessions[0].ID)
+	}
+	if got[0] != idNew || got[1] != idOld {
+		t.Errorf("order = %v", got)
 	}
 }

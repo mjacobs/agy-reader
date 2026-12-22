@@ -83,7 +83,71 @@ func (t transcript) render(i int, raw json.RawMessage) string {
 	if rest, ok := strings.CutPrefix(body, "## Step 1:"); ok {
 		body = fmt.Sprintf("## Step %d:%s", i+1, rest)
 	}
-	return strings.TrimSpace(body) + "\n"
+	body = strings.TrimSpace(body) + "\n"
+	if step.GrepSearch != nil {
+		var saved struct {
+			GrepSearch grepSaved `json:"grepSearch"`
+		}
+		var typeErr *json.UnmarshalTypeError
+		if err := json.Unmarshal(raw, &saved); err == nil || errors.As(err, &typeErr) {
+			body += saved.GrepSearch.section()
+		}
+	}
+	return body
+}
+
+// grepSaved is what agy's built-in file search found, which the CLI's renderer
+// leaves out.
+type grepSaved struct {
+	Results []grepResult `json:"results"`
+	// Matches is set by redactStep, in place of the results.
+	Matches string `json:"matches"`
+}
+
+type grepResult struct {
+	RelativePath string `json:"relativePath"`
+	AbsolutePath string `json:"absolutePath"`
+	Content      string `json:"content"`
+	LineNumber   int    `json:"lineNumber"` // counted from 0
+}
+
+func (g grepSaved) section() string {
+	text := g.Matches
+	if text == "" {
+		text = grepText(g.Results)
+	}
+	if text == "" {
+		return ""
+	}
+	fence := "```"
+	for strings.Contains(text, fence) {
+		fence += "`"
+	}
+	return "\n**Matches:**\n" + fence + "\n" + text + "\n" + fence + "\n"
+}
+
+// grepText lists matches as grep does: each file's name, then its lines behind
+// their numbers, with "--" where lines are missing between them.
+func grepText(results []grepResult) string {
+	var lines []string
+	file, last := "", 0
+	for _, r := range results {
+		path := r.RelativePath
+		if path == "" {
+			path = r.AbsolutePath
+		}
+		number := r.LineNumber + 1
+		if path != file {
+			lines = append(lines, path)
+		} else if number != last+1 && r.Content != "" {
+			lines = append(lines, "--")
+		}
+		file, last = path, number
+		if r.Content != "" { // empty when the search lists only files
+			lines = append(lines, fmt.Sprintf("%d: %s", number, strings.TrimRight(r.Content, "\r\n")))
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 func unreadableStep(i int) string {
