@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"runtime/debug"
 	"syscall"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -45,12 +44,8 @@ func run() error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	version := "devel"
-	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
-		version = info.Main.Version
-	}
 	if *showVersion {
-		fmt.Println("agy-reader-mcp " + version)
+		fmt.Println("agy-reader-mcp " + cli.Version())
 		return nil
 	}
 	roots, problems, err := cli.ResolveRootsWithProblems(explicit)
@@ -62,7 +57,7 @@ func run() error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	err = mcp.NewServer(mcp.NewStore(roots), version).Run(ctx, &sdk.StdioTransport{})
+	err = mcp.NewServer(mcp.NewStore(roots), cli.Version()).Run(ctx, &sdk.StdioTransport{})
 	if ctx.Err() != nil {
 		return nil
 	}
