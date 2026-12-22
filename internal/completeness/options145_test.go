@@ -3,6 +3,7 @@ package completeness
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -267,12 +268,20 @@ func TestOptions145RepeatedMessagesUseBoundedState(t *testing.T) {
 			// Protobuf merges these into the same singular messages. The wire
 			// guard must not retain a slice header for every occurrence.
 			large := bytes.Repeat(fragment, 4096)
+			// AllocsPerRun counts the whole process, including database goroutines
+			// from the previous test that are still exiting. They can only add to a
+			// sample, and only until they are gone, so the lowest sample is the
+			// guard's own count. Retained fragments would raise every sample.
 			allocations := func(data []byte) float64 {
-				return testing.AllocsPerRun(5, func() {
-					if err := checkQualifiedMapsWire(data, desc, 0); err != nil {
-						t.Fatal(err)
-					}
-				})
+				lowest := math.Inf(1)
+				for range 10 {
+					lowest = min(lowest, testing.AllocsPerRun(5, func() {
+						if err := checkQualifiedMapsWire(data, desc, 0); err != nil {
+							t.Fatal(err)
+						}
+					}))
+				}
+				return lowest
 			}
 			small, repeated := allocations(fragment), allocations(large)
 			t.Logf("allocations: one fragment %.0f, 4096 fragments %.0f", small, repeated)
