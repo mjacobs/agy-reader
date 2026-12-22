@@ -381,6 +381,109 @@ func TestRevealingCommand(t *testing.T) {
 	}
 }
 
+// The value of an option of env is not a program, however the option is written.
+func TestEnvOptionValues(t *testing.T) {
+	for command, want := range map[string]bool{
+		"env -vu TERM":                       true,
+		"env -iu TERM":                       true,
+		"env -0u TERM | sort -z":             true,
+		"env -vu TERM 2>/dev/null | grep hi": true,
+		"env -v -u TERM -u HOME":             true,
+		"env -vuTERM":                        true,
+		"env -vC /tmp":                       true,
+		"env -C/tmp":                         true,
+		"env -va name":                       true,
+		"env --uns TERM":                     true,
+		"env --uns=TERM":                     true,
+		"env --ch /tmp":                      true,
+		"env --arg name":                     true,
+		"env -P /bin":                        true, // BSD
+		"env -L staff":                       true,
+		"env -vU staff":                      true,
+		"genv -vu TERM":                      true,
+		"/opt/x/gnubin/env -vu TERM":         true,
+		"sudo -E env -vu TERM":               true,
+		`bash -c "cd /w; env -vu TERM"`:      true,
+		"env -vu":                            true,
+		// Split strings hold more options.
+		"env -S -vu TERM":            true,
+		"env -vS '-u TERM'":          true,
+		"env -vS-u TERM":             true,
+		"env -S'-u' TERM":            true,
+		"env --split-string=-u TERM": true,
+		"env --spl '-u' TERM":        true,
+		`env -S "A='b TERM c'"`:      true,
+		`env -S 'A=b # make'`:        true,
+		`env -S '${X}' TERM`:         true,
+		// A variable may hold options, or nothing.
+		"env $OPTIONS TERM":  true,
+		`env "$X" TERM`:      true,
+		"env -u $X make":     true,
+		"env $NAME=b TERM":   true,
+		"env -vu TERM $PROG": true,
+
+		"env -vu TERM make":               false,
+		"env -vuTERM make":                false,
+		"env -i -u X make":                false,
+		"env -iv PATH=/bin make":          false,
+		"env -vu TERM A=b make test":      false,
+		"env -C /x make":                  false,
+		`env -C "$ROOT" make`:             false,
+		"env --chdir=/x make":             false,
+		"env --ignore-signal=INT ./run":   false,
+		"env -- make":                     false,
+		"env - make":                      false,
+		"env A=$B make":                   false,
+		"env -S 'A=b make' test":          false,
+		"env -vS make":                    false,
+		"genv -u X make":                  false,
+		"grep env -r src":                 false,
+		"grep env -rn src":                false,
+		"rg env -C 3 src":                 false,
+		"go test ./env -run X":            false,
+		"python3 -m venv .venv && ls env": true, // as before: unclear
+	} {
+		if got := revealingCommand(command); got != want {
+			t.Errorf("revealingCommand(%q) = %v, want %v", command, got, want)
+		}
+	}
+	for args, want := range map[string]bool{
+		`{"command":["env","-vu","TERM"]}`:        true,
+		`{"command":["env","-vu","TERM","make"]}`: false,
+	} {
+		v, err := decodeJSON([]byte(args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := revealingArgs(v); got != want {
+			t.Errorf("%s: %v", args, got)
+		}
+	}
+}
+
+// The part of a value after a space has no name beside it to give it away.
+func TestEnvWithCombinedFlagsShowsNoValue(t *testing.T) {
+	root, dir := emptyRoot(t)
+	write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "",
+		step("RUN_COMMAND", stamp(1), `"runCommand":{"commandLine":"env -vu TERM | grep HINT","combinedOutput":{"full":"HINT=amber cedar"}}`)), day(1))
+	c := connect(t, root)
+	for tool, args := range map[string]map[string]any{
+		"get_session":     {"session_id": idNew},
+		"get_tool_calls":  {"session_id": idNew, "include_results": true},
+		"search_sessions": {"query": "hint"},
+	} {
+		text, failed := c.call(tool, args)
+		if failed || !strings.Contains(text, "env -vu TERM") || strings.Contains(text, "cedar") {
+			t.Errorf("%s: %s", tool, text)
+		}
+	}
+	var found searchOutput
+	c.decode("search_sessions", map[string]any{"query": "cedar"}, &found)
+	if len(found.Sessions) != 0 {
+		t.Errorf("search confirmed a hidden value: %+v", found)
+	}
+}
+
 // bare has no shape a pattern could recognize: only its context gives it away.
 const bare = "plainword"
 
