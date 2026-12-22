@@ -584,14 +584,13 @@ func hideLine(line string) string {
 }
 
 var (
-	// Commands whose output is the environment. envPrints handles env itself.
+	// Commands whose output is the environment. envPrints handles env itself, and
+	// psPrints most forms of ps.
 	envDumpRe = regexp.MustCompile(`(?m)(?:^|[\s;&|("'` + "`" + `/])printenv\b` +
 		`|(?:^|[;&|({]\s*)(?:set|export|declare|typeset|readonly|(?:export|declare|typeset)\s+-[a-z]*[xp][a-z]*|compgen\s+-[ve])\s*(?:$|[|;&>)])` +
 		// With -p these print the variables they name, too.
 		`|(?:^|[\s;&|({"'` + "`" + `])(?:declare|typeset|readonly|export|local)\s+(?:[-+][A-Za-z]+\s+)*-[A-Za-z]*p[A-Za-z]*\b` +
-		// "ps e" shows each program's environment. "ps -e" does not.
-		`|\bps\s+[aefghjlnrTuwx]*e[aefghjlnrTuwx]*\b` +
-		`|/proc/[^/\s]+/environ\b|\bshow-environment\b|\bdocker\s+(?:compose\s+)?(?:inspect|config)\b`)
+		`|/proc/[^/\s]+/environ\b|\bshow-environment\b|\bps\s+[a-z]*e[a-z]*ww|\bdocker\s+(?:compose\s+)?(?:inspect|config)\b`)
 	// Scripts that can print it.
 	envScriptRe = regexp.MustCompile(`(?s)\b(?:python[0-9.]*|node|bun|deno|ruby|perl|php)\b.*(?:os\.environ|os\.getenv|process\.env|Deno\.env|\bENV\b|%ENV|getenv)`)
 	// Commands whose output is a secret.
@@ -693,6 +692,71 @@ func envOption(word string) (option byte, value string, attached bool) {
 	return '-', "", false
 }
 
+// psPrints reports words that run ps with the option that adds each program's
+// environment: "e" without a dash, as in "ps axe" or "ps evww", or -E on macOS.
+// With a dash, e selects every program, but when Linux can't read the options
+// that way, as in "ps -auxe" or "ps -ef -ax", it drops the dashes.
+func psPrints(words []string) bool {
+	for i, word := range words {
+		if word[strings.LastIndexByte(word, '/')+1:] == "ps" && (i == 0 || !listsContainers(words[i-1])) && psShowsEnv(words[i+1:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func psShowsEnv(args []string) bool {
+	value := false                // the word before takes this one as its value
+	all, undashed := false, false // -e is there; the dashes may be dropped
+	for _, arg := range args {
+		letters, dash := strings.CutPrefix(arg, "-")
+		if value && dash { // the value is missing, so the options can mean anything
+			return true
+		}
+		switch {
+		case value:
+			value = false
+		case strings.HasPrefix(letters, "-"):
+			value = psLongValueRe.MatchString(letters)
+		case strings.Contains(arg, "$"): // it may hold any option
+			return true
+		case dash:
+			if strings.Contains(letters, "E") {
+				return true
+			}
+			all = all || strings.Contains(letters, "e")
+			undashed = undashed || strings.ContainsAny(letters, "gOux")
+			at := strings.IndexAny(letters, "CGNOUgopqstu")
+			value = at >= 0 && at == len(letters)-1
+		default:
+			// These letters take the rest of the word, or the next one.
+			at := strings.IndexAny(letters, "NOUkopqt")
+			options := letters
+			if at >= 0 {
+				options = letters[:at]
+			}
+			if isWord(options) && strings.Contains(options, "e") {
+				return true
+			}
+			value = at >= 0 && at == len(letters)-1
+		}
+	}
+	return value || all && undashed
+}
+
+// psLongValueRe matches a long option of ps whose value is the next word.
+var psLongValueRe = regexp.MustCompile(`^-(?:cols|columns|format|[gG]roup|lines|pid|ppid|quick-pid|rows|sid|sort|tty|[uU]ser|width)$`)
+
+// listsContainers reports a word before ps that makes it list containers, as in
+// "docker compose ps".
+func listsContainers(word string) bool {
+	switch word {
+	case "docker", "podman", "nerdctl", "compose", "docker-compose", "podman-compose":
+		return true
+	}
+	return false
+}
+
 // shellPrints reports words that run a shell on a script, as in "bash -c set",
 // where the script prints the environment.
 func shellPrints(words []string) bool {
@@ -791,7 +855,7 @@ func revealingCommand(command string) bool {
 		return false
 	}
 	commands := shellCommands(command, 0)
-	if slices.ContainsFunc(commands, envPrints) || slices.ContainsFunc(commands, shellPrints) || envDumpRe.MatchString(command) || envScriptRe.MatchString(command) || secretCommandRe.MatchString(command) {
+	if slices.ContainsFunc(commands, envPrints) || slices.ContainsFunc(commands, shellPrints) || slices.ContainsFunc(commands, psPrints) || envDumpRe.MatchString(command) || envScriptRe.MatchString(command) || secretCommandRe.MatchString(command) {
 		return true
 	}
 	// JavaScript's process.env is spelled like a dotenv file.
@@ -993,7 +1057,7 @@ func revealingField(key string, v any) bool {
 				return true
 			}
 		}
-		return isCommand && (envPrints(words) || shellPrints(words) || revealingCommand(strings.Join(words, " ")))
+		return isCommand && (envPrints(words) || shellPrints(words) || psPrints(words) || revealingCommand(strings.Join(words, " ")))
 	case string:
 		switch {
 		case k == "argumentsjson":
