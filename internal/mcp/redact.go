@@ -593,29 +593,93 @@ var (
 // or text with spaces is not one.
 var programRe = regexp.MustCompile(`^[A-Za-z_./~][A-Za-z0-9_./~+\-]*$`)
 
+// isEnv reports the env program by name or path. GNU's is genv on macOS.
+func isEnv(word string) bool {
+	return word == "env" || word == "genv" || strings.HasSuffix(word, "bin/env") || strings.HasSuffix(word, "bin/genv")
+}
+
 // envPrints reports words that run env without a program, which makes it print
 // the environment. Other words may come first, as in "ssh host env". Only a word
 // that is certainly a program clears the command; anything unclear counts as
 // printing.
 func envPrints(words []string) bool {
 	for i, word := range words {
-		if word != "env" && !strings.HasSuffix(word, "/bin/env") {
-			continue
-		}
-		program := false
-		for rest := words[i+1:]; len(rest) > 0 && !program; rest = rest[1:] {
-			switch word := rest[0]; word {
-			case "-u", "--unset", "-C", "--chdir":
-				rest = rest[min(1, len(rest)-1):] // skip the option's value
-			default:
-				program = programRe.MatchString(word)
-			}
-		}
-		if !program {
+		if isEnv(word) && !envRunsProgram(words[i+1:]) {
 			return true
 		}
 	}
 	return false
+}
+
+// envRunsProgram reports arguments of env that certainly name a program. An
+// option's value is not one, however the option is written: "-u X", "-vu X" and
+// "--uns X" all leave out X.
+func envRunsProgram(args []string) bool {
+	for len(args) > 0 {
+		word := args[0]
+		args = args[1:]
+		option, value, attached := envOption(word)
+		if option == 0 {
+			if at := strings.IndexByte(word, '='); at > 0 && !strings.Contains(word[:at], "$") {
+				continue // an assignment
+			}
+			// The shell may expand this to nothing, or to more options.
+			if strings.Contains(word, "$") {
+				return false
+			}
+			if programRe.MatchString(word) {
+				return true
+			}
+			continue
+		}
+		if option == '-' { // takes no value
+			continue
+		}
+		if !attached {
+			if len(args) == 0 {
+				return false
+			}
+			value, args = args[0], args[1:]
+		}
+		switch option {
+		case 'S': // more arguments, in one string with its own quotes and escapes
+			if strings.ContainsAny(value, "\"'\\$#") {
+				return false
+			}
+			args = append(strings.Fields(value), args...)
+		case 'u':
+			// Without quotes, an empty variable leaves the next word as the name.
+			if strings.Contains(value, "$") {
+				return false
+			}
+		}
+	}
+	return false
+}
+
+// envOption reads one word as an option of the GNU, BSD or BusyBox env. It
+// returns the letter of an option that takes a value, with the value if the word
+// holds that too, '-' for any other option, and 0 for a word that is none.
+func envOption(word string) (option byte, value string, attached bool) {
+	if !strings.HasPrefix(word, "-") {
+		return 0, "", false
+	}
+	if long, ok := strings.CutPrefix(word, "--"); ok {
+		name, value, attached := strings.Cut(long, "=")
+		// GNU accepts any start of a name that fits only one option.
+		for full, letter := range map[string]byte{"unset": 'u', "chdir": 'C', "split-string": 'S', "argv0": 'a'} {
+			if name != "" && strings.HasPrefix(full, name) {
+				return letter, value, attached
+			}
+		}
+		return '-', "", false
+	}
+	// Letters may share a dash. The first one that takes a value ends them: its
+	// value is the rest of the word or, if nothing is left, the next word.
+	if at := strings.IndexAny(word, "uCSaPLU"); at > 0 {
+		return word[at], word[at+1:], at+1 < len(word)
+	}
+	return '-', "", false
 }
 
 // shellCommands splits shell text into commands and those into words. It knows
