@@ -111,6 +111,13 @@ type grepResult struct {
 	LineNumber   int    `json:"lineNumber"` // counted from 0
 }
 
+func (r grepResult) path() string {
+	if r.RelativePath != "" {
+		return r.RelativePath
+	}
+	return r.AbsolutePath
+}
+
 func (g grepSaved) section() string {
 	text := g.Matches
 	if text == "" {
@@ -132,11 +139,7 @@ func grepText(results []grepResult) string {
 	var lines []string
 	file, last := "", 0
 	for _, r := range results {
-		path := r.RelativePath
-		if path == "" {
-			path = r.AbsolutePath
-		}
-		number := r.LineNumber + 1
+		path, number := r.path(), r.LineNumber+1
 		if path != file {
 			lines = append(lines, path)
 		} else if number != last+1 && r.Content != "" {

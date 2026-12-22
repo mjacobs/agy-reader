@@ -139,8 +139,10 @@ covers it. Reviews kept finding new ways to write a secret, so expect that other
 - Output is also withheld for `declare -p NAME`, `typeset -p`, `readonly -p`, a bare `declare`,
   `bash -c set` and `ps e`.
 - Transcripts and search include the saved matches of agy's built-in file search. Matches from
-  secrets files are withheld. agy also saves a raw copy of the output; it is left out, because its
-  lines can't be judged by file.
+  secrets files are withheld, and the rest are redacted before they get line numbers: a review found
+  that numbers hid a YAML `env:` block from the check. Output of `grep -n` and `cat -n` had the same
+  gap. agy also saves a raw copy of the output; it is left out, because its lines can't be judged by
+  file.
 - Search finds a word saved in pieces, and orders sessions by their last step. The first search
   after a start now takes as long as a first listing, since it reads every session's times.
 

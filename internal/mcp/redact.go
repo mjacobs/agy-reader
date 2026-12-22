@@ -114,7 +114,7 @@ var (
 	// The same inside one quoted list item, as docker inspect prints it.
 	envItemRe = regexp.MustCompile(`(\\?["'][A-Za-z_][A-Za-z0-9_]*=)[^"'\\\n]+`)
 	// A whole line that is an assignment, behind a diff, quote or grep prefix.
-	envLineRe = regexp.MustCompile(`^([\s+\->|]*(?:[^\s=]*\d+[:\-]\s*)?(?:export\s+|declare\s+-\w+\s+|set\s+)?[A-Za-z_][A-Za-z0-9_]*=)(.+)$`)
+	envLineRe = regexp.MustCompile(`^([\s+\->|]*(?:[^\s=]*\d+[:\-|\t]\s*)?(?:export\s+|declare\s+-\w+\s+|set\s+)?[A-Za-z_][A-Za-z0-9_]*=)(.+)$`)
 
 	// "env": {...} and "env": [...] in JSON text, escaped or not.
 	envObjectRe = regexp.MustCompile(`(?i)(\\?["'](?:env|environ|environment|environment_?variables|env_?vars?)\\?["']\s*:\s*)(?:\{[^{}]*\}|\[[^\[\]]*\])`)
@@ -130,6 +130,7 @@ var (
 	yamlNameRe   = regexp.MustCompile(`^(?:- |["']|[A-Za-z0-9_.\-]+\s*:(?:\s|$))`)
 	// What a file viewer or a diff puts before a line.
 	gutterRe = regexp.MustCompile(`^(?:\s*\d+[:|\t]\s?|[+\-])`)
+	numberRe = regexp.MustCompile(`^\s*\d+[:|\t]\s?`)
 
 	envKeyRe = regexp.MustCompile(`(?i)^(?:env|environ|environment|environment_?variables|env_?vars?)$`)
 )
@@ -522,14 +523,20 @@ func redactLines(s string) string {
 		}
 	}
 	for i := 0; i < len(lines); i++ {
-		g := envBlockRe.FindStringSubmatch(lines[i])
+		number := numberRe.FindString(lines[i])
+		g := envBlockRe.FindStringSubmatch(lines[i][len(number):])
 		if g == nil {
 			continue
 		}
 		indent := len(g[1])
 		key := -1 // the column of the last name that has a value
 		for i+1 < len(lines) {
-			next := lines[i+1]
+			// In a numbered block, indentation starts after the number.
+			gutter, next := "", lines[i+1]
+			if number != "" {
+				gutter = numberRe.FindString(next)
+				next = next[len(gutter):]
+			}
 			rest := strings.TrimLeft(next, " \t+-|>0123456789:")
 			deeper := len(next)-len(strings.TrimLeft(next, " \t+|>")) > indent
 			item := strings.HasPrefix(strings.TrimLeft(next, " \t"), "- ")
@@ -538,14 +545,14 @@ func redactLines(s string) string {
 			}
 			i++
 			if key >= 0 && continues(next, key) {
-				lines[i] = hideLine(next)
+				lines[i] = gutter + hideLine(next)
 				continue
 			}
 			key = -1
 			if yamlPairRe.MatchString(next) {
 				key = column(next, true)
 			}
-			lines[i] = replaceValue(yamlPairRe, next, notEnvValue)
+			lines[i] = gutter + replaceValue(yamlPairRe, next, notEnvValue)
 		}
 	}
 	return strings.Join(lines, "\n")
@@ -837,9 +844,9 @@ func redactStep(raw json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(redactValue(step, revealingStep(step)))
 }
 
-// redactGrepResults turns the matches of a file search into one text, which is
-// then redacted whole: a value can cover lines that are separate matches. One
-// search can cover many files, so each match is first judged by its own path.
+// redactGrepResults turns the matches of a file search into one text without the
+// values they hold. One search can cover many files, so each match is first
+// judged by its own path.
 func redactGrepResults(step map[string]any) {
 	grep, _ := step["grepSearch"].(map[string]any)
 	delete(grep, "matches") // only this function writes it
@@ -848,19 +855,53 @@ func redactGrepResults(step map[string]any) {
 		return
 	}
 	var kept []grepResult
+	var all []int
+	files := map[string][]int{}
 	for _, r := range results {
 		var match grepResult
 		raw, err := json.Marshal(r)
 		if err != nil || json.Unmarshal(raw, &match) != nil {
 			continue
 		}
-		if match.Content != "" && revealingArgs(r) {
-			match.Content = withheld
+		if match.Content = strings.TrimRight(match.Content, "\r\n"); match.Content != "" {
+			if revealingArgs(r) {
+				match.Content = withheld
+			} else {
+				all = append(all, len(kept))
+				files[match.path()] = append(files[match.path()], len(kept))
+			}
 		}
 		kept = append(kept, match)
 	}
+	// A value can cover lines that are separate matches, and assignments give
+	// each other away. Line numbers and file names between them would hide both.
+	for _, matches := range files {
+		redactTogether(kept, matches)
+	}
+	redactTogether(kept, all)
 	grep["results"] = []any{}
 	grep["matches"] = grepText(kept)
+}
+
+// redactTogether redacts the text of some matches as if they were one file. When
+// it can't tell afterwards which line came from which match, it withholds all.
+func redactTogether(results []grepResult, matches []int) {
+	var text []string
+	for _, i := range matches {
+		text = append(text, results[i].Content)
+	}
+	joined := strings.Join(text, "\n")
+	lines := strings.Split(redactText(joined), "\n")
+	known := len(lines) == strings.Count(joined, "\n")+1
+	for n, i := range matches {
+		if !known {
+			results[i].Content = withheld
+			continue
+		}
+		size := strings.Count(text[n], "\n") + 1
+		results[i].Content = strings.Join(lines[:size], "\n")
+		lines = lines[size:]
+	}
 }
 
 // joinReplyPieces moves the text of a reply that agy saved in pieces into its

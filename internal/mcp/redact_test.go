@@ -99,6 +99,7 @@ var secretCases = map[string]struct{ text, secret string }{
 	"env yaml list":       {"env:\n- name: region\n  value: " + fakeValue + "\nimage: x", fakeValue},
 	"dotenv":              {"a=1\nregion=x " + fakeValue + "\nhttp_proxy=z", fakeValue},
 	"dotenv with numbers": {"1: a=1\n2: region=x " + fakeValue + "\n3: b=z", fakeValue},
+	"dotenv from cat -n":  {"     1\ta=1\n     2\tregion=x " + fakeValue + "\n     3\tb=z", fakeValue},
 	"unlisted vendor":     {"key file holds zz_us_" + fill, fill},
 	"uuid key":            {"set the key `0f9a8b7c-1234-4abc-8def-0123456789ab`", "0f9a8b7c"},
 	"prose":               {"use the token 0f9a8b7c-1234-4abc-8def-0123456789ab for it", "0f9a8b7c"},
