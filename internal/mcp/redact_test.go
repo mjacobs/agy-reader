@@ -461,6 +461,71 @@ func TestEnvOptionValues(t *testing.T) {
 	}
 }
 
+func TestShellCommandsThatPrintVariables(t *testing.T) {
+	for command, want := range map[string]bool{
+		"declare -p region":                  true,
+		"declare -px region":                 true,
+		"declare -x -p region":               true,
+		"cd /w && declare -p region | cat":   true,
+		"declare | grep region":              true,
+		"typeset -p region":                  true,
+		"typeset -xp":                        true,
+		"readonly -p":                        true,
+		"bash -c 'declare -p region'":        true,
+		"bash -c set":                        true,
+		"bash -lc 'set | grep region'":       true,
+		"docker exec web sh -c 'export -p'":  true,
+		"sudo sh -ec 'export'":               true,
+		"ps e":                               true,
+		"ps axe | grep server":               true,
+		"ps auxe":                            true,
+		"ps auxeww":                          true,
+		"declare -A seen":                    false,
+		"declare -r x=1; make":               false,
+		"typeset -x FOO=1; make":             false,
+		"mkdir -p declare":                   false,
+		"ps -ef":                             false,
+		"ps aux | grep e":                    false,
+		"ps -p 12 -o etime=":                 false,
+		"docker compose ps web":              false,
+		"docker compose ps server":           false,
+		"bash -c 'set -e; make'":             false,
+		"bash -c 'make'":                     false,
+		`grep -rn "export" src`:              false,
+		"bash scripts/set":                   false,
+		"git commit -m 'declare the params'": false,
+	} {
+		if got := revealingCommand(command); got != want {
+			t.Errorf("revealingCommand(%q) = %v, want %v", command, got, want)
+		}
+	}
+}
+
+// agy can save one reply in pieces, and a cut may fall inside a secret.
+func TestSecretSavedInPieces(t *testing.T) {
+	for name, pieces := range map[string][]string{
+		"token":    {"the key is " + fakeGH[:24], fakeGH[24:] + " ok"},
+		"password": {`password: "amber`, ` cedar meadow" ok`},
+		"three":    {"key " + fakeGH[:24], fakeGH[24:30], fakeGH[30:]},
+	} {
+		var items []string
+		for _, p := range pieces {
+			b, _ := json.Marshal(p)
+			items = append(items, `{"text":{"text":`+string(b)+`}}`)
+		}
+		last := len(items) - 1
+		for layout, planner := range map[string]string{
+			"one block":  `{"content":{"content":[` + strings.Join(items, ",") + `]}}`,
+			"two blocks": `{"content":{"content":[` + strings.Join(items[:last], ",") + `]},"modelOutput":{"content":[` + items[last] + `]}}`,
+		} {
+			text := transcript{steps: []json.RawMessage{json.RawMessage(step("PLANNER_RESPONSE", stamp(1), `"plannerResponse":{"steps":[`+planner+`]}`))}}.markdown(0)
+			if strings.Contains(text, "D4") || strings.Contains(text, "cedar") || !strings.Contains(text, redacted) {
+				t.Errorf("%s, %s: %s", name, layout, text)
+			}
+		}
+	}
+}
+
 // The part of a value after a space has no name beside it to give it away.
 func TestEnvWithCombinedFlagsShowsNoValue(t *testing.T) {
 	root, dir := emptyRoot(t)
