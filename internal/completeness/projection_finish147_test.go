@@ -57,7 +57,6 @@ func TestFinish147RefusesUnqualifiedShapes(t *testing.T) {
 		{missingRead147Raw, `"shortError":"file does not exist"`, `"shortError":"permission denied"`},
 		{missingRead147Raw, `file does not exist`, ``},
 		{missingRead147Raw, `"Path":"/fixture/missing.md"`, `"Path":"/fixture/other.md"`},
-		{missingRead147Raw, `missing.md`, `SKILL.md`},
 		{missingRead147Raw, `CORTEX_STEP_STATUS_ERROR`, `CORTEX_STEP_STATUS_DONE`},
 		{missingRead147Raw, `"result":{`, `"result":{"result":"new output",`},
 		{missingRead147Raw, `"args":{`, `"args":{"StartLine":"1",`},

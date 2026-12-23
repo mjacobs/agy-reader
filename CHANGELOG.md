@@ -40,8 +40,11 @@
 
 ### Fixed
 
+- Conversations sync again after an ordinary failed file read, such as a missing
+  file read with only one line number, a missing `SKILL.md`, or a read the user
+  denied.
 - Conversations sync again after the agent tried to stop a subagent that was not
-  running, or stopped two subagents at once.
+  running, stopped two at once, or stopped all when none was running.
 - Conversations that use the built-in browser of Antigravity desktop 2.43.0 sync,
   as do questions the agent asked without saying whether several answers are
   allowed.

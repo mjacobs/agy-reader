@@ -20,7 +20,7 @@ func spreadsheetRead161(step, generic, result, payload, item protoreflect.Messag
 		!item.Has(item.Descriptor().Fields().ByName("inline_data")) || len(tool143Get(item, "inline_data").Bytes()) != 0 ||
 		!verbatimURIPath(tool143Get(item, "uri").String()) ||
 		tool143Get(item, "display_name").String() != pathpkg.Base(path) ||
-		tool143Get(item, "source_uri").String() != "file://"+path {
+		!mediaSourceMatches(item, path) {
 		return false
 	}
 	fields := item.Descriptor().Fields()

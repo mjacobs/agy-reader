@@ -11,7 +11,7 @@ partial or same-step stale response.
 
 ## Supported representation
 
-Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530-rejected1530-desktop2401-sendrunning1531-skillquoted1530-sources1532-config160-reads161-retained161-config162-edits162-skillunnumbered161-media163-subagentstop163-desktop243` supports SQLite
+Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530-rejected1530-desktop2401-sendrunning1531-skillquoted1530-sources1532-config160-reads161-retained161-config162-edits162-skillunnumbered161-media163-subagentstop163-desktop243-failedread163` supports SQLite
 `user_version=1`, the seven known tables and their exact columns, contiguous
 zero-based indices, and `step_format=0`. All persisted protobuf fields and enum
 values must be known, except the declared source-only fields below.
@@ -148,7 +148,7 @@ This index summarizes the active projection, comparison, and source-only rules u
 
 | Tool / step category | Active profile suffixes | Rule summary |
 | --- | --- | --- |
-| `read_file` / `view_file` | `permission2`, `tools143`, `history2`, `ide225`, `options145`, `skill146`, `failedread146`, `replay147`, `tools149`, `paths1410`, `denied1412`, `frontmatter150`, `readlines150`, `tools153`, `tools154`, `images155`, `tools156`, `runtime157`, `tools158`, `canceledread238`, `relativeread1530`, `media163` | Modern `ReadFile` projects to `VIEW_FILE` (1-based to 0-based lines, verbatim `file://` clean UTF-8 path without backslashes/control chars, canonical `ByteOffset`, empty/timestamped reads, inline images including PNG-to-JPEG downscale, timestamps, and `media1524` image `intrinsic_metadata`). `is_skill_file` uses path alone (`/SKILL.md` or `SKILL.md`). Frontmatter (`name`/`description` plain, quoted, folded, literal, or timestamped) is source-derived. Completed reads keep paired `permissions`/`completed_interactions` (`ide225`). Failed (`ERROR`), hook-denied, inverted-range, hook-decode-error, and canceled `read_file` (hook-free or one `auto_approve` hook under `canceledread238`) project to argument-built `VIEW_FILE`. A resultless legacy `view_file` with `ERROR` and a recorded `BUILTIN` source projects to an argument-built `VIEW_FILE` when its arguments and wrapper meet the bounds below. Under `failedread146`, it uses the same path-only `is_skill_file` rule as modern reads. `INVALID` missing-`toolSummary` legacy `view_file` stays generic. Legacy native `VIEW_FILE` keeps its stored skill flag and requires matching wrapper permissions (`permission2`). |
+| `read_file` / `view_file` | `permission2`, `tools143`, `history2`, `ide225`, `options145`, `skill146`, `failedread146`, `replay147`, `tools149`, `paths1410`, `denied1412`, `frontmatter150`, `readlines150`, `tools153`, `tools154`, `images155`, `tools156`, `runtime157`, `tools158`, `canceledread238`, `relativeread1530`, `media163`, `failedread163` | Modern `ReadFile` projects to `VIEW_FILE` (1-based to 0-based lines, verbatim `file://` clean UTF-8 path without backslashes/control chars, canonical `ByteOffset`, empty/timestamped reads, inline images including PNG-to-JPEG downscale, timestamps, and `media1524` image `intrinsic_metadata`). `is_skill_file` uses path alone (`/SKILL.md` or `SKILL.md`). Frontmatter (`name`/`description` plain, quoted, folded, literal, or timestamped) is source-derived. Completed reads keep paired `permissions`/`completed_interactions` (`ide225`). Failed (`ERROR`), hook-denied, inverted-range, hook-decode-error, and canceled `read_file` (hook-free or one `auto_approve` hook under `canceledread238`) project to argument-built `VIEW_FILE`. A resultless legacy `view_file` with `ERROR` and a recorded `BUILTIN` source projects to an argument-built `VIEW_FILE` when its arguments and wrapper meet the bounds below. Under `failedread146`, it uses the same path-only `is_skill_file` rule as modern reads. `INVALID` missing-`toolSummary` legacy `view_file` stays generic. Legacy native `VIEW_FILE` keeps its stored skill flag and requires matching wrapper permissions (`permission2`). |
 | `write_file` / `edit_file` | `tools143`, `ide225`, `subagents148`, `paths1410`, `files1411`, `tools154`, `retained156`, `runtime157`, `acp1516` | Modern `FileEdit` (`CREATE`, `EDIT`, `OVERWRITE`) projects to `CODE_ACTION` with verbatim `file://` path, keeping empty-file diffs, `diff_stats`, `is_artifact_file`, `artifact_metadata` (`RequestFeedback=false`, paired on creates/overwrites/edits), explicit `Append=false` on creates (`retained156`), and `Append=true` on overwrites (`runtime157`). `edit_file` keeps strict-mode paired `permissions`/`completed_interactions` (`runtime157`). T3 Code ACP edits, creates, overwrites and failed edits keep `TYPE_DEFAULT_GRANT` `write_file(/)` approvals (`acp1516`). Resultless `ERROR`/`INVALID` `write_to_file` stays generic; failed `write_file` (without `Overwrite`) and failed `edit_file` (`ERROR`, render-only result) project to `CODE_ACTION` with error. |
 | `run_command` | `permission2`, `tools143`, `tools144`, `history2`, `replay147`, `files1411`, `denied1412`, `cwd1412`, `unrun1412`, `bgcancel150`, `tools153`, `tools154`, `tools156`, `retained156`, `runtime157`, `acp1516`, `canceledcmd1523`, `invalidsummary1523`, `desktopcmd238`, `rejected1525`, `approval1525`, `sources1532` | Completed and canceled `RunCommand` payloads project to `RUN_COMMAND` (matching `uint64` `WaitMsBeforeAsync`, foreground/background `BypassSandbox` with positive `NotificationTimeoutSeconds`, 5000 ms `BypassSandbox` `IsDaemon=true` calls under `canceledcmd1523`, canceled `exitCode=-1` payloads with optional `BypassSandbox`/`IsDaemon`/`taskDetails`, desktop `PERMISSION_SCOPE_ONCE` and 1000 ms auto-approved background commands under `desktopcmd238`, and sandboxed agy 1.5.25 commands approved "always allow in this conversation" under `approval1525`). T3 Code ACP commands with `toolSummary` and a `TYPE_DEFAULT_FALLBACK` approval, completed or canceled in the background, also project (`acp1516`). Running wrappers (`RUNNING`) stay generic (`files1411`). Resultless canceled background/blocking commands, hook-denied, user-rule-denied, and prompted-rejected calls project to `RUN_COMMAND` with empty output and no exit code. `INVALID` missing-`toolSummary` (6-arg legacy or 2-arg modern `invalidsummary1523`) and `Cwd`-rejected (`cwd1412`) wrappers stay generic; bridge-template formatting failures present the native `DONE` payload as `ERROR`; legacy native `RUN_COMMAND` requires matching wrapper permissions (`permission2`). |
 | `invoke_subagent` / `manage_subagents` / `define_subagent` | `tools143`, `tools144`, `history2`, `subagents148`, `tools149`, `config150`, `config152`, `tools153`, `tools155`, `tools158` | `invoke_subagent` (`InvokeSubagent`) projects to `INVOKE_SUBAGENT` for `inherit`, `share`, and `branch` workspaces, preserving `SubagentSpec.model_option` (`tools153`) and child results. `manage_subagents` stays generic: empty/one-/two-child `list`/`kill` payloads populate `action` and comma-joined IDs/step indices, and payload-free `DONE` keeps `killed_conversation_ids`. `define_subagent` stays generic: payload-free `DONE` (`history2`) and `DefineSubagent` payloads (`tools158`, deriving lowercase `definition` arg and `name` metadata while retaining `description` and `agent_config`). |
@@ -2555,39 +2555,52 @@ The frontmatter forms, the byte-limit rules and the forms that supply no
 metadata are the same as for a numbered read. A sidecar saved without the
 metadata still verifies when the whole conversation omits it.
 
-### Saved file references, subagent stops and browser calls in agy 1.6.3 and desktop 2.43.0
+### Saved file references, failed reads and browser calls in agy 1.6.3 and desktop 2.43.0
 
 `agy` 1.6.3 and Antigravity desktop 2.43.0 no longer put the bytes of an opened
 picture, document, video or sound in the conversation. `read_file` copies the
 file to the conversation's own folder, saves that path in `Media.uri`, and
-leaves `Media.inline_data` explicitly empty. Two agy conversations from 20
+leaves `Media.inline_data` explicitly empty. Two `agy` conversations from 20
 December 2026, before 1.6.2, already had this form.
 
 `media163` presents such a read as a file view and repeats the saved record and
 text, as the ordinary response does. The reader never opens the path, and a
-missing file does not matter. It accepts the 17 types that were captured: BMP,
-GIF, JPEG, PNG, TIFF and WebP pictures; PDF, DOCX and PPTX documents; MP4,
-QuickTime and WebM video; and FLAC, M4A, MP3, Ogg and WAV sound. XLSX keeps its
-own rule (`reads161`).
+missing file does not matter. It accepts every picture, video and sound type,
+because all 16 captured types had the form of their kind. Documents are limited
+to the captured PDF, DOCX, PPTX and ODT. XLSX keeps its own rule (`reads161`).
 
-- The name, source path and size must match the call. A large picture that agy
-  scales down is stored as a JPEG, so its size and type may differ from the file.
+- The name and source address must match the call. The source address is
+  percent-escaped (`my%20shot.png`), unlike the address of the view.
+- The size of a document, video or sound must match the file. A large picture is
+  scaled down before it is stored, sometimes as a JPEG, so its size and type may
+  differ from the file.
 - The last line of the text names the type and the window, such as
   `(StartPage=2, EndPage=3, MediaResolution=medium, ContentLayers=[page_image])`.
   The reader rebuilds that line from the saved record and refuses a difference.
-- The call may add the options of its own media type. A read that fails with
-  such an option shows only the path and the error.
+- The call may add the options of its own kind. The reader keeps them in the call
+  but does not compare them with the window, because `agy` caps them, fills them
+  in, or ignores them when the model has no such window.
+- A read the user approved keeps its grant and request, which must name the same
+  file and step.
 
 The overlay copies `Media.document_content_layers` (19) and its
 `DocumentContentLayer` enum from the
 [agy 1.6.3 snapshot](../artifacts/proto-snapshots/agy-1.6.3-a62a01d46bbc/snapshot.json).
 Both existed before 1.6.3 and were first seen saved here.
 
-`subagentstop163` accepts a `manage_subagents` call to stop one conversation that
-is not a running subagent. The step has only the error, which must name the
-requested ID, and the ordinary response repeats it unchanged. The same profile
-change accepts one `kill_all` that stops two subagents; one and three were
-already accepted.
+`failedread163` presents a failed `read_file` as a file view, whatever the error:
+a missing file, a folder, a file type the model cannot open, or a bad line range.
+The view has the path, each line number the call gave (counted from zero), and
+the skill flag for a `SKILL.md` path. The call may give one line number, both, or
+the options of one kind of media. Earlier rules accepted only the ranges and
+errors seen before, so an ordinary miss, such as `EndLine` without `StartLine`,
+blocked the whole conversation. A read the user denied is presented the same way
+and keeps its request.
+
+`subagentstop163` accepts three `manage_subagents` results. A `kill` that names a
+conversation which is not a running subagent has only an error, which must name
+one of the requested IDs. A `kill_all` may stop two subagents, or none; one and
+three were already accepted.
 
 `desktop243` covers three details that Antigravity desktop 2.43.0 saves for its
 built-in browser and its questions. Each keeps the bounds of `desktop2401`.

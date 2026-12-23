@@ -160,7 +160,7 @@ func commandWaits147(source, historical proto.Message) (proto.Message, error) {
 // mediaReadNamed qualifies.
 func projectMediaRead(step, generic, result, payload protoreflect.Message) (proto.Message, error) {
 	unsupported := errors.New("unsupported media read projection")
-	if !onlyFields(step, fieldSet("type", "status", "metadata", "generic")) ||
+	if !onlyFields(step, fieldSet("type", "status", "metadata", "generic", "permissions", "completed_interactions")) ||
 		statusName(step) != "CORTEX_STEP_STATUS_DONE" || genericToolName(step) != "read_file" ||
 		!onlyFields(result, fieldSet("result", "media", "payload", "step_render_info")) ||
 		!onlyFields(payload, fieldSet("path", "file_num_bytes")) {
@@ -168,7 +168,7 @@ func projectMediaRead(step, generic, result, payload protoreflect.Message) (prot
 	}
 	path := tool143Get(payload, "path").String()
 	arg, present := genericArg(generic, "Path")
-	if !verbatimURIPath(path) || !present || arg != path || skillFileRead146(path) {
+	if !verbatimURIPath(path) || !present || arg != path || skillFileRead146(path) || !readApproval163(step, path) {
 		return nil, unsupported
 	}
 	media := tool143Get(result, "media").List()
@@ -211,7 +211,7 @@ func inlineMediaRead(step, generic, result, payload, item protoreflect.Message, 
 		if !onlyFields(item, fieldSet("mime_type", "inline_data", "intrinsic_metadata", "display_name", "source_uri")) {
 			return false
 		}
-		if f := item.Descriptor().Fields().ByName("source_uri"); item.Has(f) && item.Get(f).String() != "file://"+path {
+		if f := item.Descriptor().Fields().ByName("source_uri"); item.Has(f) && !mediaSourceMatches(item, path) {
 			return false
 		}
 		if f := item.Descriptor().Fields().ByName("display_name"); item.Has(f) && item.Get(f).String() != pathpkg.Base(path) {

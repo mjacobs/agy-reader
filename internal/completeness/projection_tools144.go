@@ -188,7 +188,8 @@ func projectManageSubagents144(step, generic, result, payload protoreflect.Messa
 		return nil, unsupported
 	}
 	action, present := genericArg(generic, "Action")
-	if !present || action != "list" {
+	// kill_all with nothing running names no conversation (agy 1.6.3).
+	if !present || (action != "list" && action != "kill_all") {
 		return nil, unsupported
 	}
 	p := decoded.ProtoReflect()
@@ -196,7 +197,7 @@ func projectManageSubagents144(step, generic, result, payload protoreflect.Messa
 		return nil, unsupported
 	}
 	ids := tool143Get(p, "conversation_ids").List()
-	if ids.Len() != 0 && ids.Len() != 2 {
+	if ids.Len() != 0 && (ids.Len() != 2 || action != "list") {
 		return nil, unsupported
 	}
 	names := make([]string, ids.Len())

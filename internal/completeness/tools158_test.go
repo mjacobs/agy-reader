@@ -89,33 +89,20 @@ func TestTools158RejectsUnqualifiedShapes(t *testing.T) {
 	}
 }
 
-// A missing-file range starting past line one is qualified since
-// agy-reader#yakm (TestDesktopMissingFileReadLines). An end line of one still
-// has no observed presentation.
-func TestTools158MissingFileRangeRefusals(t *testing.T) {
-	for _, retainedResult := range []bool{true, false} {
-		for _, lines := range [][2]int{{1, 1}} {
-			t.Run(fmt.Sprintf("result=%t/lines=%d-%d", retainedResult, lines[0], lines[1]), func(t *testing.T) {
-				raw, shown := tools158Pair(t, "missing-lines")
-				bad := mutateJSON158(t, raw, func(step map[string]any) {
-					for i, name := range []string{"StartLine", "EndLine"} {
-						value := fmt.Sprint(lines[i])
-						setArgument(step, name, value, json.RawMessage(value))
-					}
-					if !retainedResult {
-						delete(step["generic"].(map[string]any), "result")
-					}
-				})
-				s := snapshot1216(t, bad)
-				_, result := s.VerifyResponses([]byte(bad), []byte(shown))
-				if result.State != Unknown || result.Reason != "unsupported failed read_file projection" {
-					t.Errorf("unqualified range: %+v", result)
-				}
-				if _, err := s.OfflineJSON(); err == nil || !strings.Contains(err.Error(), "unsupported failed read_file projection") {
-					t.Errorf("offline export: %v", err)
-				}
-			})
+// A missing-file read of lines 1-1 without any result was not observed. The
+// same read with render information is qualified (TestFailedRead163).
+func TestTools158ResultlessRangeRefused(t *testing.T) {
+	raw, shown := tools158Pair(t, "missing-lines")
+	bad := mutateJSON158(t, raw, func(step map[string]any) {
+		for _, name := range []string{"StartLine", "EndLine"} {
+			setArgument(step, name, "1", json.RawMessage("1"))
 		}
+		delete(step["generic"].(map[string]any), "result")
+	})
+	s := snapshot1216(t, bad)
+	require1216(t, s, bad, shown, Unknown)
+	if _, err := s.OfflineJSON(); err == nil || !strings.Contains(err.Error(), "unsupported failed read_file projection") {
+		t.Errorf("offline export: %v", err)
 	}
 }
 

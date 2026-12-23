@@ -63,9 +63,9 @@ func TestDesktopMissingFileReadLines(t *testing.T) {
 	require1216(t, source, raw, shown, Verified)
 	_, ranged := build(map[string]any{"StartLine": 1}, map[string]any{"startLine": 1})
 	require1216(t, source, raw, ranged, Incomplete)
-	// Another lone start line stays unsupported.
+	// Another lone start line is presented from zero.
 	raw, shown = build(map[string]any{"StartLine": 2}, map[string]any{"startLine": 1})
-	require1216(t, options145Snapshot(t, raw), raw, shown, Unknown)
+	require1216(t, options145Snapshot(t, raw), raw, shown, Verified)
 
 	// A range past line one: zero-based start and end.
 	raw, shown = build(map[string]any{"StartLine": 200, "EndLine": 420}, map[string]any{"startLine": 199, "endLine": 419})
@@ -73,9 +73,9 @@ func TestDesktopMissingFileReadLines(t *testing.T) {
 	require1216(t, source, raw, shown, Verified)
 	_, wrong := build(map[string]any{"StartLine": 200, "EndLine": 420}, map[string]any{"startLine": 200, "endLine": 420})
 	require1216(t, source, raw, wrong, Incomplete)
-	// An end line of one still has no qualified presentation.
+	// Line one alone is presented without a range.
 	raw, shown = build(map[string]any{"StartLine": 1, "EndLine": 1}, map[string]any{})
-	require1216(t, options145Snapshot(t, raw), raw, shown, Unknown)
+	require1216(t, options145Snapshot(t, raw), raw, shown, Verified)
 }
 
 func TestDesktopSkippedChecklistItem(t *testing.T) {

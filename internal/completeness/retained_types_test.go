@@ -26,10 +26,18 @@ func typedArgumentCases(t *testing.T) map[[2]string][2]string {
 	}
 	artifact, artifactShown := createFeedback1526Pair(t)
 	search, searchShown := search1526LiteralPair(t)
+	media := func(c media163Case) [2]string {
+		raw, shown := c.pair(t)
+		return [2]string{raw, shown}
+	}
 	return map[[2]string][2]string{
 		{"define_subagent", "EnableMCPTools"}:      capture("tools158", "define"),
 		{"define_subagent", "EnableSubagentTools"}: capture("tools158", "define"),
 		{"define_subagent", "EnableWriteTools"}:    capture("tools158", "define"),
+		{"read_file", "AudioOptions"}:              media(sound163()),
+		{"read_file", "DocumentOptions"}:           media(document163()),
+		{"read_file", "ImageOptions"}:              media(lowPicture163()),
+		{"read_file", "VideoOptions"}:              media(video163()),
 		{"read_file", "EndLine"}:                   capture("tools158", "inverted-read"),
 		{"read_file", "StartLine"}:                 capture("tools158", "inverted-read"),
 		{"run_command", "BypassSandbox"}:           capture("prompts1525", "approved-command"),

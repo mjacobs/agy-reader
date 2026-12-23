@@ -398,6 +398,13 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 			}
 			return native, nil
 		}
+		if genericToolName(step) == "read_file" && step.Has(f.ByName("completed_interactions")) {
+			native, ok := projectRejectedRead163(step, generic)
+			if !ok {
+				return nil, errors.New("unsupported denied read_file")
+			}
+			return native, nil
+		}
 		converted, err := qualifyResultless(step, generic)
 		if err != nil {
 			return nil, err
@@ -419,6 +426,9 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 	tool := genericToolName(step)
 	if !result.Has(rf.ByName("payload")) {
 		if tool == "read_file" {
+			if native, ok := projectFailedRead163(step, generic, result); ok {
+				return native, nil
+			}
 			if failedRead158Candidate(step) {
 				native, err := projectFailedRead158(step, generic)
 				if err != nil {
@@ -1003,7 +1013,7 @@ func argumentsPresented(generic, native protoreflect.Message) bool {
 // affected. Arguments not listed keep the untyped comparison.
 var typedToolArguments = map[string]map[string]byte{
 	"define_subagent": {"EnableMCPTools": 'b', "EnableSubagentTools": 'b', "EnableWriteTools": 'b'},
-	"read_file":       {"EndLine": 'n', "StartLine": 'n'},
+	"read_file":       {"AudioOptions": 'o', "DocumentOptions": 'o', "EndLine": 'n', "ImageOptions": 'o', "StartLine": 'n', "VideoOptions": 'o'},
 	"run_command":     {"BypassSandbox": 'b', "IsDaemon": 'b', "WaitMsBeforeAsync": 'n'},
 	"run_workflow":    {"WaitMsBeforeAsync": 'n'},
 	"schedule":        {"DurationSeconds": 'n', "IsDaemon": 'b'},

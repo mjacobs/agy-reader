@@ -280,6 +280,8 @@ func TestDesktop236TimerAndSubagents(t *testing.T) {
 			map[string]any{"action": "kill_all", "conversationIds": []string{"one", "two", "three"},
 				"subagents": []map[string]string{{"conversationId": "one"}, {"conversationId": "two"}, {"conversationId": "three"}}},
 			map[string]string{"action": "kill_all", "conversation_ids": "one,two,three", "killed_conversation_ids": `["one","two","three"]`}},
+		{"kill all with none running", "manage_subagents", "ManageSubagents", "No active subagents to kill.", "action",
+			map[string]any{"Action": "kill_all"}, map[string]any{"action": "kill_all"}, map[string]string{"action": "kill_all"}},
 		{"kill all two children", "manage_subagents", "ManageSubagents", "Stopped two children", "killed_conversation_ids",
 			map[string]any{"Action": "kill_all"},
 			map[string]any{"action": "kill_all", "conversationIds": []string{"one", "two"},

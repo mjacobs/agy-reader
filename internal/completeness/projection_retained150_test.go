@@ -468,7 +468,8 @@ func TestBgCancel150Presentation(t *testing.T) {
 }
 
 // Each source edit of the accepted failed read is refused: an unknown extra
-// field, a changed status and a changed argument set.
+// field, a changed status and a changed argument set. Other line ranges and
+// errors are qualified since agy 1.6.3 (TestFailedRead163).
 func TestReadLines150Refusals(t *testing.T) {
 	const reason = "unsupported failed read_file projection"
 	c := readlines150Case
@@ -486,25 +487,11 @@ func TestReadLines150Refusals(t *testing.T) {
 		// A changed status.
 		{"status canceled", func(s map[string]any) { s["status"] = "CORTEX_STEP_STATUS_CANCELED" }},
 		// A changed argument set.
-		{"no EndLine", func(s map[string]any) { deleteArgument(s, "EndLine") }},
-		{"no StartLine", func(s map[string]any) { deleteArgument(s, "StartLine") }},
 		{"StartLine 0", func(s map[string]any) { setArgument(s, "StartLine", "0", json.RawMessage(`0`)) }},
 		{"EndLine before StartLine", func(s map[string]any) {
 			setArgument(s, "StartLine", "90", json.RawMessage(`90`))
 		}},
 		{"non-canonical line", func(s map[string]any) { setArgument(s, "EndLine", "080", json.RawMessage(`80`)) }},
-		// Line ranges and errors never observed with this shape.
-		{"StartLine 2", func(s map[string]any) { setArgument(s, "StartLine", "2", json.RawMessage(`2`)) }},
-		{"lines 5-5", func(s map[string]any) {
-			setArgument(s, "StartLine", "5", json.RawMessage(`5`))
-			setArgument(s, "EndLine", "5", json.RawMessage(`5`))
-		}},
-		{"lines 100-200", func(s map[string]any) {
-			setArgument(s, "StartLine", "100", json.RawMessage(`100`))
-			setArgument(s, "EndLine", "200", json.RawMessage(`200`))
-		}},
-		{"lines 1-1", func(s map[string]any) { setArgument(s, "EndLine", "1", json.RawMessage(`1`)) }},
-		{"another error", func(s map[string]any) { setError(s, "permission denied") }},
 		{"retained call differs", func(s map[string]any) {
 			call := obj(s, "metadata", "toolCall")
 			call["argumentsJson"] = strings.Replace(call["argumentsJson"].(string), `"EndLine":80`, `"EndLine":81`, 1)
@@ -527,9 +514,8 @@ func TestReadLines150Refusals(t *testing.T) {
 }
 
 // The lines are presented zero-based: end line 80 as 79 and start line 1 as
-// absent. Another presented range does not verify, and a call from line 2,
-// never observed with this shape, is refused even when presented as the
-// hook-denied read's mapping would present it.
+// absent. Another presented range does not verify. A call from line 2 is
+// presented from line 1, as agy 1.6.3 does.
 func TestReadLines150Presentation(t *testing.T) {
 	c := readlines150Case
 	full, shown := c.load(t)
@@ -563,9 +549,7 @@ func TestReadLines150Presentation(t *testing.T) {
 			call["argumentsJson"] = string(b)
 		})
 		s := snapshot1216(t, fromTwo)
-		if _, r := s.VerifyResponses([]byte(fromTwo), []byte(shownFromTwo)); r.State != Unknown || r.Reason != "unsupported failed read_file projection" {
-			t.Fatalf("got %+v, want unknown: unsupported failed read_file projection", r)
-		}
+		require1216(t, s, fromTwo, shownFromTwo, Verified)
 	})
 }
 

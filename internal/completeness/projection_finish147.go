@@ -50,17 +50,13 @@ func projectFinish147(step, generic, result, payload protoreflect.Message) (prot
 // zero-based range every VIEW_FILE built from a call's arguments uses
 // (zeroBasedLineArgs). Another start line, an end line of 1, or another error
 // with a line range stays unsupported.
-//
-// A read that names one media option instead (media163) fails the same way when
-// the model cannot open the file type. The view omits the option, which the
-// retained call keeps.
 func projectFailedRead149(step, generic, result protoreflect.Message) (proto.Message, error) {
 	unsupported := errors.New("unsupported failed read_file projection")
 	if !onlyFields(step, fieldSet("type", "status", "metadata", "error", "generic")) ||
 		genericToolName(step) != "read_file" || statusName(step) != "CORTEX_STEP_STATUS_ERROR" ||
 		!onlyFields(result, fieldSet("step_render_info")) ||
 		!result.Has(result.Descriptor().Fields().ByName("step_render_info")) ||
-		(!genericArgsAllowed(generic, "Path", "StartLine", "EndLine") && !mediaOptionOnly163(generic)) || !argumentsPresented(generic, step) {
+		!genericArgsAllowed(generic, "Path", "StartLine", "EndLine") || !argumentsPresented(generic, step) {
 		return nil, unsupported
 	}
 	start, end, ok := zeroBasedLineArgs(generic)

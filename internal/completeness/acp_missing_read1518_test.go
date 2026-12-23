@@ -74,14 +74,14 @@ func TestACPMissingRead1518Refusals(t *testing.T) {
 	}
 	t.Run("matched extra argument", func(t *testing.T) {
 		bad := mutateJSON158(t, raw, func(step map[string]any) {
-			step["generic"].(map[string]any)["args"].(map[string]any)["StartLine"] = "1"
+			step["generic"].(map[string]any)["args"].(map[string]any)["ByteOffset"] = "1"
 			call := step["metadata"].(map[string]any)["toolCall"].(map[string]any)
-			call["argumentsJson"] = `{"Path":"/fixture/input.txt","StartLine":1}`
+			call["argumentsJson"] = `{"ByteOffset":1,"Path":"/fixture/input.txt"}`
 		})
 		s := snapshot1216(t, bad)
 		require1216(t, s, bad, shown, Unknown)
 		if _, err := s.OfflineJSON(); err == nil {
-			t.Fatal("exported unsupported ACP read range")
+			t.Fatal("exported unsupported ACP read offset")
 		}
 	})
 	for _, tc := range []struct{ name, old, changed string }{
