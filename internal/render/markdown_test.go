@@ -871,6 +871,7 @@ func TestFailedReadShowsRequestedLines(t *testing.T) {
 		{`{\"StartLine\":3,\"EndLine\":9}`, `,"startLine":2,"endLine":8`, "a.txt) (Lines 3-9)\n"},
 		{`{\"StartLine\":2,\"EndLine\":1}`, `,"startLine":1`, "a.txt) (Lines 2-1)\n"},
 		{`{\"StartLine\":1,\"EndLine\":1}`, ``, "a.txt) (Lines 1-1)\n"},
+		{`{\"EndLine\":1}`, ``, "a.txt) (Lines 1-1)\n"},
 		{`{}`, ``, "a.txt)\n"},
 	} {
 		var traj daemon.Trajectory

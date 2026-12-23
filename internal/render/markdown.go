@@ -261,7 +261,7 @@ func renderStep(buf *bytes.Buffer, num int, s daemon.Step, hasChild bool, compac
 					} else if vf.StartLine > 0 {
 						fmt.Fprintf(buf, " (From line %d)", start)
 					}
-				} else if vf.NumLines > 0 || vf.StartLine > 0 || vf.EndLine > 0 || (s.Error != nil && start == 1 && end == 1) {
+				} else if vf.NumLines > 0 || vf.StartLine > 0 || vf.EndLine > 0 || (s.Error != nil && end == 1) {
 					fmt.Fprintf(buf, " (Lines %d-%d)", vf.StartLine+1, vf.EndLine+1)
 				}
 				buf.WriteByte('\n')
@@ -437,8 +437,8 @@ func renderAttachments(buf *bytes.Buffer, title string, media []daemon.Media) {
 }
 
 // requestedLines returns the line numbers a read_file call asked for, zero for
-// each one it left out. A failed read can omit both endpoints from its view when
-// the call asked for line one only.
+// each one it left out. A failed read omits both endpoints from its view when the
+// call asked for line one only.
 func requestedLines(step daemon.Step) (start, end int) {
 	if step.Metadata.ToolCall == nil || step.Metadata.ToolCall.Name != "read_file" {
 		return 0, 0

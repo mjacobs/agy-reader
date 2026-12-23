@@ -180,14 +180,18 @@ func projectFailedRead163(step, generic, result protoreflect.Message) (proto.Mes
 	return failedReadView163(step, generic)
 }
 
-// renderedFile163 reports whether every file the render information names is
-// the one at path. The view drops that information, so a disagreement would be
-// lost.
+// renderedFile163 reports whether the render information of a failed read holds
+// nothing but the title naming the file at path. The view drops that
+// information, so anything else in it would be lost.
 func renderedFile163(result protoreflect.Message, path string) bool {
-	parts := tool143Get(tool143Get(result, "step_render_info").Message(), "title_parts").List()
+	render := tool143Get(result, "step_render_info").Message()
+	parts := tool143Get(render, "title_parts").List()
+	if !onlyFields(render, fieldSet("title_prefix", "icon", "aggregation_key", "title_parts")) {
+		return false
+	}
 	for i := range parts.Len() {
-		uri := tool143Get(tool143Get(parts.Get(i).Message(), "file").Message(), "uri").String()
-		if uri != "" && !fileAddress163(uri, path) {
+		part := parts.Get(i).Message()
+		if !onlyFields(part, fieldSet("file")) || !fileAddress163(tool143Get(tool143Get(part, "file").Message(), "uri").String(), path) {
 			return false
 		}
 	}

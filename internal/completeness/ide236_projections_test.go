@@ -299,6 +299,11 @@ func TestDesktop236TimerAndSubagents(t *testing.T) {
 			require1216(t, source, raw, desktopTrajectory236(t, step), Verified)
 			delete(tc.presentedMetadata, tc.changedKey)
 			require1216(t, source, raw, desktopTrajectory236(t, step), Incomplete)
+			if ids, _ := tc.payload["conversationIds"].([]string); len(ids) > 1 {
+				// Only the built-in tool was seen stopping several children.
+				bad := mutateJSON158(t, raw, func(step map[string]any) { delete(step["metadata"].(map[string]any), "toolSource") })
+				require1216(t, options145Snapshot(t, bad), bad, bad, Unknown)
+			}
 		})
 	}
 }

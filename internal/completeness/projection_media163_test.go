@@ -106,6 +106,11 @@ func TestReferencedMedia163(t *testing.T) {
 	scaled.mime, scaled.fileBytes = "image/jpeg", 5000
 	flat := picture163()
 	flat.fileBytes = 40 // scaled down, still a PNG, and larger than the plain file
+	scaledJPEG := scaled
+	scaledJPEG.file, scaledJPEG.named = "a.jpg", "image/jpeg (MediaResolution=high)"
+	onePage := document163()
+	onePage.note, onePage.options = "Showing page 2.\n", map[string]any{"StartPage": 2, "EndPage": 2}
+	onePage.named, onePage.media = "application/pdf (StartPage=2, EndPage=2)", map[string]any{"startPage": 1, "endPage": 2}
 	animation := scaled
 	animation.file, animation.named = "a.gif", "image/gif (MediaResolution=high)"
 	spaced := picture163()
@@ -126,7 +131,7 @@ func TestReferencedMedia163(t *testing.T) {
 		"documentContentLayers": []string{"DOCUMENT_CONTENT_LAYER_PAGE_IMAGE"}}
 	for name, c := range map[string]media163Case{
 		"picture": picture163(), "picture at low resolution": lowPicture163(), "sound window": sound163(), "bitmap": bitmap,
-		"scaled picture": scaled, "scaled WebP": scaledWebP, "scaled PNG": flat, "scaled GIF": animation,
+		"scaled picture": scaled, "scaled WebP": scaledWebP, "scaled PNG": flat, "scaled JPEG": scaledJPEG, "one page": onePage, "scaled GIF": animation,
 		"escaped name": spaced, "plain name": plain, "capped pages": capped, "capped video": slow,
 		"page range": document163(), "ignored page range": ignored,
 		"default pages": {file: "a.docx", mime: docx163, note: pages163, media: layers,
@@ -167,6 +172,7 @@ func TestReferencedMedia163Refused(t *testing.T) {
 		"unknown kind":          {picture163(), `"mimeType":"image/png"`, `"mimeType":"application/x-other"`},
 		"no picture size":       {picture163(), `"sizeBytes":"100"`, `"sizeBytes":"0"`},
 		"other resolution":      {picture163(), `"MEDIA_RESOLUTION_HIGH"`, `"MEDIA_RESOLUTION_LOW"`},
+		"hash of absent data":   {picture163(), `"sizeBytes":"100"`, `"sha256":"00","sizeBytes":"100"`},
 		"unshown resolution":    {picture163(), `,"mediaResolution":"MEDIA_RESOLUTION_HIGH"`, ``},
 		"pages on a picture":    {picture163(), `"mimeType"`, `"startPage":0,"endPage":1,"mimeType"`},
 		"description":           {picture163(), `"mimeType"`, `"description":"x","mimeType"`},
@@ -186,6 +192,24 @@ func TestReferencedMedia163Refused(t *testing.T) {
 			require1216(t, snapshot1216(t, bad), bad, other, Unknown)
 		})
 	}
+	t.Run("saved options differ from the call", func(t *testing.T) {
+		raw, shown := document163().pair(t)
+		bad := replace1216(t, raw, `"DocumentOptions":"{\"EndPage\":3,\"StartPage\":2}"`, `"DocumentOptions":"{\"EndPage\":9,\"StartPage\":2}"`)
+		require1216(t, snapshot1216(t, bad), bad, shown, Unknown)
+	})
+	t.Run("backwards pages", func(t *testing.T) {
+		c := document163()
+		c.media["startPage"], c.media["endPage"] = 3, 2
+		c.named = "application/pdf (StartPage=4, EndPage=2, MediaResolution=medium, ContentLayers=[page_image,page_text])"
+		raw, shown := c.pair(t)
+		require1216(t, snapshot1216(t, raw), raw, shown, Unknown)
+	})
+	t.Run("too many first lines", func(t *testing.T) {
+		c := document163()
+		c.note = strings.Repeat(c.note, 3)
+		raw, shown := c.pair(t)
+		require1216(t, snapshot1216(t, raw), raw, shown, Unknown)
+	})
 	t.Run("option of another type", func(t *testing.T) {
 		c := picture163()
 		c.option, c.options = "VideoOptions", map[string]any{"MediaResolution": "high"}
@@ -208,7 +232,15 @@ func TestFailedSubagentStop163(t *testing.T) {
 	// The error names the first of several that is not running.
 	two := strings.NewReplacer(`[\"child-1\"]`, `[\"child-2\",\"child-1\"]`).Replace(stop163)
 	requireOfflineMatchesRPC(t, snapshot1216(t, two), two, two)
+	// A hook result stays on the step, which both responses repeat in full.
+	hooked := replace1216(t, stop163, `"toolSource":`, `"preToolHookResults":[{"decision":"allow"}],"toolSource":`)
+	h := snapshot1216(t, hooked)
+	requireOfflineMatchesRPC(t, h, hooked, hooked)
+	options145RequireBoth(t, h, hooked, stop163)
+	other := strings.NewReplacer(`\"Action\":\"kill\"`, `\"Action\":\"stop\"`, `"Action":"kill"`, `"Action":"stop"`).Replace(stop163)
+	require1216(t, snapshot1216(t, other), other, other, Unknown)
 	for name, change := range map[string][2]string{
+		"never ran":      {`{"updatedStatus":"CORTEX_STEP_STATUS_RUNNING"},`, ``},
 		"other error":    {`"fullError":"conversation \"child-1\" is not`, `"fullError":"conversation \"child-1\" is now`},
 		"other id":       {`"ConversationIds":"[\"child-1\"]"`, `"ConversationIds":"[\"child-2\"]"`},
 		"other action":   {`"Action":"kill"`, `"Action":"stop"`},
@@ -285,6 +317,16 @@ func TestFailedRead163(t *testing.T) {
 			}
 		})
 	}
+	t.Run("other render information", func(t *testing.T) {
+		raw, shown := build(folder, "path is a directory, not a file", nil, nil)
+		for _, extra := range []string{`"contentBlocks":[{"markdown":"note"}]`, `"titleParts":[{"file":{"uri":"file:///fixture/other"}}]`, `"titleParts":[{"text":"note"}]`} {
+			bad := replace1216(t, raw, `"titlePrefix":"Analyzing"`, `"titlePrefix":"Analyzing",`+extra)
+			if _, ok := projectFailedRead163Of(t, bad); ok {
+				t.Errorf("dropped %s", extra)
+			}
+		}
+		requireOfflineMatchesRPC(t, snapshot1216(t, raw), raw, shown)
+	})
 	for name, tc := range map[string]struct {
 		failure string
 		args    m
@@ -364,5 +406,29 @@ func TestPromptedRead163(t *testing.T) {
 				t.Error("accepted a prompt without its request")
 			}
 		})
+	}
+}
+
+// projectFailedRead163Of applies the rule alone. Older rules may still accept
+// the same step without a permission record.
+func projectFailedRead163Of(t *testing.T, raw string) (string, bool) {
+	t.Helper()
+	step := tool143Get(trajectory1216(t, raw).ProtoReflect(), "steps").List().Get(0).Message()
+	generic := tool143Get(step, "generic").Message()
+	out, ok := projectFailedRead163(step, generic, tool143Get(generic, "result").Message())
+	if !ok {
+		return "", false
+	}
+	return string(out.ProtoReflect().Descriptor().FullName()), true
+}
+
+// An approved read refuses extra saved output, which its view would lose.
+func TestApprovedFailedReadKeepsOutput163(t *testing.T) {
+	raw, shown := acpMissingRead1518Pair(t)
+	bad := replace1216(t, raw, `"stepRenderInfo":{`, `"stepRenderInfo":{"contentBlocks":[{"markdown":"note"}],`)
+	s := snapshot1216(t, bad)
+	require1216(t, s, bad, shown, Unknown)
+	if _, err := s.OfflineJSON(); err == nil {
+		t.Fatal("exported an approved read without its saved output")
 	}
 }
