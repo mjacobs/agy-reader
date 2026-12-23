@@ -4,6 +4,12 @@
 
 ### Added
 
+- Sync and export conversations from agy 1.6.3 and Antigravity desktop 2.43.0 in
+  which the agent opened a picture, PDF, Word or PowerPoint file, video or
+  sound. Both now save a file path in place of the content, and the reader
+  refused the whole conversation. The transcript keeps the path, not a copy of
+  the file. See [agy 1.6.3 compatibility](docs/compatibility/agy-1.6.3.md) and
+  [Antigravity desktop 2.43.0 compatibility](docs/compatibility/antigravity-2.43.0.md).
 - Sync and export agy 1.6.2 conversations. agy 1.6.2 saves two new settings in
   every conversation, and the reader refused all of them. It also accepts the
   edits agy 1.6.2 rejects for leaving out the replacement text. See
@@ -34,6 +40,8 @@
 
 ### Fixed
 
+- Conversations sync again after the agent tried to stop a subagent that was not
+  running, or stopped two subagents at once.
 - Conversations in which agy 1.6.1 or later read a skill file sync again. These
   releases save the file without line numbers, and the reader looked for the
   numbers to find the skill's name and description.

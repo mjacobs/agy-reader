@@ -1304,6 +1304,11 @@ func qualifyResultless(step, generic protoreflect.Message) (proto.Message, error
 		return projectDeniedRead1412(step, generic)
 	case "manage_task":
 		return nil, qualifyFailedManageTask1412(step, generic)
+	case "manage_subagents":
+		if !qualifyFailedSubagentStop163(step, generic) {
+			return nil, errors.New("unsupported failed manage_subagents call")
+		}
+		return nil, nil
 	case "generate_image":
 		args = []string{"AspectRatio", "ImageName", "Prompt"}
 	case "view_file":

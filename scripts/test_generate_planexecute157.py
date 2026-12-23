@@ -28,6 +28,7 @@ if descriptor_pb2 is not None:
     import generate_config160
     import generate_reads161
     import generate_config162
+    import generate_media163
     import generate_messages1519
     import generate_features1513
     import generate_refs1511
@@ -46,7 +47,7 @@ def strip_planexecute(bundle):
 def strip_tools158(bundle):
     common = generator.helpers.one(bundle.file, generate_features1513.COMMON)
     if any(m.name == "CliSettings" for m in common.message_type):
-        bundle = generate_messages1519.strip(generate_ide236.strip(generate_safety1523.strip(generate_scope1524.strip(generate_media1524.strip(generate_conversion1525.strip(generate_desktop2401.strip(generate_sources1532.strip(generate_config160.strip(generate_reads161.strip(generate_config162.strip(bundle)))))))))))
+        bundle = generate_messages1519.strip(generate_ide236.strip(generate_safety1523.strip(generate_scope1524.strip(generate_media1524.strip(generate_conversion1525.strip(generate_desktop2401.strip(generate_sources1532.strip(generate_config160.strip(generate_reads161.strip(generate_config162.strip(generate_media163.strip(bundle))))))))))))
         bundle = generate_search1518.strip(bundle)
         bundle = generate_config1517.strip(generate_subagents1518.strip(bundle))
         bundle = generate_snapshot1515.strip(generate_steps1516.strip(bundle))

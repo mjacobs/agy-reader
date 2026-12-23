@@ -24,7 +24,9 @@ func projectManageSubagents148(step, generic, result, payload protoreflect.Messa
 	}
 	ids, states := tool143Get(payload, "conversation_ids").List(), tool143Get(payload, "subagents").List()
 	// The 1.5.12 list captures include active step indices and up to 15 children.
-	desktopMultiKill := (action == "kill_all" || action == "kill") && ids.Len() == 3 && historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN")
+	// Antigravity desktop 2.42.0 also stopped two children with one kill_all.
+	desktopMultiKill := (((action == "kill_all" || action == "kill") && ids.Len() == 3) || (action == "kill_all" && ids.Len() == 2)) &&
+		historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN")
 	if (ids.Len() == 0 || (action != "list" && ids.Len() > 2 && !desktopMultiKill)) || states.Len() != ids.Len() {
 		return nil, unsupported
 	}

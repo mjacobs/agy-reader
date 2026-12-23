@@ -280,6 +280,11 @@ func TestDesktop236TimerAndSubagents(t *testing.T) {
 			map[string]any{"action": "kill_all", "conversationIds": []string{"one", "two", "three"},
 				"subagents": []map[string]string{{"conversationId": "one"}, {"conversationId": "two"}, {"conversationId": "three"}}},
 			map[string]string{"action": "kill_all", "conversation_ids": "one,two,three", "killed_conversation_ids": `["one","two","three"]`}},
+		{"kill all two children", "manage_subagents", "ManageSubagents", "Stopped two children", "killed_conversation_ids",
+			map[string]any{"Action": "kill_all"},
+			map[string]any{"action": "kill_all", "conversationIds": []string{"one", "two"},
+				"subagents": []map[string]string{{"conversationId": "one"}, {"conversationId": "two"}}},
+			map[string]string{"action": "kill_all", "conversation_ids": "one,two", "killed_conversation_ids": `["one","two"]`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			step, generic := desktopTool236(t, tc.tool, "DONE", tc.args, "PENDING", "RUNNING", "DONE")

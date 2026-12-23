@@ -13,6 +13,7 @@ if descriptor_pb2 is not None:
     import generate_config160
     import generate_reads161
     import generate_config162
+    import generate_media163
 
 CLI = REPO / "artifacts/proto-snapshots/agy-1.5.31-e7d3e36a732a/closure.protoset"
 
@@ -20,9 +21,9 @@ CLI = REPO / "artifacts/proto-snapshots/agy-1.5.31-e7d3e36a732a/closure.protoset
 @unittest.skipIf(descriptor_pb2 is None, "google.protobuf is not installed")
 class Desktop2401(unittest.TestCase):
     def test_declarations_match_the_releases(self):
-        production = generate_sources1532.strip(generate_config160.strip(generate_reads161.strip(generate_config162.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz")))))
+        production = generate_sources1532.strip(generate_config160.strip(generate_reads161.strip(generate_config162.strip(generate_media163.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz"))))))
         current = snapshots.schema_model(production)
-        stripped = generator.strip(generate_sources1532.strip(generate_config160.strip(generate_reads161.strip(generate_config162.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz"))))))
+        stripped = generator.strip(generate_sources1532.strip(generate_config160.strip(generate_reads161.strip(generate_config162.strip(generate_media163.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz")))))))
         previous = snapshots.schema_model(stripped)
         desktop = snapshots.schema_model(snapshots.load_set(generator.SNAPSHOT))
         cli = snapshots.schema_model(snapshots.load_set(CLI))

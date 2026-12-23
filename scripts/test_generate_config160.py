@@ -11,14 +11,15 @@ if descriptor_pb2 is not None:
     import generate_config160 as generator
     import generate_reads161
     import generate_config162
+    import generate_media163
 
 
 @unittest.skipIf(descriptor_pb2 is None, "google.protobuf is not installed")
 class Config160(unittest.TestCase):
     def test_declarations_match_the_release(self):
-        production = generate_reads161.strip(generate_config162.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz")))
+        production = generate_reads161.strip(generate_config162.strip(generate_media163.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz"))))
         current = snapshots.schema_model(production)
-        stripped = generator.strip(generate_reads161.strip(generate_config162.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz"))))
+        stripped = generator.strip(generate_reads161.strip(generate_config162.strip(generate_media163.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz")))))
         previous = snapshots.schema_model(stripped)
         release = snapshots.schema_model(snapshots.load_set(generator.SNAPSHOT))
 

@@ -60,6 +60,7 @@ EXPECTED_MODULES = (
     "generate_config160",
     "generate_reads161",
     "generate_config162",
+    "generate_media163",
 )
 
 

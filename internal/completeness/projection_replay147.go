@@ -153,6 +153,7 @@ func commandWaits147(source, historical proto.Message) (proto.Message, error) {
 
 // Frozen captures contain single inline JPEG, PNG, WebP and PDF reads. agy
 // 1.5.31 and Antigravity desktop 2.40.1 also keep BMP and MP4 reads unchanged.
+// Newer releases save a file reference instead (referencedMediaRead163).
 // All bytes and MIME metadata are copied from the persisted result;
 // no filesystem lookup or payload omission can satisfy this rule.
 // The result text names the type of the stored media, except for the one pair
@@ -179,7 +180,8 @@ func projectMediaRead(step, generic, result, payload protoreflect.Message) (prot
 		if !spreadsheetRead161(step, generic, result, payload, item, path) {
 			return nil, unsupported
 		}
-	} else if !genericArgsAllowed(generic, "Path") || !inlineMediaRead(step, generic, result, payload, item, path) {
+	} else if (!genericArgsAllowed(generic, "Path") || !inlineMediaRead(step, generic, result, payload, item, path)) &&
+		!referencedMediaRead163(step, generic, result, payload, item, path) {
 		return nil, unsupported
 	}
 	out := proto.Clone(step.Interface())
