@@ -31,6 +31,8 @@ type archiveFixture struct {
 	// onLive, if set, runs whenever the live daemon is asked for the
 	// conversation that is about to be archived.
 	onLive func()
+	// workDir, if set, replaces the directory the verifier works in.
+	workDir string
 }
 
 func newArchiveFixture(t *testing.T) *archiveFixture {
@@ -271,6 +273,9 @@ func (f *archiveFixture) backedUp(t *testing.T) (prepared *preparedCopy, export 
 	t.Helper()
 	isolated := newPayloadDaemon(t, completePayload("current"))
 	verifier := readyVerifier(t, isolated.URL)
+	if f.workDir != "" {
+		verifier.config.Directory = f.workDir
+	}
 	prepared, err := prepareCopy(t.Context(), verifier.config, f.s)
 	if err != nil {
 		t.Fatalf("prepareCopy: %v", err)

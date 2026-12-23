@@ -143,11 +143,8 @@ func openWAL(path string) (*openedFile, error) {
 // of the open files, together with each write-ahead log that may hold committed
 // content for it. When more than one reading is possible they must agree: a log
 // that is not beside the archived database can hold a newer reply, or pages that
-// are older than the database.
+// are older than the database. The caller has checked that a is located.
 func (p *preparedCopy) readArchivedWAL(ctx context.Context, a *archivedState) (*completeness.Snapshot, error) {
-	if !a.located {
-		return nil, errors.New("persisted WAL source is not in archive")
-	}
 	var strays []*openedFile
 	if !a.left.empty() && !a.left.isFile(a.moved) {
 		strays = append(strays, a.left)

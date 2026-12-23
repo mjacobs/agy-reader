@@ -91,6 +91,8 @@ type preparedCopy struct {
 	origInfo    os.FileInfo
 	origHdr     [100]byte
 	origWAL     *os.File
+	// evidence is nil when the backup cannot be tied to exact file contents.
+	evidence *backupEvidence
 }
 
 func (p *preparedCopy) close() {
@@ -148,9 +150,17 @@ func prepareCopy(ctx context.Context, config verifierConfig, source discovery.Se
 	copySession := source
 	copySession.PBPath = filepath.Join(conversations, filepath.Base(source.PBPath))
 	p.copySession = copySession
+	evidence, evidenceErr := p.recordSource(ctx)
 	if err := backupConversation(ctx, source.PBPath, copySession.PBPath); err != nil {
 		p.close()
 		return nil, fmt.Errorf("back up conversation: %w", err)
+	}
+	// SQLite opened the source by its path; the record is of the open files.
+	if backedUp, err := os.Stat(source.PBPath); evidenceErr == nil && err == nil && os.SameFile(backedUp, origInfo) {
+		// A backup that cannot be read is refused when it is verified.
+		if evidence.snapshot, err = completeness.ReadSyncSnapshot(ctx, copySession.PBPath); err == nil {
+			p.evidence = evidence
+		}
 	}
 	return p, nil
 }
@@ -242,11 +252,17 @@ func (p *preparedCopy) snapshotForArchivedSource(ctx context.Context) (*complete
 }
 
 func (p *preparedCopy) readArchivedSource(ctx context.Context, state *archivedState) (*completeness.Snapshot, error) {
-	if isWALHeader(p.origHdr) || isWALHeader(state.header) || state.left != nil || state.moved != nil || state.captured != nil {
-		return p.readArchivedWAL(ctx, state)
+	usesWAL := isWALHeader(p.origHdr) || isWALHeader(state.header) || state.left != nil || state.moved != nil || state.captured != nil
+	if usesWAL && !state.located {
+		return nil, errors.New("persisted WAL source is not in archive")
 	}
-	if sameStat(state.main.info, p.origInfo) && state.header == p.origHdr {
-		return completeness.ReadSyncSnapshot(ctx, p.copySession.PBPath)
+	if same, err := p.evidence.matches(ctx, state); err != nil {
+		return nil, fmt.Errorf("compare archived source with its backup: %w", err)
+	} else if same {
+		return p.evidence.snapshot, nil
+	}
+	if usesWAL {
+		return p.readArchivedWAL(ctx, state)
 	}
 	// The source inode changed before/during archive (for example, a new turn
 	// written and closed). Re-read the open inode so stale backups fail
