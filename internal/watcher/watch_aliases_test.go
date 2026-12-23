@@ -527,8 +527,10 @@ func TestRunLoopRetargetedAliasDeleteEdgeCases(t *testing.T) {
 		symlinkT(t, storeB, alias)
 		waitForSync(t, storeB, "bbb")
 
-		// Remove direct path first, then delete the retargeted alias.
-		if err := os.RemoveAll(storeA); err != nil {
+		// Take the direct path away first, then delete the retargeted alias.
+		// Rename the store, because the watch can create its lock file again while
+		// os.RemoveAll runs, which then fails with "directory not empty".
+		if err := os.Rename(storeA, storeA+"-gone"); err != nil {
 			t.Fatal(err)
 		}
 		remove(t, alias)
