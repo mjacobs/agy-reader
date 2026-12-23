@@ -123,8 +123,9 @@ func wantFile(t *testing.T, got attachmentLink, label, host, path string) {
 	}
 }
 
-// agy writes a file: location as "file://" plus the path with nothing escaped,
-// so each of these names is literal and the link must open the saved file.
+// Each of these locations is "file://" plus the path with nothing escaped, so
+// the name is literal and the link must open the saved file. Only the display
+// name tells a literal "%20" in a source location from an escaped space.
 func TestMarkdownAttachmentFileURLOpensSavedFile(t *testing.T) {
 	for _, tc := range []struct{ name, scheme, file string }{
 		{"hash", "file://", "a#b.png"},
@@ -144,7 +145,7 @@ func TestMarkdownAttachmentFileURLOpensSavedFile(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, field := range []struct{ key, line string }{{"uri", "Stored Media"}, {"sourceUri", "Source File"}} {
-				for _, got := range attachmentLinks(t, map[string]string{field.key: tc.scheme + path}, field.line) {
+				for _, got := range attachmentLinks(t, map[string]string{field.key: tc.scheme + path, "displayName": filepath.Base(path)}, field.line) {
 					wantFile(t, got, filepath.Base(path), "", path)
 					if _, err := os.Stat(got.dest.Path); err != nil {
 						t.Errorf("%s: link misses the saved file: %v", got.reader, err)
@@ -160,6 +161,41 @@ func TestMarkdownAttachmentSourceFileWithReferenceInFolder(t *testing.T) {
 	media := map[string]string{"uri": "/fixture/copy.png", "sourceUri": "file:///fixture/notes&#38;/photo.png"}
 	for _, got := range attachmentLinks(t, media, "Source File") {
 		wantFile(t, got, "photo.png", "", "/fixture/notes&#38;/photo.png")
+	}
+}
+
+// Some file: locations are saved percent-escaped (agy-reader#hhvv). The same
+// text can also be a literal name, so each case says which reading applies.
+func TestMarkdownAttachmentEscapedFileURL(t *testing.T) {
+	const source, stored = "Source File", "Stored Media"
+	for _, tc := range []struct{ name, line, uri, display, host, path string }{
+		{"display name is decoded", source, "file:///fixture/my%20shot.png", "my shot.png", "", "/fixture/my shot.png"},
+		{"display name is literal", source, "file:///fixture/my%20shot.png", "my%20shot.png", "", "/fixture/my%20shot.png"},
+		{"escaped percent", source, "file:///fixture/my%2520shot.png", "my%20shot.png", "", "/fixture/my%20shot.png"},
+		{"accent, hash and folder", source, "file:///my%20dir/caf%C3%A9%231.png", "café#1.png", "", "/my dir/café#1.png"},
+		{"source without display name", source, "file:///fixture/my%20shot.png", "", "", "/fixture/my shot.png"},
+		{"source with unrelated display name", source, "file:///fixture/my%20shot.png", "other.png", "", "/fixture/my shot.png"},
+		{"source with escaped folder only", source, "file:///my%20dir/shot.png", "shot.png", "", "/my dir/shot.png"},
+		{"stored with display name", stored, "file:///fixture/my%20shot.png", "my shot.png", "", "/fixture/my shot.png"},
+		{"stored without display name", stored, "file:///fixture/my%20shot.png", "", "", "/fixture/my%20shot.png"},
+		{"source with raw space", source, "file:///my dir/a%20b.png", "", "", "/my dir/a%20b.png"},
+		{"source with raw accent", source, "file:///fixture/é%20b.png", "", "", "/fixture/é%20b.png"},
+		{"source with raw hash", source, "file:///fixture/a%20b#1.png", "", "", "/fixture/a%20b#1.png"},
+		{"source with lone percent", source, "file:///fixture/a%20b%zz.png", "", "", "/fixture/a%20b%zz.png"},
+		{"source with escaped slash", source, "file:///fixture/a%2Fb.png", "", "", "/fixture/a%2Fb.png"},
+		{"localhost source", source, "file://localhost/fixture/scan%20copy.png", "", "localhost", "/fixture/scan copy.png"},
+		{"localhost stored", stored, "file://LOCALHOST/fixture/scan%20copy.png", "", "LOCALHOST", "/fixture/scan copy.png"},
+		{"bare path", source, "/fixture/my%20shot.png", "my shot.png", "", "/fixture/my%20shot.png"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			media := map[string]string{"uri": "/fixture/copy.png", "sourceUri": tc.uri, "displayName": tc.display}
+			if tc.line == stored {
+				media = map[string]string{"uri": tc.uri, "displayName": tc.display}
+			}
+			for _, got := range attachmentLinks(t, media, tc.line) {
+				wantFile(t, got, filepath.Base(tc.path), tc.host, tc.path)
+			}
+		})
 	}
 }
 
