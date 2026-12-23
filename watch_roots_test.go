@@ -92,7 +92,9 @@ func TestWatchReleasesStoreItsOtherNameLeft(t *testing.T) {
 
 			_, second, secondExited := startWatchProcess(t, env, "--watch-interval=20ms", "--root", b)
 			syncs(t, b, "three", second, secondExited)
-			if log := second.String(); strings.Contains(log, "another watcher") || !strings.Contains(log, "synced three ") {
+			// The watch logs a sync only after it saves the sidecar that syncs waits for.
+			waitForLog(t, second, secondExited, "the second watch to log the sync", func(s string) bool { return strings.Contains(s, "synced three ") })
+			if log := second.String(); strings.Contains(log, "another watcher") {
 				t.Errorf("the second watch did not sync the store at once:\n%s", log)
 			}
 			if log := first.String(); strings.Contains(log, "synced three ") {
