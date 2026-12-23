@@ -62,10 +62,10 @@ func renderMedia(buf *bytes.Buffer, m daemon.Media) {
 		}
 	}
 	if m.URI != "" {
-		fmt.Fprintf(buf, "- **Stored Media:** %s\n", checkpointMediaReference(m.URI))
+		fmt.Fprintf(buf, "- **Stored Media:** %s\n", checkpointMediaReference(m.URI, m.DisplayName, false))
 	}
 	if m.SourceURI != "" && m.SourceURI != m.URI {
-		fmt.Fprintf(buf, "- **Source File:** %s\n", checkpointMediaReference(m.SourceURI))
+		fmt.Fprintf(buf, "- **Source File:** %s\n", checkpointMediaReference(m.SourceURI, m.DisplayName, true))
 	}
 	if m.Blobref != nil && m.Blobref.BlobID != "" {
 		fmt.Fprintf(buf, "- **Blob ID:** %s (reference only)\n", inlineCode(m.Blobref.BlobID))
@@ -88,19 +88,17 @@ func renderMedia(buf *bytes.Buffer, m daemon.Media) {
 }
 
 // Keep references useful without letting a stored URI introduce executable
-// schemes, HTML, new Markdown blocks, or an inline binary payload.
-func checkpointMediaReference(uri string) string {
+// schemes, HTML, new Markdown blocks, or an inline binary payload. displayName
+// and escaped help read a file: location; see fileURLPath.
+func checkpointMediaReference(uri, displayName string, escaped bool) string {
 	if summary, ok := summariseDataURI(strings.TrimSpace(uri)); ok {
 		return inlineCode(summary)
 	}
 	if strings.IndexFunc(uri, unicode.IsControl) >= 0 {
 		return inlineCode(uri)
 	}
-	// agy writes "file://" + path with nothing escaped, so the rest is a path as
-	// is, including literal #, ?, % and &, as in clickableLink. Do not url.Parse
-	// it.
 	if len(uri) >= len("file://") && strings.EqualFold(uri[:len("file://")], "file://") {
-		path := uri[len("file://"):]
+		path := fileURLPath(uri[len("file://"):], displayName, escaped)
 		return checkpointLink(uri, path, filePathLinkTarget(path, true))
 	}
 	var u *url.URL
@@ -130,6 +128,54 @@ func checkpointMediaReference(uri string) string {
 	// A plain "&" stays: in a web address it separates query parameters.
 	target = entityRef.ReplaceAllString(target, "&amp;$1")
 	return checkpointLink(uri, u.Path, target)
+}
+
+// fileURLPath returns the path that rest, the text after "file://", names.
+//
+// agy writes some of these locations percent-escaped and others as the plain
+// path, so "a%20b.png" can mean "a b.png" or a file with that literal name:
+//
+//   - Text that escaping would have changed, such as a space, "#" or a lone
+//     "%", is a plain path.
+//   - Otherwise the record's display name decides when it matches one reading of
+//     the file name. agy saves it unescaped beside the source location.
+//   - With no such match, escaped says how agy writes this field. A location
+//     with an explicit localhost is a real URL, so it is always escaped.
+func fileURLPath(rest, displayName string, escaped bool) string {
+	decoded, ok := unescapeFilePath(rest)
+	if !ok || decoded == rest {
+		return rest
+	}
+	plainName, decodedName := rest[strings.LastIndex(rest, "/")+1:], decoded[strings.LastIndex(decoded, "/")+1:]
+	if plainName != decodedName {
+		switch displayName {
+		case plainName:
+			return rest
+		case decodedName:
+			return decoded
+		}
+	}
+	const host = "localhost/"
+	if escaped || (len(rest) >= len(host) && strings.EqualFold(rest[:len(host)], host)) {
+		return decoded
+	}
+	return rest
+}
+
+// unescapeFilePath decodes a percent-escaped path. It reports false for text
+// that no path escaper writes: a character it would have escaped, an invalid
+// escape, or an escaped "/" or NUL, which a file name cannot hold.
+func unescapeFilePath(s string) (string, bool) {
+	if strings.ContainsFunc(s, func(r rune) bool {
+		return r <= ' ' || r > '~' || strings.ContainsRune("#?\"<>[]\\^`{|}", r)
+	}) {
+		return "", false
+	}
+	decoded, err := url.PathUnescape(s)
+	if err != nil || strings.Count(decoded, "/") != strings.Count(s, "/") || strings.Contains(decoded, "\x00") {
+		return "", false
+	}
+	return decoded, true
 }
 
 // checkpointLink labels the link with the last segment of path, or with the

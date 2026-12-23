@@ -40,6 +40,11 @@
 
 ### Fixed
 
+- A `Source File` link in a Markdown export opens the right file when the saved
+  location is percent-escaped, such as `my%20shot.png` for `my shot.png`. The
+  attachment's display name decides when a name could be read both ways. Without
+  a matching name, a source location is read as escaped and a stored one as a
+  plain path, unless it starts with `file://localhost/`.
 - Conversations sync again after an ordinary failed file read, such as a missing
   file read with only one line number, a missing `SKILL.md`, or a read the user
   denied.
