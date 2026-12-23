@@ -744,7 +744,13 @@ def verify_all(root):
                 files = verify_unrecorded(entry, UNRECORDED_SNAPSHOTS[entry.name])
                 yield entry.name, {"files": files, "records": None}, None
             else:
-                yield entry.name, verify(entry), None
+                summary = verify(entry)
+                # The name says which release and program this is; the record must agree.
+                record = json.loads((entry / "snapshot.json").read_text())
+                recorded = f"{record['agy']['version']}-{record['binary']['sha256'][:12]}"
+                if not entry.name.endswith(f"-{recorded}"):
+                    raise SnapshotError(f"the directory name does not match the recorded release {recorded}")
+                yield entry.name, summary, None
         except SnapshotError as error:
             yield entry.name, None, str(error)
         except Exception as error:  # damaged files fail in many ways; keep checking the rest
@@ -791,7 +797,7 @@ def verify(directory, binary=None):
     rebuilt, _ = build_closure(records, record["closure"]["roots"], record["closure"]["annotation_only"])
     if rebuilt.SerializeToString(deterministic=True) != (directory / CLOSURE).read_bytes():
         raise SnapshotError("closure.protoset does not match a rebuild from the saved records")
-    readable = files_in(directory / "proto")
+    readable = {name for name in files_in(directory / "proto") if name.endswith(".proto")}
     expected = {file.name for file in closure.file}
     if readable != expected:
         raise SnapshotError(f"readable .proto files do not match the closure: {sorted(readable ^ expected)}")

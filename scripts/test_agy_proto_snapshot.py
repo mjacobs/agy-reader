@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 
 try:
     from google.protobuf import descriptor, descriptor_pb2
@@ -392,11 +393,20 @@ class Snapshot(unittest.TestCase):
         printer = fake_printer(self.base, {'pkg/a.proto': A_PROTO, 'pkg/b.proto': B_PROTO})
         good = tool.snapshot(self.options(printer=str(printer)), tool.probe_toolchain(None, str(printer)))
         # A new capture of an old binary reuses the name of its pinned snapshot.
-        good.rename(self.out / 'agy-1.3.6-e14253aa79d4')
         (self.out / '.incomplete-x').mkdir()
-        code, text = self.verify_all(self.out)
+        with unittest.mock.patch.dict(tool.UNRECORDED_SNAPSHOTS, {good.name: {'SHA256SUMS': '0' * 64}}):
+            code, text = self.verify_all(self.out)
         self.assertEqual(code, 0, text)
         self.assertIn('1 of 1 snapshots verified', text)
+
+    @unittest.skipUnless(HAVE_PROTOC, 'grpcio-tools is not installed')
+    def test_verify_all_refuses_a_snapshot_under_another_name(self):
+        printer = fake_printer(self.base, {'pkg/a.proto': A_PROTO, 'pkg/b.proto': B_PROTO})
+        good = tool.snapshot(self.options(printer=str(printer)), tool.probe_toolchain(None, str(printer)))
+        good.rename(self.out / 'ide-2.36.0-d76a6d8b8d79')
+        code, text = self.verify_all(self.out)
+        self.assertEqual(code, 2)
+        self.assertIn('FAILED ide-2.36.0-d76a6d8b8d79: the directory name does not match', text)
 
     def test_verify_all_pins_snapshots_without_a_record(self):
         name = 'ide-2.36.0-d76a6d8b8d79'
