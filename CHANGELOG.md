@@ -42,6 +42,9 @@
 
 - Conversations sync again after the agent tried to stop a subagent that was not
   running, or stopped two subagents at once.
+- Conversations that use the built-in browser of Antigravity desktop 2.43.0 sync,
+  as do questions the agent asked without saying whether several answers are
+  allowed.
 - Conversations in which agy 1.6.1 or later read a skill file sync again. These
   releases save the file without line numbers, and the reader looked for the
   numbers to find the skill's name and description.

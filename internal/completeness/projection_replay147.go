@@ -217,24 +217,33 @@ func inlineMediaRead(step, generic, result, payload, item protoreflect.Message, 
 		if f := item.Descriptor().Fields().ByName("display_name"); item.Has(f) && item.Get(f).String() != pathpkg.Base(path) {
 			return false
 		}
-		if item.Has(intrinsicField) {
-			intrinsic := item.Get(intrinsicField).Message()
-			if !onlyFields(intrinsic, fieldSet("size_bytes", "width_px", "height_px", "sha256")) ||
-				tool143Get(intrinsic, "size_bytes").Int() != int64(len(inlineData)) ||
-				tool143Get(intrinsic, "width_px").Int() <= 0 || tool143Get(intrinsic, "height_px").Int() <= 0 {
-				return false
-			}
-			if f := intrinsic.Descriptor().Fields().ByName("sha256"); intrinsic.Has(f) {
-				sum := sha256.Sum256(inlineData)
-				if intrinsic.Get(f).String() != hex.EncodeToString(sum[:]) {
-					return false
-				}
-			}
+		if !imageIntrinsicMatches(item, inlineData) {
+			return false
 		}
 	default:
 		return false
 	}
 	return mediaReadNamed(tool143Get(result, "result").String(), mime)
+}
+
+// imageIntrinsicMatches checks the size, dimensions and hash saved with an
+// inline picture. Older releases save none of them.
+func imageIntrinsicMatches(item protoreflect.Message, data []byte) bool {
+	field := item.Descriptor().Fields().ByName("intrinsic_metadata")
+	if !item.Has(field) {
+		return true
+	}
+	intrinsic := item.Get(field).Message()
+	if !onlyFields(intrinsic, fieldSet("size_bytes", "width_px", "height_px", "sha256")) ||
+		tool143Get(intrinsic, "size_bytes").Int() != int64(len(data)) ||
+		tool143Get(intrinsic, "width_px").Int() <= 0 || tool143Get(intrinsic, "height_px").Int() <= 0 {
+		return false
+	}
+	if f := intrinsic.Descriptor().Fields().ByName("sha256"); intrinsic.Has(f) {
+		sum := sha256.Sum256(data)
+		return intrinsic.Get(f).String() == hex.EncodeToString(sum[:])
+	}
+	return true
 }
 
 // mediaReadNamed matches the result text against the stored media type.

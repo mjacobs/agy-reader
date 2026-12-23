@@ -55,8 +55,9 @@ func qualifiedWebview2401(step, generic protoreflect.Message) bool {
 	media := tool143Get(result, "media").List()
 	for i := 0; i < media.Len(); i++ {
 		item := media.Get(i).Message()
-		if !onlyFields(item, fieldSet("mime_type", "inline_data")) || tool143Get(item, "mime_type").String() != "image/png" ||
-			len(tool143Get(item, "inline_data").Bytes()) == 0 {
+		data := tool143Get(item, "inline_data").Bytes()
+		if !onlyFields(item, fieldSet("mime_type", "inline_data", "intrinsic_metadata")) || tool143Get(item, "mime_type").String() != "image/png" ||
+			len(data) == 0 || !imageIntrinsicMatches(item, data) {
 			return false
 		}
 	}
@@ -70,7 +71,7 @@ func qualifiedWebview2401(step, generic protoreflect.Message) bool {
 
 // webviewApproval2401 accepts an approved visit remembered for the
 // conversation, which saves its grant, and a download approved once, which
-// saves none.
+// saves none. Desktop 2.43.0 also saves the grant of a visit approved once.
 func webviewApproval2401(step protoreflect.Message) bool {
 	if !notificationResponseMatchesStep(step, tool143Get(step, "metadata").Message()) {
 		return false
@@ -98,28 +99,39 @@ func webviewApproval2401(step protoreflect.Message) bool {
 	}
 	switch enumName(answer, answer.Descriptor().Fields().ByName("scope")) {
 	case "PERMISSION_SCOPE_ONCE":
+		if kind.action == "execute_url" {
+			return onlyFields(answer, fieldSet("allow", "scope")) &&
+				onlyFields(spec, fieldSet("resource", "reason", "trigger_source")) &&
+				webviewGrant2401(permissions, kind, "PERMISSION_SCOPE_ONCE")
+		}
 		return kind.action == "download_url" && onlyFields(answer, fieldSet("allow", "scope")) &&
 			onlyFields(spec, fieldSet("resource", "reason", "trigger_source", "approval_scope_filter")) &&
 			!step.Has(step.Descriptor().Fields().ByName("permissions"))
 	case "PERMISSION_SCOPE_CONVERSATION":
-		grants := tool143Get(permissions, "permission_grants").List()
 		persist := tool143Get(answer, "persist_grants").Message()
 		allowed := tool143Get(persist, "allow").List()
-		if kind.action != "execute_url" || !onlyFields(answer, fieldSet("allow", "scope", "persist_grants")) ||
-			!onlyFields(spec, fieldSet("resource", "reason", "trigger_source")) ||
-			!onlyFields(permissions, fieldSet("permission_grants")) || grants.Len() != 1 ||
-			!onlyFields(persist, fieldSet("allow")) || allowed.Len() != 1 ||
-			allowed.Get(0).String() != kind.action+"("+kind.target+")" {
-			return false
-		}
-		grant := grants.Get(0).Message()
-		return onlyFields(grant, fieldSet("allow", "action", "target", "resource", "scope")) &&
-			tool143Get(grant, "allow").Bool() && tool143Get(grant, "action").String() == kind.action &&
-			tool143Get(grant, "target").String() == kind.target &&
-			permissionResource(tool143Get(grant, "resource").Message(), kind) &&
-			enumName(grant, grant.Descriptor().Fields().ByName("scope")) == "PERMISSION_SCOPE_CONVERSATION"
+		return kind.action == "execute_url" && onlyFields(answer, fieldSet("allow", "scope", "persist_grants")) &&
+			onlyFields(spec, fieldSet("resource", "reason", "trigger_source")) &&
+			onlyFields(persist, fieldSet("allow")) && allowed.Len() == 1 &&
+			allowed.Get(0).String() == kind.action+"("+kind.target+")" &&
+			webviewGrant2401(permissions, kind, "PERMISSION_SCOPE_CONVERSATION")
 	}
 	return false
+}
+
+// webviewGrant2401 reports whether a step saved exactly one grant, for the
+// approved resource and scope.
+func webviewGrant2401(permissions protoreflect.Message, kind permissionRecordKind, scope protoreflect.Name) bool {
+	grants := tool143Get(permissions, "permission_grants").List()
+	if !onlyFields(permissions, fieldSet("permission_grants")) || grants.Len() != 1 {
+		return false
+	}
+	grant := grants.Get(0).Message()
+	return onlyFields(grant, fieldSet("allow", "action", "target", "resource", "scope")) &&
+		tool143Get(grant, "allow").Bool() && tool143Get(grant, "action").String() == kind.action &&
+		tool143Get(grant, "target").String() == kind.target &&
+		permissionResource(tool143Get(grant, "resource").Message(), kind) &&
+		enumName(grant, grant.Descriptor().Fields().ByName("scope")) == scope
 }
 
 // projectAskQuestion2401 returns the native question step the desktop presents
@@ -233,8 +245,13 @@ func askedQuestions2401(step protoreflect.Message, questions protoreflect.List) 
 		options := tool143Get(question, "options").List()
 		var texts []json.RawMessage
 		title, ok := literalString(call["question"])
-		multi, boolean := literalBool(call["is_multi_select"])
-		if len(call) != 3 || !ok || title != tool143Get(question, "question").String() ||
+		// The model may leave is_multi_select out of a single-choice question.
+		multi, boolean, keys := false, true, 2
+		if raw, present := call["is_multi_select"]; present {
+			multi, boolean = literalBool(raw)
+			keys = 3
+		}
+		if len(call) != keys || !ok || title != tool143Get(question, "question").String() ||
 			!boolean || multi != tool143Get(question, "is_multi_select").Bool() ||
 			json.Unmarshal(call["options"], &texts) != nil || len(texts) != options.Len() {
 			return false
