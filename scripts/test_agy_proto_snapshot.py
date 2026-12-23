@@ -403,10 +403,18 @@ class Snapshot(unittest.TestCase):
     def test_verify_all_refuses_a_snapshot_under_another_name(self):
         printer = fake_printer(self.base, {'pkg/a.proto': A_PROTO, 'pkg/b.proto': B_PROTO})
         good = tool.snapshot(self.options(printer=str(printer)), tool.probe_toolchain(None, str(printer)))
-        good.rename(self.out / 'ide-2.36.0-d76a6d8b8d79')
-        code, text = self.verify_all(self.out)
-        self.assertEqual(code, 2)
-        self.assertIn('FAILED ide-2.36.0-d76a6d8b8d79: the directory name does not match', text)
+        for name in ('ide-2.36.0-d76a6d8b8d79', good.name.replace('agy-', 'agy-1.6.0-')):
+            with self.subTest(name=name):
+                good = good.rename(self.out / name)
+                code, text = self.verify_all(self.out)
+                self.assertEqual(code, 2)
+                self.assertIn(f'FAILED {name}: the directory name does not match', text)
+
+    def test_checksums_list_a_nested_file_of_the_same_name(self):
+        (self.out / 'proto').mkdir()
+        (self.out / 'proto' / 'SHA256SUMS').write_text('x')
+        self.assertEqual(tool.write_checksums(self.out), 1)
+        self.assertEqual(tool.verify_checksums(self.out), 1)
 
     def test_verify_all_pins_snapshots_without_a_record(self):
         name = 'ide-2.36.0-d76a6d8b8d79'
