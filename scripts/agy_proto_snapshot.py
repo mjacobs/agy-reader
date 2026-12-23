@@ -533,7 +533,7 @@ def print_and_compile(printer, command, closure, staging, relative):
 def write_checksums(directory):
     directory = Path(directory)
     lines = []
-    for path in sorted(p for p in directory.rglob("*") if p.is_file() and p.name != "SHA256SUMS"):
+    for path in sorted(p for p in directory.rglob("*") if p.is_file() and p != directory / "SHA256SUMS"):
         lines.append(f"{sha256_file(path)}  {path.relative_to(directory).as_posix()}\n")
     (directory / "SHA256SUMS").write_text("".join(lines))
     return len(lines)
@@ -748,7 +748,7 @@ def verify_all(root):
                 # The name says which release and program this is; the record must agree.
                 record = json.loads((entry / "snapshot.json").read_text())
                 recorded = f"{record['agy']['version']}-{record['binary']['sha256'][:12]}"
-                if not entry.name.endswith(f"-{recorded}"):
+                if entry.name not in (f"agy-{recorded}", f"ide-{recorded}"):
                     raise SnapshotError(f"the directory name does not match the recorded release {recorded}")
                 yield entry.name, summary, None
         except SnapshotError as error:
