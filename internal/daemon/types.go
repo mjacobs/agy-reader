@@ -40,7 +40,10 @@ type Trajectory struct {
 	SourcePath       string                                                `json:"-"`
 	SnapshotPath     string                                                `json:"-"`
 	SnapshotFallback func(context.Context) (*completeness.Snapshot, error) `json:"-"`
-	FromCache        bool                                                  `json:"-"`
+	// SnapshotRecheck, if set, runs immediately before a transcript checked
+	// against SnapshotFallback is published, and stops it by failing.
+	SnapshotRecheck func() error `json:"-"`
+	FromCache       bool         `json:"-"`
 }
 
 // ParentReference identifies the source conversation of a trajectory reference.

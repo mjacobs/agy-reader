@@ -15,6 +15,10 @@ import (
 // nothing wrote or moved it meanwhile. Only tests set it.
 var archivedReadHook func()
 
+// archivedLogHook runs after each look for the archived log and before the
+// archived database is examined. Only tests set it.
+var archivedLogHook func()
+
 // openedFile is an open file and what it looked like when it was examined.
 type openedFile struct {
 	file *os.File
@@ -59,6 +63,18 @@ func (a *archivedState) unchangedSince(b *archivedState) bool {
 		sameWAL(a.left, b.left) && sameWAL(a.moved, b.moved) && sameWAL(a.captured, b.captured)
 }
 
+// logFollowedSince reports whether the only change since b is that the log left
+// at the original path was moved beside the archived database. SQLite then reads
+// from the archive what was already read from the same two files.
+func (a *archivedState) logFollowedSince(b *archivedState) bool {
+	if a.left != nil || b.left.empty() || !b.moved.empty() {
+		return false
+	}
+	before := *b
+	before.left, before.moved = nil, b.left
+	return a.unchangedSince(&before)
+}
+
 func sameStat(a, b os.FileInfo) bool {
 	return a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
@@ -96,6 +112,9 @@ func (p *preparedCopy) archivedState() (_ *archivedState, err error) {
 	}
 	if a.moved, err = openWAL(archivePath + "-wal"); err != nil {
 		return nil, fmt.Errorf("open archived WAL: %w", err)
+	}
+	if archivedLogHook != nil {
+		archivedLogHook()
 	}
 	if p.origWAL != nil {
 		info, err := p.origWAL.Stat()

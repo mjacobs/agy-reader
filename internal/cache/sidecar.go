@@ -252,6 +252,17 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 				return dst.rename(tmpPath, dstPath)
 			}
 		}
+		// Encoding and syncing the sidecar took time in which the archived
+		// source may have gained a reply.
+		if t.SnapshotFallback != nil && t.SnapshotRecheck != nil {
+			put := publish
+			publish = func(tmpPath, dstPath string) error {
+				if err := t.SnapshotRecheck(); err != nil {
+					return fmt.Errorf("recheck archived source: %w", err)
+				}
+				return put(tmpPath, dstPath)
+			}
+		}
 		// Fail closed if a sidecar appeared concurrently (e.g., manual sync
 		// before archiving) so a stale snapshot never replaces a newer export.
 		if err := dst.publishAtomic(data, verifiedAt, dst.chtimes, publish); err != nil {

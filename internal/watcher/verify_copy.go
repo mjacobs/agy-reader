@@ -93,6 +93,9 @@ type preparedCopy struct {
 	origWAL     *os.File
 	// evidence is nil when the backup cannot be tied to exact file contents.
 	evidence *backupEvidence
+	// checked is the archive as it was when its content was last accepted. Its
+	// files stay open so that no new file can take their identity.
+	checked *archivedState
 }
 
 func (p *preparedCopy) close() {
@@ -106,6 +109,10 @@ func (p *preparedCopy) close() {
 	if p.origWAL != nil {
 		_ = p.origWAL.Close()
 		p.origWAL = nil
+	}
+	if p.checked != nil {
+		p.checked.close()
+		p.checked = nil
 	}
 	if p.dir != "" {
 		_ = os.RemoveAll(p.dir)
@@ -218,6 +225,7 @@ func (p *preparedCopy) verify(ctx context.Context, config verifierConfig) (*daem
 	trajectory.SourcePath = p.source.PBPath
 	trajectory.SnapshotPath = p.copySession.PBPath
 	trajectory.SnapshotFallback = p.snapshotForArchivedSource
+	trajectory.SnapshotRecheck = p.recheckArchivedSource
 	return trajectory, nil
 }
 
@@ -244,11 +252,41 @@ func (p *preparedCopy) snapshotForArchivedSource(ctx context.Context) (*complete
 	if err != nil {
 		return nil, err
 	}
-	defer after.close()
 	if !after.unchangedSince(state) {
+		after.close()
 		return nil, errors.New("persisted source changed while its archive was read")
 	}
+	if p.checked != nil {
+		p.checked.close()
+	}
+	p.checked = after
 	return snapshot, nil
+}
+
+// recheckArchivedSource looks at the archive again just before the transcript
+// is published. It looks twice because one look takes the logs before the
+// database: a reply that reaches a new log after that log was looked for leaves
+// the database as it was, and only another look for the log finds it.
+//
+// SQLite writers are not locked out, so a reply committed after the last look
+// for a log, and before the sidecar is linked into place, is still missed. That
+// leaves a few system calls, not the time to check, encode and sync.
+func (p *preparedCopy) recheckArchivedSource() error {
+	if p == nil || p.checked == nil {
+		return errors.New("archived source was not checked")
+	}
+	for range 2 {
+		now, err := p.archivedState()
+		if err != nil {
+			return err
+		}
+		same := now.unchangedSince(p.checked) || now.logFollowedSince(p.checked)
+		now.close()
+		if !same {
+			return errors.New("persisted source changed after its archive was read")
+		}
+	}
+	return nil
 }
 
 func (p *preparedCopy) readArchivedSource(ctx context.Context, state *archivedState) (*completeness.Snapshot, error) {

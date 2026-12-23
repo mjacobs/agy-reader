@@ -16,6 +16,14 @@ executable. On macOS, pass that executable directly if you use a launcher.
 In `no-flag` mode, authentication requires a tool process, so the idle
 verifier is unavailable.
 
+If agy archives the conversation during that recovery, the watcher checks the
+database and its write-ahead logs in `archive/` instead, the last time just
+before it puts the sidecar in place. It exports nothing if they gained a reply
+or changed in a way it cannot explain. It does not lock the archive, so a reply
+written to an already archived conversation in the instant after that last look
+is missing from the sidecar. The reply stays in the archived database:
+`export-offline` shows it, and moving the conversation back updates the sidecar.
+
 agy writes that log to `log/cli-pair-<time>-<random>.log` under `--root`, the
 place where agy-reader's discovery matches an agy to its store. A watcher you
 start separately, such as the systemd service, can therefore find this agy too;
