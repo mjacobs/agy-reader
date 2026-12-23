@@ -110,6 +110,8 @@ func TestReferencedMedia163(t *testing.T) {
 	animation.file, animation.named = "a.gif", "image/gif (MediaResolution=high)"
 	spaced := picture163()
 	spaced.file, spaced.source = "my shot #1 (é).png", "/fixture/my%20shot%20%231%20%28%C3%A9%29.png"
+	plain := picture163() // accepted before 1.6.3, so still accepted
+	plain.file = "my shot.png"
 	capped := document163()
 	capped.note, capped.options = "Requested pages 1–150; showing 1–100 (max per view). Continue from page 101.\n", map[string]any{"StartPage": 1, "EndPage": 150}
 	capped.named, capped.media = "application/pdf (StartPage=1, EndPage=100)", map[string]any{"startPage": 0, "endPage": 100}
@@ -125,7 +127,7 @@ func TestReferencedMedia163(t *testing.T) {
 	for name, c := range map[string]media163Case{
 		"picture": picture163(), "picture at low resolution": lowPicture163(), "sound window": sound163(), "bitmap": bitmap,
 		"scaled picture": scaled, "scaled WebP": scaledWebP, "scaled PNG": flat, "scaled GIF": animation,
-		"escaped name": spaced, "capped pages": capped, "capped video": slow,
+		"escaped name": spaced, "plain name": plain, "capped pages": capped, "capped video": slow,
 		"page range": document163(), "ignored page range": ignored,
 		"default pages": {file: "a.docx", mime: docx163, note: pages163, media: layers,
 			named: docx163 + " (StartPage=1, EndPage=10, MediaResolution=medium, ContentLayers=[page_image])"},
@@ -184,12 +186,6 @@ func TestReferencedMedia163Refused(t *testing.T) {
 			require1216(t, snapshot1216(t, bad), bad, other, Unknown)
 		})
 	}
-	t.Run("name saved without escapes", func(t *testing.T) {
-		c := picture163()
-		c.file = "my shot.png"
-		raw, shown := c.pair(t)
-		require1216(t, snapshot1216(t, raw), raw, shown, Unknown)
-	})
 	t.Run("option of another type", func(t *testing.T) {
 		c := picture163()
 		c.option, c.options = "VideoOptions", map[string]any{"MediaResolution": "high"}
@@ -278,6 +274,11 @@ func TestFailedRead163(t *testing.T) {
 			wrong := m{"startLine": 7}
 			_, other := build(tc.path, tc.failure, tc.args, wrong)
 			require1216(t, s, raw, other, Incomplete)
+			if tc.args == nil && tc.failure == missingFileError || tc.args["StartLine"] != nil && tc.failure == missingFileError {
+				// The oldest saved form of the same failure has no result at all.
+				bare := mutateJSON158(t, raw, func(step map[string]any) { delete(step["generic"].(map[string]any), "result") })
+				requireOfflineMatchesRPC(t, snapshot1216(t, bare), bare, shown)
+			}
 			if tc.view["isSkillFile"] != nil {
 				_, plain := build(tc.path, tc.failure, tc.args, m{"endLine": tc.view["endLine"]})
 				require1216(t, s, raw, plain, Incomplete)

@@ -89,23 +89,6 @@ func TestTools158RejectsUnqualifiedShapes(t *testing.T) {
 	}
 }
 
-// A missing-file read of lines 1-1 without any result was not observed. The
-// same read with render information is qualified (TestFailedRead163).
-func TestTools158ResultlessRangeRefused(t *testing.T) {
-	raw, shown := tools158Pair(t, "missing-lines")
-	bad := mutateJSON158(t, raw, func(step map[string]any) {
-		for _, name := range []string{"StartLine", "EndLine"} {
-			setArgument(step, name, "1", json.RawMessage("1"))
-		}
-		delete(step["generic"].(map[string]any), "result")
-	})
-	s := snapshot1216(t, bad)
-	require1216(t, s, bad, shown, Unknown)
-	if _, err := s.OfflineJSON(); err == nil || !strings.Contains(err.Error(), "unsupported failed read_file projection") {
-		t.Errorf("offline export: %v", err)
-	}
-}
-
 func TestTools158MetadataSize(t *testing.T) {
 	raw := `{"cascadeId":"fixture","metadata":{},"generatorMetadata":[{}],"steps":[]}`
 	for _, size := range []int{0, 1, -1, 999} {

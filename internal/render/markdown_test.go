@@ -864,6 +864,29 @@ func TestMarkdownDeniedFirstLineReadKeepsRequestedRange(t *testing.T) {
 	}
 }
 
+func TestFailedReadShowsRequestedLines(t *testing.T) {
+	for _, tc := range []struct{ args, view, want string }{
+		{`{\"StartLine\":5}`, `,"startLine":4`, "a.txt) (From line 5)\n"},
+		{`{\"EndLine\":5}`, `,"endLine":4`, "a.txt) (Lines 1-5)\n"},
+		{`{\"StartLine\":3,\"EndLine\":9}`, `,"startLine":2,"endLine":8`, "a.txt) (Lines 3-9)\n"},
+		{`{\"StartLine\":2,\"EndLine\":1}`, `,"startLine":1`, "a.txt) (Lines 2-1)\n"},
+		{`{\"StartLine\":1,\"EndLine\":1}`, ``, "a.txt) (Lines 1-1)\n"},
+		{`{}`, ``, "a.txt)\n"},
+	} {
+		var traj daemon.Trajectory
+		if err := json.Unmarshal([]byte(`{"steps":[{"type":"CORTEX_STEP_TYPE_VIEW_FILE","status":"CORTEX_STEP_STATUS_ERROR","metadata":{"toolCall":{"name":"read_file","argumentsJson":"`+tc.args+`"}},"error":{"shortError":"file does not exist"},"viewFile":{"absolutePathUri":"file:///fixture/a.txt"`+tc.view+`}}]}`), &traj); err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if _, err := render.Markdown(&buf, &traj, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(buf.String(), tc.want) {
+			t.Errorf("%s: want %q in %s", tc.args, tc.want, &buf)
+		}
+	}
+}
+
 func TestStructuredPlannerReplyMarkdown(t *testing.T) {
 	for _, legacy := range []string{"", "Build passed."} {
 		var traj daemon.Trajectory

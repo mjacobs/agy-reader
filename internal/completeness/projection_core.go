@@ -342,6 +342,11 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 			return nil, nil
 		}
 		if genericToolName(step) == "read_file" && failedRead158Candidate(step) {
+			if onlyFields(step, fieldSet("type", "status", "metadata", "error", "generic")) {
+				if native, ok := failedReadView163(step, generic); ok {
+					return native, nil
+				}
+			}
 			native, err := projectFailedRead158(step, generic)
 			if err != nil {
 				return nil, err

@@ -2569,8 +2569,9 @@ missing file does not matter. It accepts every picture, video and sound type,
 because all 16 captured types had the form of their kind. Documents are limited
 to the captured PDF, DOCX, PPTX and ODT. XLSX keeps its own rule (`reads161`).
 
-- The name and source address must match the call. The source address is
-  percent-escaped (`my%20shot.png`), unlike the address of the view.
+- The name and source address must match the call. agy saves the source address
+  percent-escaped (`my%20shot.png`), unlike the address of the view. The plain
+  form accepted before 1.6.3 is still accepted.
 - The size of a document, video or sound must match the file. A large picture is
   scaled down before it is stored, sometimes as a JPEG, so its size and type may
   differ from the file.

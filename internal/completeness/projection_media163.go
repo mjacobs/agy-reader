@@ -41,11 +41,17 @@ func mediaOption163(mime string) (string, bool) {
 	return "", false
 }
 
-// mediaSourceMatches reports whether a media record names the file at path.
-// agy saves that address percent-escaped, unlike the file view's own address:
-// "/a/my shot.png" becomes "file:///a/my%20shot.png".
+// mediaSourceMatches reports whether a media record names the file at path. agy
+// 1.6.3 saves that address percent-escaped, unlike the file view's own address:
+// "/a/my shot.png" becomes "file:///a/my%20shot.png". The plain form stays
+// accepted, because older records were never seen with such a name. The record
+// itself is presented unchanged either way.
 func mediaSourceMatches(item protoreflect.Message, path string) bool {
-	return tool143Get(item, "source_uri").String() == "file://"+(&url.URL{Path: path}).EscapedPath()
+	return fileAddress163(tool143Get(item, "source_uri").String(), path)
+}
+
+func fileAddress163(uri, path string) bool {
+	return uri == "file://"+path || uri == "file://"+(&url.URL{Path: path}).EscapedPath()
 }
 
 // referencedMediaRead163 reports whether a completed read_file saved its media
@@ -181,7 +187,7 @@ func renderedFile163(result protoreflect.Message, path string) bool {
 	parts := tool143Get(tool143Get(result, "step_render_info").Message(), "title_parts").List()
 	for i := range parts.Len() {
 		uri := tool143Get(tool143Get(parts.Get(i).Message(), "file").Message(), "uri").String()
-		if uri != "" && uri != "file://"+path && uri != "file://"+(&url.URL{Path: path}).EscapedPath() {
+		if uri != "" && !fileAddress163(uri, path) {
 			return false
 		}
 	}

@@ -253,7 +253,15 @@ func renderStep(buf *bytes.Buffer, num int, s daemon.Step, hasChild bool, compac
 				renderMediaView(buf, vf)
 			default:
 				fmt.Fprintf(buf, "**File:** %s", clickableLink(vf.AbsolutePathURI))
-				if vf.NumLines > 0 || vf.StartLine > 0 || vf.EndLine > 0 || failedReadOfFirstLine(s) {
+				if start, end := requestedLines(s); s.Error != nil && start > 0 && end < start {
+					// The view holds no usable end line: none was asked for, or
+					// the range ran backwards.
+					if end > 0 {
+						fmt.Fprintf(buf, " (Lines %d-%d)", start, end)
+					} else if vf.StartLine > 0 {
+						fmt.Fprintf(buf, " (From line %d)", start)
+					}
+				} else if vf.NumLines > 0 || vf.StartLine > 0 || vf.EndLine > 0 || (s.Error != nil && start == 1 && end == 1) {
 					fmt.Fprintf(buf, " (Lines %d-%d)", vf.StartLine+1, vf.EndLine+1)
 				}
 				buf.WriteByte('\n')
@@ -428,21 +436,24 @@ func renderAttachments(buf *bytes.Buffer, title string, media []daemon.Media) {
 	}
 }
 
+// requestedLines returns the line numbers a read_file call asked for, zero for
+// each one it left out. A failed read can omit both endpoints from its view when
+// the call asked for line one only.
+func requestedLines(step daemon.Step) (start, end int) {
+	if step.Metadata.ToolCall == nil || step.Metadata.ToolCall.Name != "read_file" {
+		return 0, 0
+	}
+	var requested struct{ StartLine, EndLine int }
+	if json.Unmarshal([]byte(step.Metadata.ToolCall.ArgumentsJSON), &requested) != nil {
+		return 0, 0
+	}
+	return requested.StartLine, requested.EndLine
+}
+
 // renderMediaView renders a VIEW_FILE step that carries binary media (an
 // image, for example) instead of text. Such steps still report the tool's
 // default line window, so the line range and the text fence are omitted:
 // printing them would claim text coverage that never happened.
-// A failed read can omit both endpoints when it requested line one only.
-func failedReadOfFirstLine(step daemon.Step) bool {
-	if step.Error == nil || step.Metadata.ToolCall == nil ||
-		step.Metadata.ToolCall.Name != "read_file" {
-		return false
-	}
-	var requested struct{ StartLine, EndLine int }
-	return json.Unmarshal([]byte(step.Metadata.ToolCall.ArgumentsJSON), &requested) == nil &&
-		requested.StartLine == 1 && requested.EndLine == 1
-}
-
 func renderMediaView(buf *bytes.Buffer, vf *daemon.ViewFile) {
 	m := vf.MediaData
 	if vf.AbsolutePathURI != "" {
