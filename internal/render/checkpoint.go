@@ -123,7 +123,6 @@ func checkpointMediaReference(uri string) string {
 	if (u.Scheme == "https" || u.Scheme == "http") && u.Host == "" {
 		return inlineCode(uri)
 	}
-	// An inline code label avoids interpreting filenames as HTML or Markdown.
 	// Encode delimiters that Markdown could treat as the end of the target.
 	target := strings.NewReplacer("(", "%28", ")", "%29", "[", "%5B", "]", "%5D", "<", "%3C", ">", "%3E", "\\", "%5C", " ", "%20", "\"", "%22").Replace(u.String())
 	// CommonMark decodes character references such as &amp; in a destination, so
@@ -140,7 +139,24 @@ func checkpointLink(uri, path, target string) string {
 	if i := strings.LastIndex(path, "/"); i >= 0 && i+1 < len(path) {
 		label = path[i+1:]
 	}
-	// Brackets delimit links even inside code spans in some Markdown readers.
-	label = strings.NewReplacer("[", "&#91;", "]", "&#93;", "<", "&lt;", ">", "&gt;").Replace(label)
-	return fmt.Sprintf("[%s](%s)", inlineCode(label), target)
+	return fmt.Sprintf("[%s](%s)", attachmentLabel(label), target)
+}
+
+// attachmentLabel writes a file name as plain link text that reads back as the
+// name itself. It is not a code span, where Markdown would show the references
+// below as they are written. Control characters become spaces, so a name cannot
+// break out of the link or start a new block.
+func attachmentLabel(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, name)
+	name = strings.NewReplacer("\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "~", "\\~").Replace(name)
+	// A reference that is part of the name must not be decoded. This runs before
+	// the references below are added.
+	name = entityRef.ReplaceAllString(name, `\&$1`)
+	// Brackets delimit links in some Markdown readers, and "<" can start HTML.
+	return strings.NewReplacer("[", "&#91;", "]", "&#93;", "<", "&lt;", ">", "&gt;").Replace(name)
 }

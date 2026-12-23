@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -195,5 +196,49 @@ func TestMarkdownAttachmentLinkKeepsReferenceLikeText(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// The link text is the file name itself, whatever Markdown characters it holds
+// (agy-reader#k35f).
+func TestMarkdownAttachmentLinkShowsFileName(t *testing.T) {
+	for _, name := range []string{
+		"scan[1].png", "a[.png", "a].png", "a<b>.png", "<script>.png", "](x).png",
+		"a`b.png", "`a`.png", "a*b*.png", "_a_.png", "~~a~~.png", "a~b~.png",
+		`a\[b.png`, `a\*.png`, "a|b.png", "a&amp;.png", "a&#91;.png", "a&[1];.png",
+		"![a](b).png", "www.example.com.png", "me@example.com", "two  spaces.png",
+	} {
+		for _, uri := range []string{"/fixture/" + name, "file:///fixture/" + name} {
+			for _, got := range attachmentLinks(t, map[string]string{"uri": uri}, "Stored Media") {
+				wantFile(t, got, name, "", "/fixture/"+name)
+			}
+		}
+	}
+}
+
+// A web address can percent-encode a newline into the name that labels it. The
+// label must stay on its line and add no block to the export.
+func TestMarkdownAttachmentLinkDecodedNewlinesStayInLabel(t *testing.T) {
+	blocks := func(uri string) []string {
+		var kinds []string
+		source := []byte(exportAttachment(t, map[string]string{"uri": uri}))
+		walkMarkdown(t, goldmark.New(goldmark.WithExtensions(extension.GFM)).Parser().Parse(text.NewReader(source)), func(n ast.Node) {
+			if n.Type() == ast.TypeBlock {
+				kinds = append(kinds, n.Kind().String())
+			}
+		})
+		return kinds
+	}
+	const uri = "https://example.test/a%0A%0A%23%20injected%0D%0A-%20item%09%5Bb%5D.png"
+	for _, got := range attachmentLinks(t, map[string]string{"uri": uri}, "Stored Media") {
+		if want := "a  # injected  - item [b].png"; got.text != want {
+			t.Errorf("%s: shows %q, want %q", got.reader, got.text, want)
+		}
+		if got.dest.String() != uri {
+			t.Errorf("%s: opens %q, want %q", got.reader, got.dest, uri)
+		}
+	}
+	if got, want := blocks(uri), blocks("https://example.test/a.png"); !slices.Equal(got, want) {
+		t.Errorf("blocks %v, want %v", got, want)
 	}
 }
