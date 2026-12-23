@@ -943,8 +943,45 @@ func redactGrepResults(step map[string]any) {
 		redactTogether(kept, matches)
 	}
 	redactTogether(kept, all)
+	// A lone line does not show the block it came from. In a settings file that
+	// can be an env block, so no value there is safe to show.
+	searched, _ := grep["searchPathUri"].(string)
+	for _, i := range all {
+		match := &kept[i]
+		if match.Content != withheld && (configFileRe.MatchString(match.RelativePath) || configFileRe.MatchString(match.AbsolutePath) ||
+			match.path() == "" && configFileRe.MatchString(searched)) {
+			match.Content = hideSettings(match.Content)
+		}
+	}
 	grep["results"] = []any{}
 	grep["matches"] = grepText(kept)
+}
+
+var (
+	// Files that can hold an env block, also as a template or a spare copy.
+	configFileRe = regexp.MustCompile(`(?i)\.(?:ya?ml|json[c5]?|code-workspace|toml|ini|cfg|cnf|conf|config|properties|service|timer|socket|container|pod|tf|tfvars|hcl|plist)(?:\.(?:j2|tmpl|tpl|template|dist|example|sample|local|bak|old|orig))*~?$`)
+	// name: value, name = value or "name":"value". Without a space after the
+	// colon, an unquoted name can be half a value, as in user:password.
+	settingRe = regexp.MustCompile(`^(\s*(?:(?:#|;|//)+\s*)?(?:- +)*(?:(?:"[^"\\]+"|'[^'\\]+')\s*[:=]\s*|[A-Za-z0-9_.\-/]+(?:\s*=\s*|\s*:\s+)))([^\s=].*)$`)
+	// Lines without a value: a name alone, a section, brackets and comments.
+	settingFrameRe = regexp.MustCompile(`^\s*(?:(?:- +)*(?:"[^"\\]+"|'[^'\\]+'|[A-Za-z0-9_.\-/]+)\s*:|\[\[?[A-Za-z0-9_.\-]+\]\]?|[\s{}\[\](),;\-]*|(?:#|;|//).*)\s*$`)
+	// Values that only open a block or name a variable.
+	settingOpenRe = regexp.MustCompile(`^(?:[{\[(]|[|>][+\-]?|["']?\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}|\{\{[A-Za-z0-9_.\- ]+\}\})["']?,?)\s*$`)
+)
+
+// hideSettings hides the values on lines of a settings file. It keeps names,
+// headings and comments, which say where a setting is.
+func hideSettings(text string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if settingRe.MatchString(line) {
+			lines[i] = replaceValue(settingRe, line, settingOpenRe.MatchString)
+		} else if !settingFrameRe.MatchString(line) {
+			// Not hideLine: a line that starts like a diff or a number is text here.
+			lines[i] = line[:len(line)-len(strings.TrimLeft(line, " \t"))] + redacted
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // redactTogether redacts the text of some matches as if they were one file. When

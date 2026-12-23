@@ -346,7 +346,25 @@ func TestSavedFileMatchesHideSecrets(t *testing.T) {
 		"assignments, gaps":  {line("notes.md", 1, "plain walrus"), line("a", 1, "a=1"), line("a", 5, "region=x cedar"), line("a", 9, "b=2")},
 		"assignments, files": {line("notes.md", 1, "plain walrus"), line("a", 1, "a=1"), line("b", 1, "region=x cedar"), line("c", 1, "b=2")},
 		"quoted, two lines":  {line("notes.md", 1, "plain walrus"), line("a.toml", 1, `password = "amber`), line("a.toml", 2, `cedar"`)},
-		"private key":        {line("notes.md", 1, "plain walrus"), line("a.txt", 1, strings.Split(fakePEM, "\n")[0]), line("a.txt", 2, "cedar")},
+		// A lone line from an env block, without the heading that says so.
+		"lone yaml pair":      {line("notes.md", 1, "plain walrus"), line("compose.yaml", 9, "      region: amber cedar")},
+		"lone list value":     {line("notes.md", 1, "plain walrus"), line("a.yml", 9, "          value: cedar")},
+		"lone list item":      {line("notes.md", 1, "plain walrus"), line("a.yaml", 9, "      - region=cedar")},
+		"lone flow map":       {line("notes.md", 1, "plain walrus"), line("a.yaml", 9, "    env: {region: cedar}")},
+		"lone default":        {line("notes.md", 1, "plain walrus"), line("a.yaml", 9, "      region: ${REGION:-cedar}")},
+		"lone dollar value":   {line("notes.md", 1, "plain walrus"), line("a.yaml", 9, "      region: $amber cedar")},
+		"lone json pair":      {line("notes.md", 1, "plain walrus"), line("a.json", 9, `    "region": "amber cedar",`)},
+		"lone compact json":   {line("notes.md", 1, "plain walrus"), line("a.json", 1, `{"x":{"region":"cedar"}}`)},
+		"lone toml pair":      {line("notes.md", 1, "plain walrus"), line("a.toml", 9, `region = "cedar"`)},
+		"lone unit setting":   {line("notes.md", 1, "plain walrus"), line("a.service", 9, "Environment=region=cedar")},
+		"lone plist string":   {line("notes.md", 1, "plain walrus"), line("a.plist", 9, "    <string>cedar</string>")},
+		"lone block text":     {line("notes.md", 1, "plain walrus"), line("a.yaml", 9, "        quiet cedar")},
+		"lone block base64":   {line("notes.md", 1, "plain walrus"), line("a.yaml", 9, "        cedar==")},
+		"lone user and value": {line("notes.md", 1, "plain walrus"), line("a.yaml", 9, "        cedar:amber")},
+		"lone disabled pair":  {line("notes.md", 1, "plain walrus"), line("a.yaml", 9, "      # region: cedar")},
+		"lone line, template": {line("notes.md", 1, "plain walrus"), line("A.YAML.j2", 9, "      region: cedar")},
+		"lone line, absolute": {line("notes.md", 1, "plain walrus"), {RelativePath: ".", AbsolutePath: "/w/a.yaml", Content: "region: cedar"}},
+		"private key":         {line("notes.md", 1, "plain walrus"), line("a.txt", 1, strings.Split(fakePEM, "\n")[0]), line("a.txt", 2, "cedar")},
 	} {
 		tr := transcript{steps: []json.RawMessage{json.RawMessage(grepStep("x", results...))}}
 		text := tr.markdown(0)
@@ -367,6 +385,36 @@ func TestSavedFileMatchesHideSecrets(t *testing.T) {
 	// A search in a secrets file hides everything it found.
 	all := strings.Replace(grepStep("x", line("a", 1, "cedar")), "file:///w", "file:///w/.env", 1)
 	if text := (transcript{steps: []json.RawMessage{json.RawMessage(all)}}).markdown(0); strings.Contains(text, hidden) {
+		t.Errorf("got %s", text)
+	}
+}
+
+// Hiding the values of settings files must leave what says where they are, and
+// leave other files alone.
+func TestSavedFileMatchesKeepSettingNames(t *testing.T) {
+	line := func(path, content string) grepResult { return grepResult{RelativePath: path, Content: content} }
+	for _, test := range []struct{ path, content, want string }{
+		{"a.yaml", "      region: amber", "      region: [REDACTED]"},
+		{"a.yaml", "    environment:", "    environment:"},
+		{"a.yaml", "  - name:", "  - name:"},
+		{"a.yaml", "  script: |", "  script: |"},
+		{"a.yaml", "  region: ${REGION}", "  region: ${REGION}"},
+		{"a.yaml", "  # Where the walrus lives", "  # Where the walrus lives"},
+		{"a.json", `  "environment": {`, `  "environment": {`},
+		{"a.json", "  },", "  },"},
+		{"a.toml", "[zoo.walrus]", "[zoo.walrus]"},
+		{"a.toml", `region = "amber"`, "region = [REDACTED]"},
+		{"zoo.go", "\tregion: amber,", "\tregion: amber,"},
+		{"yaml.md", "region: amber", "region: amber"},
+	} {
+		tr := transcript{steps: []json.RawMessage{json.RawMessage(grepStep("x", line(test.path, test.content)))}}
+		if text := tr.markdown(0); !strings.Contains(text, "\n1: "+test.want+"\n") {
+			t.Errorf("%s: %q: got %s", test.path, test.content, text)
+		}
+	}
+	// A search of one file may not repeat its path.
+	one := strings.Replace(grepStep("x", line("", "region: amber")), "file:///w", "file:///w/a.yaml", 1)
+	if text := (transcript{steps: []json.RawMessage{json.RawMessage(one)}}).markdown(0); strings.Contains(text, "amber") {
 		t.Errorf("got %s", text)
 	}
 }
