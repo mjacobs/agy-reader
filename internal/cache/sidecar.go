@@ -87,15 +87,15 @@ func Write(sidecarPath string, t *daemon.Trajectory) error {
 // leaves the source newer than the sidecar, so the next tick still sees the
 // session as stale and picks up the missing turn.
 func WriteVerified(sidecarPath string, t *daemon.Trajectory, verifiedAt time.Time) error {
-	_, err := ReplaceVerified(sidecarPath, t, verifiedAt)
+	_, err := replaceVerified(sidecarTarget{path: sidecarPath}, t, verifiedAt, false)
 	return err
 }
 
-// ReplaceVerified is WriteVerified that also reports whether it published a new
-// file. It is false when the sidecar already held this content, which some
-// other process may have written.
+// ReplaceVerified writes a Watch export and reports whether it published a new
+// file. Watch only polls live conversations, so it must also detect a database
+// that left its live path while the transcript was being staged.
 func ReplaceVerified(sidecarPath string, t *daemon.Trajectory, verifiedAt time.Time) (replaced bool, err error) {
-	return replaceVerified(sidecarTarget{path: sidecarPath}, t, verifiedAt)
+	return replaceVerified(sidecarTarget{path: sidecarPath}, t, verifiedAt, true)
 }
 
 // ReplaceVerifiedIn is ReplaceVerified targeting name inside the pinned directory dir,
@@ -104,10 +104,10 @@ func ReplaceVerifiedIn(dir *os.Root, name string, t *daemon.Trajectory, verified
 	if dir == nil {
 		return false, errors.New("cache: nil root directory")
 	}
-	return replaceVerified(sidecarTarget{dir: dir, path: name}, t, verifiedAt)
+	return replaceVerified(sidecarTarget{dir: dir, path: name}, t, verifiedAt, true)
 }
 
-func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Time) (replaced bool, err error) {
+func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Time, watch bool) (replaced bool, err error) {
 	if t == nil {
 		return false, errors.New("cache: nil trajectory")
 	}
@@ -131,6 +131,7 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 			}
 		}
 	}
+	var checkLive func() error
 	usedSnapshot := false
 	if sourcePath != "" {
 		if err := verifySourceDir(dst, sourcePath, true); err != nil {
@@ -142,6 +143,9 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 		if dst.dir != nil && filepath.Ext(sourcePath) == ".pb" {
 			snapshot, err = completeness.ReadLegacySnapshotIn(ctx, dst.dir, filepath.Base(sourcePath))
 		} else {
+			if watch && filepath.Ext(sourcePath) == ".db" {
+				checkLive = dst.liveSourceCheck(sourcePath, t)
+			}
 			snapshot, err = completeness.ReadSyncSnapshot(ctx, sourcePath)
 			if err != nil && (t.SnapshotPath != "" || t.SnapshotFallback != nil) && sourceNotExist(dst, sourcePath) {
 				if t.SnapshotFallback != nil {
@@ -273,7 +277,7 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 		}
 		return true, nil
 	}
-	_, rewrote, err := dst.writeAtomicWithStamp(data, verifiedAt, dst.chtimes)
+	_, rewrote, err := dst.writeAtomicChecked(data, verifiedAt, dst.chtimes, checkLive)
 	if err != nil {
 		return false, err
 	}
@@ -658,6 +662,55 @@ func sameOrEmptyCascadeID(current, fresh []byte) bool {
 	return strings.EqualFold(curObj.CascadeID, freshObj.CascadeID)
 }
 
+// liveSourceCheck records the file SQLite is about to read. The database
+// may be a symlink outside the pinned sidecar directory, so follow the same
+// source path both times. Only the destination is confined to the handle.
+func (s sidecarTarget) liveSourceCheck(path string, t *daemon.Trajectory) func() error {
+	before, statErr := os.Stat(path)
+	previous, prevErr := s.lstat()
+	return func() error {
+		if statErr != nil {
+			return fmt.Errorf("stat live conversation: %w", statErr)
+		}
+		if err := verifySourceDir(s, path, false); err != nil {
+			return err
+		}
+		now, err := os.Stat(path)
+		if err == nil {
+			if !os.SameFile(before, now) {
+				return errors.New("cache: live conversation replaced before publication")
+			}
+			return nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) || !sourceNotExist(s, path) {
+			return fmt.Errorf("recheck live conversation: %w", err)
+		}
+
+		// The live read succeeded, but the database moved during staging.
+		// A pre-existing export can be updated only if it is still ours to
+		// replace. Never clobber a manual sync that won the directory lock.
+		current, err := s.lstat()
+		bothAbsent := errors.Is(prevErr, fs.ErrNotExist) && errors.Is(err, fs.ErrNotExist)
+		if !bothAbsent && (prevErr != nil || err != nil || !previous.Mode().IsRegular() ||
+			!os.SameFile(previous, current) || previous.Size() != current.Size() || !previous.ModTime().Equal(current.ModTime())) {
+			return errRefuseSnapshotOverwrite
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if t.SnapshotFallback == nil || t.SnapshotRecheck == nil {
+			return completeness.CheckMovedArchive(ctx, path, before, t.RawJSON, t.Verification)
+		}
+		snapshot, err := t.SnapshotFallback(ctx)
+		if err != nil {
+			return fmt.Errorf("read archived source: %w", err)
+		}
+		if result := snapshot.CheckAttestation(t.RawJSON, t.Verification); result.State != completeness.Verified {
+			return fmt.Errorf("cache: completeness %s: %s", result.State, result.Reason)
+		}
+		return t.SnapshotRecheck()
+	}
+}
+
 func sourceNotExist(dst sidecarTarget, sourcePath string) bool {
 	if dst.dir != nil {
 		_, err := dst.dir.Lstat(filepath.Base(sourcePath))
@@ -799,8 +852,18 @@ func writeAtomicWithStamp(path string, data []byte, mtime time.Time, stamp func(
 }
 
 func (s sidecarTarget) writeAtomicWithStamp(data []byte, mtime time.Time, stamp func(string, time.Time, time.Time) error) (changed, rewrote bool, err error) {
+	return s.writeAtomicChecked(data, mtime, stamp, nil)
+}
+
+func (s sidecarTarget) writeAtomicChecked(data []byte, mtime time.Time, stamp func(string, time.Time, time.Time) error, check func() error) (changed, rewrote bool, err error) {
+	if check == nil {
+		check = func() error { return nil }
+	}
 	if current, readErr := s.readFile(); readErr == nil {
 		if bytes.Equal(current, data) {
+			if err := check(); err != nil {
+				return false, false, err
+			}
 			info, statErr := s.stat()
 			if statErr != nil {
 				return false, false, fmt.Errorf("stat existing sidecar: %w", statErr)
@@ -817,7 +880,12 @@ func (s sidecarTarget) writeAtomicWithStamp(data []byte, mtime time.Time, stamp 
 		return false, false, fmt.Errorf("read existing sidecar: %w", readErr)
 	}
 
-	err = s.publishAtomic(data, mtime, stamp, s.rename)
+	err = s.publishAtomic(data, mtime, stamp, func(tmp, path string) error {
+		if err := check(); err != nil {
+			return err
+		}
+		return s.rename(tmp, path)
+	})
 	return err == nil, err == nil, err
 }
 
