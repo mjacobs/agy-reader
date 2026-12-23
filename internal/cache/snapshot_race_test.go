@@ -3,6 +3,7 @@ package cache
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -162,5 +163,211 @@ func TestReplaceVerifiedSnapshotDoesNotClobberConcurrentManualWrite(t *testing.T
 	}
 	if len(entries) != 1 || entries[0].Name() != id+".trajectory.json" {
 		t.Fatalf("unexpected files left in %s: %v", convDir, entries)
+	}
+}
+
+// agy-reader#m17q. The source is still live for the attestation check.
+// Archive it and commit a reply in a new WAL while the sidecar is staged.
+func TestReplaceVerifiedArchiveAfterLiveCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name                                     string
+		pinned, isolated, unchanged, reusePath   bool
+		linked, previous, concurrent, checkpoint bool
+		openLog, leaveLog                        bool
+	}{
+		{name: "live"},
+		{name: "isolated", isolated: true},
+		{name: "pinned live", pinned: true},
+		{name: "pinned isolated", pinned: true, isolated: true},
+		{name: "unchanged archive", isolated: true, unchanged: true},
+		{name: "unchanged direct", unchanged: true},
+		{name: "unchanged pinned", pinned: true, unchanged: true},
+		{name: "clean checkpoint", checkpoint: true, unchanged: true},
+		{name: "checkpoint with reply", pinned: true, checkpoint: true},
+		{name: "unchanged open WAL", openLog: true, unchanged: true},
+		{name: "open WAL with reply", openLog: true, pinned: true},
+		{name: "unchanged WAL left behind", openLog: true, leaveLog: true, unchanged: true},
+		{name: "reply in WAL left behind", openLog: true, leaveLog: true},
+		{name: "update previous export", pinned: true, isolated: true, previous: true, unchanged: true},
+		{name: "concurrent export", pinned: true, isolated: true, concurrent: true, unchanged: true},
+		{name: "linked source", pinned: true, linked: true},
+		{name: "different database at live path", pinned: true, isolated: true, reusePath: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const id = "11111111-1111-4111-8111-111111111111"
+			raw := []byte(`{"cascadeId":"` + id + `","metadata":{},"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"first"}}]}`)
+			base := t.TempDir()
+			dir := filepath.Join(base, "conversations")
+			live := filepath.Join(dir, id+".db")
+			archived := filepath.Join(base, "archive", id+".db")
+			if err := os.Mkdir(filepath.Dir(archived), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			db := testfixture.Source(t, live, raw)
+			testfixture.Exec(t, db, "PRAGMA journal_mode=WAL")
+			backup := filepath.Join(base, "backup.db")
+			testfixture.Exec(t, db, "VACUUM INTO ?", backup)
+			if tc.checkpoint || tc.openLog {
+				// Closing the last writer will change the database file even
+				// when the transcript itself is unchanged.
+				testfixture.Exec(t, db, "PRAGMA wal_autocheckpoint=0")
+				testfixture.Exec(t, db, "PRAGMA application_id=1")
+				if wal, err := os.Stat(live + "-wal"); err != nil || wal.Size() == 0 {
+					t.Fatal("expected pending WAL pages before close")
+				}
+			} else if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := completeness.ReadSyncSnapshot(t.Context(), backup)
+			if err != nil {
+				t.Fatal(err)
+			}
+			att, result, _ := snapshot.Verify(raw, raw)
+			if result.State != completeness.Verified {
+				t.Fatalf("verify backup: %+v", result)
+			}
+			traj := &daemon.Trajectory{RawJSON: raw, SourcePath: live, Verification: att}
+			var readArchive, rechecked bool
+			if tc.isolated {
+				traj.SnapshotPath = backup
+				traj.SnapshotFallback = func(ctx context.Context) (*completeness.Snapshot, error) {
+					readArchive = true
+					return completeness.ReadSyncSnapshot(ctx, archived)
+				}
+				traj.SnapshotRecheck = func() error {
+					rechecked = true
+					return nil
+				}
+			}
+
+			name := id + ".trajectory.json"
+			path := filepath.Join(dir, name)
+			prior := []byte(`{"cascadeId":"` + id + `","steps":[]}`)
+			if tc.previous {
+				if err := os.WriteFile(path, prior, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.linked {
+				target := filepath.Join(base, "other.db")
+				if err := os.Rename(live, target); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, live); err != nil {
+					t.Fatal(err)
+				}
+			}
+			addReply := func(writer *sql.DB) {
+				reply := bytes.Replace(raw, []byte("first"), []byte("second"), 1)
+				m := testfixture.Message(t, "gemini_coder.Trajectory", reply).ProtoReflect()
+				testfixture.InsertStep(t, writer, 1, m.Get(m.Descriptor().Fields().ByName("steps")).List().Get(0).Message())
+			}
+			original := beforePublishHook
+			t.Cleanup(func() { beforePublishHook = original })
+			beforePublishHook = func(string) {
+				beforePublishHook = nil
+				if tc.linked {
+					return
+				}
+				if tc.concurrent {
+					if err := os.WriteFile(path, prior, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.checkpoint || tc.openLog {
+					if !tc.unchanged {
+						addReply(db)
+					}
+					if tc.checkpoint {
+						if err := db.Close(); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				for _, suffix := range []string{"", "-wal", "-shm"} {
+					if tc.leaveLog && suffix != "" {
+						continue
+					}
+					if err := os.Rename(live+suffix, archived+suffix); err != nil && (suffix == "" || !os.IsNotExist(err)) {
+						t.Fatal(err)
+					}
+				}
+				if tc.unchanged || tc.checkpoint || tc.openLog {
+					return
+				}
+				if tc.reusePath {
+					// A file in the same place does not make the original live again.
+					testfixture.Source(t, live, raw)
+				}
+				writer, err := sql.Open("sqlite", archived)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { writer.Close() })
+				writer.SetMaxOpenConns(1)
+				testfixture.Exec(t, writer, "PRAGMA wal_autocheckpoint=0")
+				addReply(writer)
+			}
+
+			var replaced bool
+			if tc.pinned {
+				root, openErr := os.OpenRoot(dir)
+				if openErr != nil {
+					t.Fatal(openErr)
+				}
+				defer root.Close()
+				replaced, err = ReplaceVerifiedIn(root, name, traj, time.Now())
+			} else {
+				replaced, err = ReplaceVerified(filepath.Join(dir, name), traj, time.Now())
+			}
+			if tc.concurrent {
+				data, readErr := os.ReadFile(path)
+				if err == nil || replaced || readErr != nil || !bytes.Equal(prior, data) {
+					t.Fatalf("clobbered concurrent export: replaced=%v err=%v read=%v", replaced, err, readErr)
+				}
+				return
+			}
+			if tc.unchanged || tc.linked {
+				if err != nil || !replaced || (tc.isolated && (!readArchive || !rechecked)) {
+					t.Fatalf("valid export: replaced=%v read=%v rechecked=%v err=%v", replaced, readArchive, rechecked, err)
+				}
+				got, readErr := Read(path)
+				if readErr != nil || len(got.Steps) != 1 {
+					t.Fatalf("missing complete transcript: %v", readErr)
+				}
+				return
+			}
+			if tc.leaveLog {
+				// Reunite the fixture only after Watch has made its decision.
+				for _, suffix := range []string{"-wal", "-shm"} {
+					if err := os.Rename(live+suffix, archived+suffix); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			current, readErr := completeness.ReadSyncSnapshot(t.Context(), archived)
+			if readErr != nil || current.StepCount != 2 {
+				t.Fatalf("expected two committed steps in archive, got %+v, %v", current, readErr)
+			}
+			if replaced || err == nil {
+				got, readErr := Read(filepath.Join(dir, name))
+				if readErr != nil {
+					t.Fatal(readErr)
+				}
+				t.Fatalf("published %d-step transcript after archive reached %d steps", len(got.Steps), current.StepCount)
+			}
+			if tc.isolated && !tc.reusePath && !readArchive {
+				t.Fatal("late archive was not checked")
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				if !tc.reusePath || entry.Name() != filepath.Base(live) {
+					t.Fatalf("unexpected file after refusal: %s", entry.Name())
+				}
+			}
+		})
 	}
 }
