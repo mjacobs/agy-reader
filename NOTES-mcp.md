@@ -51,6 +51,11 @@ Limits:
   show. `NAME=value` lines are hidden either way.
 - An unquoted secret of several words is hidden in full only when its name starts the line, as in
   YAML. In the middle of a line, only its first word is.
+- A line from an `environment:` block is recognized by the block's heading. Without the heading, a
+  value with an ordinary name still shows when a command prints that line, as `grep region
+  compose.yaml` does, or when only part of the file was read. Matches of agy's built-in file search
+  are covered: every value from a settings file is hidden there, harmless ones too. A settings line
+  quoted in another kind of file, such as Markdown or a script, is not.
 - If `printenv X` runs in the background and a later step reports its output, that bare value
   is not recognized.
 - It hides some harmless text, such as `GOOS=linux`, and all the output of a command that

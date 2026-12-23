@@ -274,9 +274,12 @@ copy and then deletes it.
 
 Values that look like passwords, keys or tokens, and the values of environment
 variables, are replaced with `[REDACTED]`. The output of commands such as `env`
-and the contents of files such as `.env` are withheld. This works by pattern, so
-it hides some harmless text and can miss a secret with no recognizable form.
-Everything else in a transcript goes to the client and the model it uses.
+and the contents of files such as `.env` are withheld. In the matches of a saved
+file search, every value from a settings file such as YAML, JSON or TOML is
+hidden, because one line does not show whether it sets an environment variable.
+This works by pattern, so it hides some harmless text and can miss a secret with
+no recognizable form. Everything else in a transcript goes to the client and the
+model it uses.
 
 ### Doctor
 
