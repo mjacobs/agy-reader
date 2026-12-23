@@ -5,6 +5,7 @@ usage:
   agy_proto_snapshot.py snapshot --binary PATH --version V --version-evidence TEXT
                                  --root PROTO [--root PROTO ...] [options]
   agy_proto_snapshot.py verify SNAPSHOT_DIR [--binary PATH]
+  agy_proto_snapshot.py verify-all [ROOT]
   agy_proto_snapshot.py compare OLD NEW [--json PATH]
 
 `snapshot` reads an agy binary (never runs it), copies it to a private file,
@@ -18,6 +19,10 @@ OUT_ROOT/agy-<version>-<sha256 prefix>/ with a snapshot.json whose status is
 `verify` rechecks a published snapshot offline: checksums, record hashes, the
 closure loading in a descriptor pool and the saved roundtrip. With --binary it
 also rechecks every record against its byte range in that binary.
+
+`verify-all` runs that offline check on every snapshot directory under ROOT
+(default artifacts/proto-snapshots) and prints one line for each. It reports
+every failure before exiting 2. CI runs it on each pull request.
 
 `compare` reports the differences between two descriptor closures (snapshot
 directories or .protoset[.gz] files), split into wire, JSON-facing and
@@ -88,6 +93,13 @@ EDITION_MINIMUMS = {
     "EDITION_2024": {"protoc": (32, 0), "python-protobuf": (6, 32)},
 }
 CLASSIC_SYNTAXES = {"proto2", "proto3"}
+
+# Snapshots saved before this tool wrote snapshot.json. Each maps the files that
+# anchor it to their SHA-256 digests; a SHA256SUMS anchor covers the rest.
+UNRECORDED_SNAPSHOTS = {
+    "agy-1.3.6-e14253aa79d4": {"SHA256SUMS": "e648b050afede846c97cdd291e069a71712d741e4a85fc3236883387f0b0bfa5"},
+    "ide-2.36.0-d76a6d8b8d79": {"cortex.protoset": "c33bb3fcdb0b3fe5ecc636c95838f59a6cebda14dee28c0c1448761f9dd6e725"},
+}
 
 VERSION_PATTERN = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$")
 SHA_PATTERN = re.compile(r"^[0-9a-f]{64}$")
@@ -679,6 +691,78 @@ def snapshot(options, toolchain=None):
 # --- Verify ------------------------------------------------------------------
 
 
+def files_in(directory):
+    return {p.relative_to(directory).as_posix() for p in directory.rglob("*") if not p.is_dir()}
+
+
+def verify_checksums(directory):
+    """Check that SHA256SUMS lists every other file with its digest; return how many."""
+    listed = set()
+    for line in (directory / "SHA256SUMS").read_text().splitlines():
+        digest, name = line.split("  ", 1)
+        listed.add(name)
+        if not (directory / name).is_file():
+            raise SnapshotError(f"missing file listed in SHA256SUMS: {name}")
+        if sha256_file(directory / name) != digest:
+            raise SnapshotError(f"checksum mismatch: {name}")
+    present = files_in(directory) - {"SHA256SUMS"}
+    if present != listed:
+        raise SnapshotError(f"files not covered by SHA256SUMS: {sorted(present ^ listed)}")
+    return len(listed)
+
+
+def verify_unrecorded(directory, anchors):
+    """Check a snapshot that has no snapshot.json against its pinned digests."""
+    for name, digest in anchors.items():
+        if not (directory / name).is_file():
+            raise SnapshotError(f"missing file: {name}")
+        if sha256_file(directory / name) != digest:
+            raise SnapshotError(f"checksum mismatch: {name}")
+    if "SHA256SUMS" in anchors:
+        return verify_checksums(directory)
+    if files_in(directory) != set(anchors):
+        raise SnapshotError(f"unexpected files: {sorted(files_in(directory) - set(anchors))}")
+    return len(anchors)
+
+
+def verify_all(root):
+    """Check every snapshot under root; yield (name, summary or None, error or None)."""
+    require_protobuf()
+    root = Path(root)
+    if not root.is_dir():
+        raise SnapshotError(f"{root} is not a directory")
+    entries = sorted(root.iterdir())
+    if not entries:
+        raise SnapshotError(f"{root} holds no snapshots")
+    for entry in entries:
+        try:
+            if entry.is_symlink() or not entry.is_dir():
+                raise SnapshotError("not a snapshot directory")
+            if entry.name in UNRECORDED_SNAPSHOTS:
+                files = verify_unrecorded(entry, UNRECORDED_SNAPSHOTS[entry.name])
+                yield entry.name, {"files": files, "records": None}, None
+            else:
+                yield entry.name, verify(entry), None
+        except (SnapshotError, OSError, ValueError, KeyError, TypeError, EOFError, zlib.error, DecodeError) as error:
+            yield entry.name, None, f"{type(error).__name__}: {error}" if not isinstance(error, SnapshotError) else str(error)
+
+
+def run_verify_all(root):
+    failed = total = 0
+    for name, summary, error in verify_all(root):
+        total += 1
+        if error is not None:
+            failed += 1
+            print(f"FAILED {name}: {error}")
+        elif summary["records"] is None:
+            print(f"ok {name}: {summary['files']} files match their checksums (saved before snapshot.json)")
+        else:
+            print(f"ok {name}: {summary['files']} files match their checksums, {summary['records']} records, "
+                  f"{summary['closure_files']} closure files rebuilt")
+    print(f"{total - failed} of {total} snapshots verified")
+    return 2 if failed else 0
+
+
 def verify(directory, binary=None):
     """Recheck a published snapshot offline and return a summary dict."""
     require_protobuf()
@@ -689,16 +773,7 @@ def verify(directory, binary=None):
     record = json.loads(record_path.read_text())
     if record.get("format") != FORMAT or record.get("status") != "verified":
         raise SnapshotError("snapshot.json is not a verified snapshot record")
-    sums = (directory / "SHA256SUMS").read_text().splitlines()
-    listed = set()
-    for line in sums:
-        digest, name = line.split("  ", 1)
-        listed.add(name)
-        if sha256_file(directory / name) != digest:
-            raise SnapshotError(f"checksum mismatch: {name}")
-    present = {p.relative_to(directory).as_posix() for p in directory.rglob("*") if p.is_file() and p.name != "SHA256SUMS"}
-    if present != listed:
-        raise SnapshotError(f"files not covered by SHA256SUMS: {sorted(present ^ listed)}")
+    files = verify_checksums(directory)
     manifest = json.loads((directory / "extracted" / "manifest.json").read_text())
     if manifest["binary_sha256"] != record["binary"]["sha256"]:
         raise SnapshotError("extracted manifest names a different binary than snapshot.json")
@@ -717,7 +792,7 @@ def verify(directory, binary=None):
     differences = roundtrip_differences(closure, compiled)
     if differences:
         raise SnapshotError("saved roundtrip differs: " + "; ".join(differences[:5]))
-    summary = {"snapshot": directory.name, "records": len(records), "closure_files": len(closure.file), "roundtrip_files": len(compiled.file), "byte_ranges_rechecked": 0}
+    summary = {"snapshot": directory.name, "files": files, "records": len(records), "closure_files": len(closure.file), "roundtrip_files": len(compiled.file), "byte_ranges_rechecked": 0}
     if binary is not None:
         if sha256_file(binary) != manifest["binary_sha256"]:
             raise SnapshotError("binary hash mismatch: --binary is not the binary this snapshot was taken from")
@@ -1170,6 +1245,9 @@ def parser():
     check.add_argument("snapshot")
     check.add_argument("--binary", help="the original binary, to recheck every record's byte range")
 
+    every = commands.add_parser("verify-all", help="recheck every published snapshot")
+    every.add_argument("root", nargs="?", default=str(SCRIPTS.parent / "artifacts" / "proto-snapshots"), help="directory that holds snapshots")
+
     diff = commands.add_parser("compare", help="compare two descriptor closures")
     diff.add_argument("old")
     diff.add_argument("new")
@@ -1190,6 +1268,8 @@ def main(argv=None):
         if options.command == "verify":
             print(json.dumps(verify(options.snapshot, options.binary), indent=1))
             return 0
+        if options.command == "verify-all":
+            return run_verify_all(options.root)
         return run_compare(options)
     except SnapshotError as error:
         print(f"refused: {error}", file=sys.stderr)

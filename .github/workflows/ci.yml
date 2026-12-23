@@ -93,6 +93,11 @@ jobs:
             protobuf==7.36.2 grpcio-tools==1.84.0
           make maintenance-test PYTHON="$RUNNER_TEMP/proto-venv/bin/python"
 
+      - name: Verify every saved schema snapshot
+        # Accounts for each generated file by checksum, so a code review does not
+        # have to. Comparing with the original programs still needs a local run.
+        run: make verify-snapshots PYTHON="$RUNNER_TEMP/proto-venv/bin/python"
+
   macos:
     # The reader and the argv token mode of agy-pair.py run on macOS. The no-flag and
     # shim modes need Linux /proc, and their tests skip themselves here.
