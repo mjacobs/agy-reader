@@ -161,6 +161,14 @@ Rechecking each record against its byte range needs the original binary
 (`--binary`, refused unless its hash matches). Say which checks you could not
 rerun when the binary is gone.
 
+`make verify-snapshots PYTHON="$py"` runs the offline check on every saved
+snapshot. CI runs it on each pull request, so its log accounts for every file.
+
+Commit each snapshot on its own, and review that commit on its own. One snapshot
+adds more than 400 files. Reviewers given two at once listed them by pattern
+instead of by name, which leaves the review's coverage limited: none of the
+eight such reviews up to 2026-12-23 was complete.
+
 ### 5. Compare against an explicitly chosen snapshot
 
 ```sh

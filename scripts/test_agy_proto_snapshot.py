@@ -348,6 +348,53 @@ class Snapshot(unittest.TestCase):
         with self.assertRaisesRegex(tool.SnapshotError, 'checksum mismatch'):
             tool.verify(dest)
 
+    def verify_all(self, root):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = tool.main(['verify-all', str(root)])
+        return code, out.getvalue()
+
+    @unittest.skipUnless(HAVE_PROTOC, 'grpcio-tools is not installed')
+    def test_verify_all_reports_every_bad_snapshot(self):
+        printer = fake_printer(self.base, {'pkg/a.proto': A_PROTO, 'pkg/b.proto': B_PROTO})
+        good = tool.snapshot(self.options(printer=str(printer)), tool.probe_toolchain(None, str(printer)))
+        code, text = self.verify_all(self.out)
+        self.assertEqual(code, 0, text)
+        self.assertIn('1 of 1 snapshots verified', text)
+        # Each copy is broken in its own way; one failure must not hide another.
+        for name in ('changed', 'extra', 'missing', 'norecord'):
+            shutil.copytree(good, self.out / name)
+        for path in self.out.rglob('*'):
+            path.chmod(0o755 if path.is_dir() else 0o644)
+        record = self.out / 'changed' / 'extracted' / '0000.pb'
+        record.write_bytes(record.read_bytes() + b'x')
+        (self.out / 'extra' / 'extracted' / '9999.pb').write_bytes(b'')
+        (self.out / 'missing' / 'extracted' / '0001.pb').unlink()
+        (self.out / 'norecord' / 'snapshot.json').unlink()
+        code, text = self.verify_all(self.out)
+        self.assertEqual(code, 2)
+        self.assertIn('FAILED changed: checksum mismatch: extracted/0000.pb', text)
+        self.assertIn("FAILED extra: files not covered by SHA256SUMS: ['extracted/9999.pb']", text)
+        self.assertIn('FAILED missing: missing file listed in SHA256SUMS: extracted/0001.pb', text)
+        self.assertRegex(text, 'FAILED norecord: .*has no snapshot.json')
+        self.assertIn(f'ok {good.name}:', text)
+        self.assertIn('1 of 5 snapshots verified', text)
+
+    def test_verify_all_pins_snapshots_without_a_record(self):
+        name = 'ide-2.36.0-d76a6d8b8d79'
+        self.assertIn(name, tool.UNRECORDED_SNAPSHOTS)
+        old = self.out / name
+        old.mkdir()
+        (old / 'cortex.protoset').write_bytes(b'not the pinned file')
+        code, text = self.verify_all(self.out)
+        self.assertEqual(code, 2)
+        self.assertIn(f'FAILED {name}: checksum mismatch: cortex.protoset', text)
+
+    def test_verify_all_refuses_an_empty_root(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(tool.main(['verify-all', str(self.out)]), 2)
+        self.assertIn('holds no snapshots', err.getvalue())
+
     @unittest.skipUnless(HAVE_PROTOC, 'grpcio-tools is not installed')
     def test_falls_back_to_qualified_names(self):
         # Short references that compile to the wrong type, or do not compile

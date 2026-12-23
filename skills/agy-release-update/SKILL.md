@@ -146,8 +146,11 @@ out of the public diff and PR.
 
 For a requested squash and hosted landing, apply `squash-local-history` to
 the unpublished topic range, preserving its tested tree, then use `slam-dunk`
-to review and publish one single-parent commit. With one topic commit already
-present, proceed directly to the hosted gates. Follow the repository's review
+to review and publish the result, normally one single-parent commit. With one topic commit already
+present, proceed directly to the hosted gates. When a release adds two
+snapshots (agy and the desktop app), keep each in its own commit and review each
+commit separately, as [agy-proto-snapshot](../agy-proto-snapshot/SKILL.md)
+describes. Follow the repository's review
 hook policy for commits and rewrites. Flush, wait and settle findings, verify
 complete review coverage and source accounting on the final head, and check
 `assessment.ready`. Wait for all required PR jobs, verify the landed commit

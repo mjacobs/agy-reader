@@ -23,7 +23,7 @@ $(error VERSION must not contain a dollar sign)
 endif
 endif
 
-.PHONY: fmt vet lint test maintenance-test race build dist shim check clean install install-skills
+.PHONY: fmt vet lint test maintenance-test verify-snapshots race build dist shim check clean install install-skills
 
 fmt:
 	gofmt -w $(GOFILES)
@@ -43,6 +43,11 @@ maintenance-test:
 		exit 1; \
 	}
 	$(PYTHON) -B -m unittest discover -s scripts -p 'test_*.py' -v
+
+# Recheck every saved schema snapshot offline: checksums, no missing or extra
+# files, and the combined schema rebuilt from the individual records.
+verify-snapshots:
+	$(PYTHON) -B scripts/agy_proto_snapshot.py verify-all
 
 race:
 	go test -race $(PKGS)
