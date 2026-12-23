@@ -199,6 +199,16 @@ func TestMarkdownAttachmentEscapedFileURL(t *testing.T) {
 	}
 }
 
+// When both fields hold the same location, the export has only the Stored Media
+// line, which must read it as it would the source location.
+func TestMarkdownAttachmentRepeatedEscapedLocation(t *testing.T) {
+	const uri = "file:///fixture/Team%20Photos/shot.png"
+	media := map[string]string{"uri": uri, "sourceUri": uri, "displayName": "shot.png"}
+	for _, got := range attachmentLinks(t, media, "Stored Media") {
+		wantFile(t, got, "shot.png", "", "/fixture/Team Photos/shot.png")
+	}
+}
+
 func TestMarkdownAttachmentFileURLOtherForms(t *testing.T) {
 	for _, got := range attachmentLinks(t, map[string]string{"uri": "file://host/a#b.png"}, "Stored Media") {
 		wantFile(t, got, "a#b.png", "host", "/a#b.png")

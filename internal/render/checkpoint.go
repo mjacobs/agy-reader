@@ -62,7 +62,9 @@ func renderMedia(buf *bytes.Buffer, m daemon.Media) {
 		}
 	}
 	if m.URI != "" {
-		fmt.Fprintf(buf, "- **Stored Media:** %s\n", checkpointMediaReference(m.URI, m.DisplayName, false))
+		// A location that repeats the source gets no line of its own below, so it
+		// is read as a source location here.
+		fmt.Fprintf(buf, "- **Stored Media:** %s\n", checkpointMediaReference(m.URI, m.DisplayName, m.URI == m.SourceURI))
 	}
 	if m.SourceURI != "" && m.SourceURI != m.URI {
 		fmt.Fprintf(buf, "- **Source File:** %s\n", checkpointMediaReference(m.SourceURI, m.DisplayName, true))
