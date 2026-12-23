@@ -65,6 +65,7 @@ SCRIPTS = Path(__file__).resolve().parent
 PRINTER_SOURCE = SCRIPTS / "proto-printer"
 FORMAT = "agy-proto-snapshot/1"
 CLOSURE = "closure.protoset"
+STAGING_PREFIX = ".incomplete-"
 
 # Imports that only declare options and extensions, never a type a decoder
 # needs. The closure drops them; their absence from the binary is allowed.
@@ -571,7 +572,7 @@ def snapshot(options, toolchain=None):
     tools = dict(tools)
 
     workspace = Path(tempfile.mkdtemp(prefix="agy-proto-snapshot-"))
-    staging = Path(tempfile.mkdtemp(prefix=".incomplete-", dir=out_root))
+    staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=out_root))
     try:
         copy = workspace / "agy"
         provenance = {"source_url": options.source_url}
@@ -731,20 +732,23 @@ def verify_all(root):
     root = Path(root)
     if not root.is_dir():
         raise SnapshotError(f"{root} is not a directory")
-    entries = sorted(root.iterdir())
+    # A snapshot still being written is not published yet.
+    entries = sorted(p for p in root.iterdir() if not p.name.startswith(STAGING_PREFIX))
     if not entries:
         raise SnapshotError(f"{root} holds no snapshots")
     for entry in entries:
         try:
             if entry.is_symlink() or not entry.is_dir():
                 raise SnapshotError("not a snapshot directory")
-            if entry.name in UNRECORDED_SNAPSHOTS:
+            if entry.name in UNRECORDED_SNAPSHOTS and not (entry / "snapshot.json").exists():
                 files = verify_unrecorded(entry, UNRECORDED_SNAPSHOTS[entry.name])
                 yield entry.name, {"files": files, "records": None}, None
             else:
                 yield entry.name, verify(entry), None
-        except (SnapshotError, OSError, ValueError, KeyError, TypeError, EOFError, zlib.error, DecodeError) as error:
-            yield entry.name, None, f"{type(error).__name__}: {error}" if not isinstance(error, SnapshotError) else str(error)
+        except SnapshotError as error:
+            yield entry.name, None, str(error)
+        except Exception as error:  # damaged files fail in many ways; keep checking the rest
+            yield entry.name, None, f"{type(error).__name__}: {error}"
 
 
 def run_verify_all(root):
@@ -787,6 +791,10 @@ def verify(directory, binary=None):
     rebuilt, _ = build_closure(records, record["closure"]["roots"], record["closure"]["annotation_only"])
     if rebuilt.SerializeToString(deterministic=True) != (directory / CLOSURE).read_bytes():
         raise SnapshotError("closure.protoset does not match a rebuild from the saved records")
+    readable = files_in(directory / "proto")
+    expected = {file.name for file in closure.file}
+    if readable != expected:
+        raise SnapshotError(f"readable .proto files do not match the closure: {sorted(readable ^ expected)}")
     load_pool(closure)
     compiled = descriptor_pb2.FileDescriptorSet.FromString((directory / "roundtrip.protoset").read_bytes())
     differences = roundtrip_differences(closure, compiled)

@@ -362,7 +362,7 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertIn('1 of 1 snapshots verified', text)
         # Each copy is broken in its own way; one failure must not hide another.
-        for name in ('changed', 'extra', 'missing', 'norecord'):
+        for name in ('changed', 'damaged', 'extra', 'missing', 'norecord', 'unlisted'):
             shutil.copytree(good, self.out / name)
         for path in self.out.rglob('*'):
             path.chmod(0o755 if path.is_dir() else 0o644)
@@ -371,6 +371,11 @@ class Snapshot(unittest.TestCase):
         (self.out / 'extra' / 'extracted' / '9999.pb').write_bytes(b'')
         (self.out / 'missing' / 'extracted' / '0001.pb').unlink()
         (self.out / 'norecord' / 'snapshot.json').unlink()
+        (self.out / 'damaged' / 'snapshot.json').write_text('null')
+        # A readable file dropped together with its checksum entry.
+        (self.out / 'unlisted' / 'proto' / 'pkg' / 'b.proto').unlink()
+        sums = self.out / 'unlisted' / 'SHA256SUMS'
+        sums.write_text(''.join(line for line in sums.read_text().splitlines(True) if not line.endswith('  proto/pkg/b.proto\n')))
         code, text = self.verify_all(self.out)
         self.assertEqual(code, 2)
         self.assertIn('FAILED changed: checksum mismatch: extracted/0000.pb', text)
@@ -378,7 +383,20 @@ class Snapshot(unittest.TestCase):
         self.assertIn('FAILED missing: missing file listed in SHA256SUMS: extracted/0001.pb', text)
         self.assertRegex(text, 'FAILED norecord: .*has no snapshot.json')
         self.assertIn(f'ok {good.name}:', text)
-        self.assertIn('1 of 5 snapshots verified', text)
+        self.assertIn('FAILED damaged: ', text)
+        self.assertIn("FAILED unlisted: readable .proto files do not match the closure: ['pkg/b.proto']", text)
+        self.assertIn('1 of 7 snapshots verified', text)
+
+    @unittest.skipUnless(HAVE_PROTOC, 'grpcio-tools is not installed')
+    def test_verify_all_accepts_new_captures_and_skips_unfinished_ones(self):
+        printer = fake_printer(self.base, {'pkg/a.proto': A_PROTO, 'pkg/b.proto': B_PROTO})
+        good = tool.snapshot(self.options(printer=str(printer)), tool.probe_toolchain(None, str(printer)))
+        # A new capture of an old binary reuses the name of its pinned snapshot.
+        good.rename(self.out / 'agy-1.3.6-e14253aa79d4')
+        (self.out / '.incomplete-x').mkdir()
+        code, text = self.verify_all(self.out)
+        self.assertEqual(code, 0, text)
+        self.assertIn('1 of 1 snapshots verified', text)
 
     def test_verify_all_pins_snapshots_without_a_record(self):
         name = 'ide-2.36.0-d76a6d8b8d79'
