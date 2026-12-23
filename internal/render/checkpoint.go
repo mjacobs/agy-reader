@@ -96,6 +96,13 @@ func checkpointMediaReference(uri string) string {
 	if strings.IndexFunc(uri, unicode.IsControl) >= 0 {
 		return inlineCode(uri)
 	}
+	// agy writes "file://" + path with nothing escaped, so the rest is a path as
+	// is, including literal #, ?, % and &, as in clickableLink. Do not url.Parse
+	// it.
+	if len(uri) >= len("file://") && strings.EqualFold(uri[:len("file://")], "file://") {
+		path := uri[len("file://"):]
+		return checkpointLink(uri, path, filePathLinkTarget(path, true))
+	}
 	var u *url.URL
 	if strings.HasPrefix(uri, "/") {
 		// Native checkpoints store materialized attachments as absolute POSIX
@@ -123,9 +130,15 @@ func checkpointMediaReference(uri string) string {
 	// one that is part of the stored value gets its "&" written as a reference.
 	// A plain "&" stays: in a web address it separates query parameters.
 	target = entityRef.ReplaceAllString(target, "&amp;$1")
+	return checkpointLink(uri, u.Path, target)
+}
+
+// checkpointLink labels the link with the last segment of path, or with the
+// whole stored location when there is none. target must already be encoded.
+func checkpointLink(uri, path, target string) string {
 	label := uri
-	if i := strings.LastIndex(u.Path, "/"); i >= 0 && i+1 < len(u.Path) {
-		label = u.Path[i+1:]
+	if i := strings.LastIndex(path, "/"); i >= 0 && i+1 < len(path) {
+		label = path[i+1:]
 	}
 	// Brackets delimit links even inside code spans in some Markdown readers.
 	label = strings.NewReplacer("[", "&#91;", "]", "&#93;", "<", "&lt;", ">", "&gt;").Replace(label)
