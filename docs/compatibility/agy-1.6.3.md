@@ -1,9 +1,11 @@
 # agy 1.6.3 compatibility
 
-The updated reader syncs and exports conversations written by agy 1.6.3. The
-previous build refused every conversation in which the agent opened a picture,
-PDF, Word or PowerPoint file, video or sound. Other conversations already worked,
-apart from a few failed calls described below.
+The updated reader syncs and exports conversations written by agy 1.6.3. When
+the agent opens a picture, PDF, Word or PowerPoint file, video or sound with
+`read_file`, agy now saves a file path, and the previous build refused every such
+conversation. It could already read older ones that hold the picture or PDF
+itself. Other conversations already worked, apart from a few failed calls
+described below.
 
 ## What changed
 
@@ -21,9 +23,13 @@ conversation. They are not new in 1.6.3. The reader now accepts them:
 - an attempt to stop a subagent that is not running, or to stop all of them when
   none or two are running.
 
-The [schema](../../artifacts/proto-snapshots/agy-1.6.3-a62a01d46bbc/snapshot.json)
-is identical to 1.6.2. The reader now also decodes `Media.document_content_layers`,
-an older field first seen saved here. [Completeness](../completeness.md#saved-file-references-failed-reads-and-browser-calls-in-agy-163-and-desktop-2430)
+The conversation and tool definitions in the
+[schema](../../artifacts/proto-snapshots/agy-1.6.3-a62a01d46bbc/snapshot.json) are
+identical to 1.6.2. The rest of the schema is not: a remote-agent service gained a
+`GetOrgCustomizationPolicy` method and `net/proto/proto1_features.proto` is gone,
+among other changes. The reader uses none of those. It now also decodes
+`Media.document_content_layers`, an older field first seen saved here.
+[Completeness](../completeness.md#saved-file-references-failed-reads-and-browser-calls-in-agy-163-and-desktop-2430)
 describes each rule.
 
 ## Release exercise

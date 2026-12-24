@@ -1,9 +1,11 @@
 # Antigravity desktop 2.43.0 qualification
 
 The updated reader syncs and exports conversations written by Antigravity desktop
-2.43.0. The previous build refused any conversation in which the agent opened a
-picture or document, or used the built-in browser. In the December 23, 2026 Linux
-audit, all 350 conversations in the desktop store verified.
+2.43.0. The previous build refused conversations that save an opened picture or
+document as a file path, or that hold the new browser details listed below. It
+could already read older ones that hold the picture itself or lack those browser
+details. In the December 23, 2026 Linux audit, all 350 conversations in the
+desktop store verified.
 
 The audit used the running app and its live store. The server's startup log
 reported 2.43.0. Desktop 2.42.0 was never audited on its own: the app had
