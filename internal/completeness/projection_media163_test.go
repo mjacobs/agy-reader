@@ -216,6 +216,20 @@ func TestReferencedMedia163Refused(t *testing.T) {
 		raw, shown := c.pair(t)
 		require1216(t, snapshot1216(t, raw), raw, shown, Unknown)
 	})
+	t.Run("resolution note the resized record lacks", func(t *testing.T) {
+		c := picture163()
+		c.mime, c.fileBytes, c.media = "image/jpeg", 5000, nil
+		raw, shown := c.pair(t)
+		s := snapshot1216(t, raw)
+		require1216(t, s, raw, shown, Unknown)
+		if _, err := s.OfflineJSON(); err == nil {
+			t.Error("exported a resolution note beside a record without one")
+		}
+		// Without the note, the same record and another type still agree.
+		c.named = "image/png"
+		raw, shown = c.pair(t)
+		requireOfflineMatchesRPC(t, snapshot1216(t, raw), raw, shown)
+	})
 	t.Run("unfamiliar first line", func(t *testing.T) {
 		c := picture163()
 		c.note = "Something new.\n"

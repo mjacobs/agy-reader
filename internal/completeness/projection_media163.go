@@ -115,9 +115,10 @@ func referencedMediaRead163(step, generic, result, payload, item protoreflect.Me
 	}
 	// agy scales a large picture down before storing it, so the stored size is
 	// not the file's. It may also store it as a JPEG, and the text then keeps
-	// the type of the file.
+	// the type of the file. No type has a parenthesis, so one left over belongs
+	// to a note that the record does not back.
 	named, _ := mediaOption163(shown)
-	return shown == mime || (mime == "image/jpeg" && named == option)
+	return shown == mime || (mime == "image/jpeg" && named == option && !strings.Contains(shown, "("))
 }
 
 // readApproval163 reports whether a read ran without a permission prompt or

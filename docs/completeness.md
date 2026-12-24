@@ -2578,6 +2578,8 @@ to the captured PDF, DOCX, PPTX and ODT. XLSX keeps its own rule (`reads161`).
 - The last line of the text names the type and the window, such as
   `(StartPage=2, EndPage=3, MediaResolution=medium, ContentLayers=[page_image])`.
   The reader rebuilds that line from the saved record and refuses a difference.
+  A picture stored as a JPEG may name another picture type there, but no
+  resolution or window that its record lacks.
   Up to two lines before it, about the part shown, are recognized by their
   opening words and repeated as saved.
 - The call may add the options of its own kind. The reader keeps them in the call
