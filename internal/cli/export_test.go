@@ -279,3 +279,46 @@ func TestTitleFromWriteAheadLog(t *testing.T) {
 		t.Errorf("no title:\n%s", &out)
 	}
 }
+
+// Older subagents name their parent only in the agent definition they ran.
+func TestExportLastSkipsOlderSubagents(t *testing.T) {
+	config := `"plannerConfig":{"customizationConfig":{"agentPath":"file:///home/u/.gemini/antigravity-cli/brain/` + exHealth2 + `/.agents/agents/worker"}}`
+	for name, metadata := range map[string]string{
+		"executor":  `"executorMetadatas":[{"cascadeConfig":{` + config + `}}]`,
+		"generator": `"generatorMetadata":[{` + config + `}]`,
+	} {
+		for _, suffix := range []string{".db", ".trajectory.json"} {
+			t.Run(name+suffix, func(t *testing.T) {
+				root := exportStore(t)
+				id := "ffff7777-7777-4777-8777-777777777777"
+				raw := append([]byte(`{`+metadata+`,`), exportSession(id, "website", "Older worker", "")[1:]...)
+				path := filepath.Join(root, "conversations", id)
+				if err := testfixture.Source(t, path+".db", raw).Close(); err != nil {
+					t.Fatal(err)
+				}
+				if suffix != ".db" {
+					writeFileT(t, path+suffix, raw)
+				}
+				var out, msg bytes.Buffer
+				if err := Run([]string{"export", "--root", root, "last"}, &out, &msg); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(out.String(), "Add a Health badge") {
+					t.Errorf("exported the subagent:\n%s", &msg)
+				}
+			})
+		}
+	}
+}
+
+func TestExportImplicitIDInCapitals(t *testing.T) {
+	root := exportStore(t)
+	id := "abcd8888-8888-4888-8888-888888888888"
+	testfixture.LegacySource(t, filepath.Join(root, "implicit", id+".pb"), exportSession(id, "website", "Background work", ""))
+	// Whether this fixture is a valid background record does not matter here:
+	// the file must be found.
+	err := Run([]string{"export", "--root", root, strings.ToUpper(id)}, &bytes.Buffer{}, &bytes.Buffer{})
+	if err != nil && strings.Contains(err.Error(), "no conversation matches") {
+		t.Fatal(err)
+	}
+}

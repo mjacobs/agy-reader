@@ -17,6 +17,9 @@ type Opening struct {
 	Message    string // the first user message, or the prompt that started a subagent
 	Workspaces []string
 	Subagent   bool
+	// AgentPaths are the agent definitions the conversation ran with. Older
+	// subagents name their parent only there; see daemon.AgentPathParent.
+	AgentPaths []string
 }
 
 // ReadOpening reads the opening of a session database without decoding the
@@ -85,6 +88,39 @@ func readOpening(ctx context.Context, conn *sql.Conn) (Opening, error) {
 		return o, err
 	}
 	rows.Close()
+
+	// One record of each kind is enough: they repeat the same agent.
+	for _, source := range []struct {
+		table   string
+		message protoreflect.FullName
+		path    []protoreflect.Name
+	}{
+		{"executor_metadata", "exa.cortex_pb.ExecutorMetadata", []protoreflect.Name{"cascade_config", "planner_config", "customization_config"}},
+		{"gen_metadata", "exa.cortex_pb.CortexStepGeneratorMetadata", []protoreflect.Name{"planner_config", "customization_config"}},
+	} {
+		var data []byte
+		err := tx.QueryRowContext(ctx, "SELECT data FROM "+source.table+" ORDER BY idx LIMIT 1").Scan(&data)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return o, err
+		}
+		m, err := newMessage(source.message)
+		if err != nil {
+			return o, err
+		}
+		if proto.Unmarshal(data, m) != nil {
+			continue // a list can do without it
+		}
+		config := m.ProtoReflect()
+		for _, name := range source.path {
+			config = config.Get(config.Descriptor().Fields().ByName(name)).Message()
+		}
+		if p := text(config, "agent_path"); p != "" {
+			o.AgentPaths = append(o.AgentPaths, p)
+		}
+	}
 
 	var data []byte
 	err = tx.QueryRowContext(ctx, "SELECT data FROM trajectory_metadata_blob WHERE id='main'").Scan(&data)

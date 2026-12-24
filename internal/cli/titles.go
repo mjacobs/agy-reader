@@ -16,6 +16,7 @@ import (
 
 	"github.com/mjacobs/agy-reader/internal/cache"
 	"github.com/mjacobs/agy-reader/internal/completeness"
+	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
 )
 
@@ -170,14 +171,20 @@ func readOpening(ctx context.Context, s discovery.Session) (completeness.Opening
 		}
 		return parseOpening(data)
 	}
-	return completeness.ReadOpening(ctx, s.PBPath)
+	o, err := completeness.ReadOpening(ctx, s.PBPath)
+	for _, path := range o.AgentPaths {
+		o.Subagent = o.Subagent || daemon.AgentPathParent(path) != ""
+	}
+	return o, err
 }
 
 // parseOpening reads the opening from trajectory JSON. A field of an unexpected
 // type costs that field only.
 func parseOpening(data []byte) (completeness.Opening, error) {
 	var doc struct {
-		Metadata struct {
+		GeneratorMetadata json.RawMessage `json:"generatorMetadata"`
+		ExecutorMetadatas json.RawMessage `json:"executorMetadatas"`
+		Metadata          struct {
 			ParentConversationID any `json:"parentConversationId"`
 			Workspaces           []struct {
 				Folder string `json:"workspaceFolderAbsoluteUri"`
@@ -203,6 +210,11 @@ func parseOpening(data []byte) (completeness.Opening, error) {
 	}
 	parent, _ := doc.Metadata.ParentConversationID.(string)
 	o.Subagent = parent != "" || doc.AgyReader.Parent != "" || doc.Metadata.SubagentSpec != nil
+	if !o.Subagent {
+		// Older subagents name their parent only in the agent they ran.
+		configs := daemon.Trajectory{GeneratorMetadata: doc.GeneratorMetadata, ExecutorMetadatas: doc.ExecutorMetadatas}
+		o.Subagent = len(configs.AgentPathParentCascadeIDs()) > 0
+	}
 	for _, w := range doc.Metadata.Workspaces {
 		o.Workspaces = append(o.Workspaces, w.Folder)
 	}

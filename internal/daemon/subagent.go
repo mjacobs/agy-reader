@@ -107,6 +107,15 @@ func (t *Trajectory) AgentPaths() []string {
 	return out
 }
 
+// AgentPathParent returns the parent ID encoded in one agentPath value, or an
+// empty string when it names none.
+func AgentPathParent(agentPath string) string {
+	if m := brainParentRe.FindStringSubmatch(agentPath); m != nil {
+		return CanonicalCascadeID(m[1])
+	}
+	return ""
+}
+
 // AgentPathParentCascadeIDs returns the distinct parent IDs encoded in this
 // trajectory's agentPath values. Multiple values are retained so the corpus
 // resolver can diagnose conflicting high-confidence evidence instead of
@@ -114,8 +123,8 @@ func (t *Trajectory) AgentPaths() []string {
 func (t *Trajectory) AgentPathParentCascadeIDs() []string {
 	seen := map[string]bool{}
 	for _, ap := range t.AgentPaths() {
-		if m := brainParentRe.FindStringSubmatch(ap); m != nil {
-			seen[CanonicalCascadeID(m[1])] = true
+		if parent := AgentPathParent(ap); parent != "" {
+			seen[parent] = true
 		}
 	}
 	out := make([]string, 0, len(seen))

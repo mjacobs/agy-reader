@@ -84,8 +84,10 @@ Flags can come before or after these.
 // findConversation returns the session file of the one conversation that query
 // names. When several fit it shows them and fails rather than choose.
 func findConversation(ctx context.Context, roots []string, query string, skipUnreadable bool, msg io.Writer) (string, error) {
-	if daemon.CanonicalCascadeID(query) != "" {
-		_, s, found, skipped, err := findSessionRootPolicy(roots, query, skipUnreadable, msg)
+	if id := daemon.CanonicalCascadeID(query); id != "" {
+		// Session files have lower-case names. A file named otherwise is still
+		// found below, where letter case does not matter.
+		_, s, found, skipped, err := findSessionRootPolicy(roots, id, skipUnreadable, msg)
 		if err != nil {
 			return "", err
 		}
