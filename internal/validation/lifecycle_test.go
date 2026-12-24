@@ -269,8 +269,12 @@ func TestLifecycleMultiSurfaceEndToEnd(t *testing.T) {
 		CascadeID: acpConvID, FullJSON: acpPayload, DefaultJSON: acpPayload,
 	})
 
+	ideConfigDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatalf("resolve UserConfigDir: %v", err)
+	}
 	testfixture.AdvertiseCLIDaemon(t, cliRoot, cliDaemon.BaseURL)
-	testfixture.AdvertiseIDEDaemon(t, xdgConfig, ideDaemon.BaseURL, "FAKE_TEST_IDE_CSRF")
+	testfixture.AdvertiseIDEDaemon(t, ideConfigDir, ideDaemon.BaseURL, "FAKE_TEST_IDE_CSRF")
 	testfixture.AdvertiseACPDaemon(t, acpRoot, acpDaemon.BaseURL)
 
 	roots := []string{cliRoot, ideRoot, acpRoot}

@@ -136,10 +136,21 @@ class TestScrubber(unittest.TestCase):
             )
             sweep_out = Path(td) / "sweep-out"
             sweep_summary = cpc.scrub_directory(sweep, sweep_out, id_start=0x20)
-            self.assertEqual(sweep_summary["cases"][0]["slug"], cid)
-            self.assertEqual(sweep_summary["cases"][0]["id"], "10000000-0000-4000-8000-000000000020")
-            sw_full = json.loads((sweep_out / cid / "full.json").read_text(encoding="utf-8"))
+            want_id = "10000000-0000-4000-8000-000000000020"
+            self.assertEqual(sweep_summary["cases"][0]["slug"], want_id)
+            self.assertEqual(sweep_summary["cases"][0]["id"], want_id)
+            sw_full = json.loads((sweep_out / want_id / "full.json").read_text(encoding="utf-8"))
             self.assertEqual(sw_full["note"], "/home/fixture/project")
+
+            # Reusing a raw dir with only_slugs must exclude stale pairs from earlier runs.
+            stale = Path(td) / "raw" / "stale-case"
+            stale.mkdir(parents=True)
+            (stale / "full.json").write_text(json.dumps(payload), encoding="utf-8")
+            (stale / "default.json").write_text(json.dumps(payload), encoding="utf-8")
+            only_out = Path(td) / "only-out"
+            only_summary = cpc.scrub_directory(Path(td) / "raw", only_out, only_slugs={"case-one"})
+            self.assertEqual([c["slug"] for c in only_summary["cases"]], ["case-one"])
+            self.assertFalse((only_out / "stale-case").exists())
 
             # Empty input directory must refuse rather than returning 0 cases.
             empty = Path(td) / "empty"
@@ -171,6 +182,44 @@ class TestScrubber(unittest.TestCase):
         with mock.patch.object(cpc, "_post_json", side_effect=fake_post):
             with self.assertRaises(RuntimeError):
                 cpc._fetch_trajectory("http://127.0.0.1:1", "10000000-0000-4000-8000-000000000001", full=True)
+
+    def test_fetch_trajectory_pages_singular_executor_metadata_total(self) -> None:
+        calls = []
+
+        def fake_post(base_url, method, body, csrf_token=""):
+            calls.append((method, body))
+            if method == "GetCascadeTrajectory":
+                return {
+                    "trajectory": {"cascadeId": body["cascadeId"], "executorMetadatas": [{"idx": 0}]},
+                    "numTotalExecutorMetadata": 2,
+                }
+            self.assertEqual(method, "GetCascadeTrajectoryExecutorMetadatas")
+            self.assertEqual(body["executorMetadataOffset"], 1)
+            return {"executorMetadata": [{"idx": 1}]}
+
+        with mock.patch.object(cpc, "_post_json", side_effect=fake_post):
+            got = cpc._fetch_trajectory("http://127.0.0.1:1", "10000000-0000-4000-8000-000000000001", full=True)
+        self.assertEqual(got["executorMetadatas"], [{"idx": 0}, {"idx": 1}])
+        self.assertEqual(len(calls), 2)
+
+    def test_main_live_forwards_id_start_and_exits_nonzero_on_zero_captured(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            with mock.patch.object(cpc, "run_live_capture", return_value={"captured": 1}) as m:
+                rc = cpc.main(["--live", "--id-start", "4096", "--out", str(out)])
+            self.assertEqual(rc, 0)
+            self.assertEqual(m.call_args.kwargs["id_start"], 4096)
+
+            with mock.patch.object(cpc, "run_live_capture", return_value={"captured": 0, "error": "none"}):
+                rc = cpc.main(["--live", "--out", str(out)])
+            self.assertEqual(rc, 1)
+
+    def test_write_private_text_sets_0600_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "sub" / "full.json"
+            cpc._write_private_text(p, "{}\n")
+            self.assertEqual(p.stat().st_mode & 0o077, 0)
+            self.assertEqual(p.parent.stat().st_mode & 0o077, 0)
 
 
 class TestPrivacyGate(unittest.TestCase):
@@ -295,6 +344,11 @@ class TestPrivacyGate(unittest.TestCase):
             issues = cpc.check_privacy_corpus(cdir)
             self.assertTrue(any("192.168.1.20" in i for i in issues), issues)
             self.assertTrue(any("bob@company.io" in i for i in issues), issues)
+
+            # Unregistered files sitting in the corpus dir must also be scanned.
+            (cdir / "raw-copy.json").write_text('{"t":"ya29.' + ("a" * 24) + '"}', encoding="utf-8")
+            issues = cpc.check_privacy_corpus(cdir)
+            self.assertTrue(any("raw-copy.json" in i for i in issues), issues)
 
 
 class TestCleanroomHelpers(unittest.TestCase):
