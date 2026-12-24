@@ -556,6 +556,109 @@ func TestArchivedWALChangedDuringReadIsNotExported(t *testing.T) {
 	}
 }
 
+// Archiving moves the database first and its log in a second step, which can
+// come between reading the archived files and checking them again. Only that
+// move of the same, unchanged log is accepted.
+func TestArchivedWALThatFollowsDuringRead(t *testing.T) {
+	check := func(t *testing.T, err error) {
+		t.Helper()
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	// replace puts another file with the same bytes and time at path.
+	replace := func(t *testing.T, path string) {
+		data, err := os.ReadFile(path)
+		check(t, err)
+		info, err := os.Stat(path)
+		check(t, err)
+		check(t, os.WriteFile(path+".new", data, 0o600))
+		check(t, os.Chtimes(path+".new", info.ModTime(), info.ModTime()))
+		check(t, os.Rename(path+".new", path))
+	}
+	for _, tc := range []struct {
+		name string
+		// emptyBeside puts an empty log beside the archived database before the
+		// first read.
+		emptyBeside bool
+		during      func(t *testing.T, f *archiveFixture)
+		exported    bool
+	}{
+		{name: "the log followed", exported: true, during: func(t *testing.T, f *archiveFixture) {
+			f.move(t, "-wal", "-shm")
+		}},
+		{name: "another file", during: func(t *testing.T, f *archiveFixture) {
+			f.move(t, "-wal", "-shm")
+			replace(t, f.archived+"-wal")
+		}},
+		{name: "another size", during: func(t *testing.T, f *archiveFixture) {
+			f.move(t, "-wal", "-shm")
+			path := f.archived + "-wal"
+			info, err := os.Stat(path)
+			check(t, err)
+			check(t, os.Truncate(path, info.Size()+1))
+			check(t, os.Chtimes(path, info.ModTime(), info.ModTime()))
+		}},
+		{name: "another time", during: func(t *testing.T, f *archiveFixture) {
+			f.move(t, "-wal", "-shm")
+			now := time.Now()
+			check(t, os.Chtimes(f.archived+"-wal", now, now))
+		}},
+		{name: "other contents with the same size and time", during: func(t *testing.T, f *archiveFixture) {
+			f.move(t, "-wal", "-shm")
+			path := f.archived + "-wal"
+			info, err := os.Stat(path)
+			check(t, err)
+			// SQLite ignores a log whose header it cannot read, and the steps
+			// are only in the log.
+			log, err := os.OpenFile(path, os.O_WRONLY, 0)
+			check(t, err)
+			_, err = log.WriteAt(make([]byte, 32), 0)
+			check(t, err)
+			check(t, log.Close())
+			check(t, os.Chtimes(path, info.ModTime(), info.ModTime()))
+		}},
+		{name: "a log in both places", during: func(t *testing.T, f *archiveFixture) {
+			check(t, os.Link(f.s.PBPath+"-wal", f.archived+"-wal"))
+		}},
+		{name: "the log vanished", during: func(t *testing.T, f *archiveFixture) {
+			check(t, os.Remove(f.s.PBPath+"-wal"))
+		}},
+		{name: "a new log at the original path", during: func(t *testing.T, f *archiveFixture) {
+			f.move(t, "-wal", "-shm")
+			check(t, os.WriteFile(f.s.PBPath+"-wal", []byte("new"), 0o600))
+		}},
+		{name: "over an empty log", emptyBeside: true, during: func(t *testing.T, f *archiveFixture) {
+			f.move(t, "-wal", "-shm")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newArchiveFixture(t)
+			// Leave the steps in the log alone: the database file has none.
+			testfixture.Exec(t, f.db, `PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+				CREATE TEMP TABLE kept AS SELECT * FROM steps; DELETE FROM steps; PRAGMA wal_checkpoint(TRUNCATE);
+				INSERT INTO steps SELECT * FROM kept`)
+			f.age(t)
+			_, export := f.backedUp(t)
+			f.move(t, "")
+			if tc.emptyBeside {
+				check(t, os.WriteFile(f.archived+"-wal", nil, 0o600))
+			}
+			ran := false
+			archivedReadHook = func() { ran = true; tc.during(t, f) }
+			t.Cleanup(func() { archivedReadHook = nil })
+			if tc.exported {
+				f.requireExported(t, export)
+			} else {
+				f.requireRefused(t, export)
+			}
+			if !ran {
+				t.Fatal("the archived files were not read")
+			}
+		})
+	}
+}
+
 // An export that is already there may be newer than the backup, so an archived
 // source never replaces it.
 func TestArchivedWALDoesNotReplaceVerifiedSidecar(t *testing.T) {
