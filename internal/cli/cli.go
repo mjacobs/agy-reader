@@ -130,7 +130,7 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 	args := fs.Args()
 	if len(args) > 0 && args[0] == "doctor" {
 		if runDoctor(stdout, roots, problems, explicitRoots) != 0 {
-			os.Exit(1)
+			return &ExitError{Code: 1}
 		}
 		return nil
 	}
@@ -221,7 +221,7 @@ func runDoctorSubcommand(argv []string, stdout, stderr io.Writer) error {
 	}
 	explicitRoots := len(rootFlags) > 0 || os.Getenv("ANTIGRAVITY_CLI_ROOT") != ""
 	if runDoctor(stdout, roots, problems, explicitRoots) != 0 {
-		os.Exit(1)
+		return &ExitError{Code: 1}
 	}
 	return nil
 }

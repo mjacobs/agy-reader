@@ -386,3 +386,56 @@ func TestAuditSweepCanceledDuringSlowACPListingDoesNotCreateOut(t *testing.T) {
 		t.Fatalf("canceled audit-sweep created --out %s (stat err=%v)", dest, statErr)
 	}
 }
+
+func TestAuditSweepSaveFull(t *testing.T) {
+	root := t.TempDir()
+	dbPath := filepath.Join(root, "conversations", sweepTestID+".db")
+	db := testfixture.Source(t, dbPath, qualifyPayload(sweepTestID))
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	fullJSON := qualifyPayload(sweepTestID)
+	defaultJSON := []byte(`{"cascadeId":"` + sweepTestID + `","metadata":{},"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"fixture ` + sweepTestID[:8] + `"}}]}`)
+	d := testfixture.NewReplayDaemon(t, testfixture.ReplayEntry{
+		CascadeID:   sweepTestID,
+		FullJSON:    fullJSON,
+		DefaultJSON: defaultJSON,
+	})
+	d.CSRFToken = "fixture-secret"
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", d.BaseURL)
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "fixture-secret")
+
+	dest := filepath.Join(t.TempDir(), "sweep-full")
+	var out bytes.Buffer
+	if err := RunAuditSweepTo(t.Context(), []string{"--root", root, "--out", dest, "--save-full"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	m := readSweepManifest(t, dest)
+	if !m.Complete || m.Version != SweepManifestVersion || len(m.Sessions) != 1 || m.ReaderSync.Verified != 1 {
+		t.Fatalf("bad manifest: %+v", m)
+	}
+	gotFull, err := os.ReadFile(filepath.Join(dest, "full", sweepTestID+".full.json"))
+	if err != nil {
+		t.Fatalf("read saved full response: %v", err)
+	}
+	if !bytes.Equal(gotFull, fullJSON) {
+		t.Fatalf("saved full response = %s, want %s", gotFull, fullJSON)
+	}
+	gotDefault, err := os.ReadFile(filepath.Join(dest, "corpus", sweepTestID+".trajectory.json"))
+	if err != nil {
+		t.Fatalf("read saved default response: %v", err)
+	}
+	if !bytes.Equal(gotDefault, defaultJSON) {
+		t.Fatalf("saved default response = %s, want %s", gotDefault, defaultJSON)
+	}
+	info, err := os.Stat(filepath.Join(dest, "full"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("non-private full/ dir mode %o", info.Mode().Perm())
+	}
+	if d.Count("GetCascadeTrajectory:full") < 2 {
+		t.Fatalf("expected full RPC for both --save-full and qualification, got %d", d.Count("GetCascadeTrajectory:full"))
+	}
+}

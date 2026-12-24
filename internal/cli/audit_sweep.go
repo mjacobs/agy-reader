@@ -95,11 +95,12 @@ func RunAuditSweepTo(ctx context.Context, args []string, out io.Writer) error {
 	root := fs.String("root", "", "one session store (default: ANTIGRAVITY_CLI_ROOT or CLI store)")
 	dest := fs.String("out", "", "new private directory for corpus/ and manifest.json; must not exist")
 	timeout := fs.Duration("timeout", 30*time.Second, "timeout per conversation fetch")
+	saveFull := fs.Bool("save-full", false, "also save full raw daemon responses under full/<id>.full.json")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 || *dest == "" || *timeout <= 0 {
-		return fmt.Errorf("usage: agy-reader audit-sweep --out=NEW_DIRECTORY [--root=PATH] [--timeout=30s]")
+		return fmt.Errorf("usage: agy-reader audit-sweep --out=NEW_DIRECTORY [--root=PATH] [--timeout=30s] [--save-full]")
 	}
 	if *root == "" {
 		var err error
@@ -143,6 +144,13 @@ func RunAuditSweepTo(ctx context.Context, args []string, out io.Writer) error {
 	if err := os.Mkdir(corpus, 0o700); err != nil {
 		return err
 	}
+	var fullDir string
+	if *saveFull {
+		fullDir = filepath.Join(*dest, "full")
+		if err := os.Mkdir(fullDir, 0o700); err != nil {
+			return err
+		}
+	}
 	m := SweepManifest{
 		Version: SweepManifestVersion, Root: absRoot, Endpoint: conn.BaseURL, AgyVersion: doctor.AgyVersion(),
 		Started: time.Now().UTC(), Selected: len(sessions), Sessions: []SweepSession{},
@@ -165,6 +173,16 @@ func RunAuditSweepTo(ctx context.Context, args []string, out io.Writer) error {
 		}
 		if fetchErr == nil {
 			fetchErr = os.WriteFile(filepath.Join(corpus, s.CascadeID+".trajectory.json"), t.RawJSON, 0o600)
+		}
+		if fetchErr == nil && *saveFull {
+			fullCtx, fullCancel := context.WithTimeout(ctx, *timeout)
+			fullTraj, fullErr := fetchSweepFull(fullCtx, client, s, t.CascadeID)
+			fullCancel()
+			if fullErr != nil {
+				fetchErr = fmt.Errorf("fetch full response: %w", fullErr)
+			} else {
+				fetchErr = os.WriteFile(filepath.Join(fullDir, s.CascadeID+".full.json"), fullTraj.RawJSON, 0o600)
+			}
 		}
 		if fetchErr != nil {
 			m.FailedID = s.CascadeID
@@ -215,6 +233,18 @@ func fetchSweepPresentation(ctx context.Context, c *daemon.Client, s discovery.S
 		return nil, err
 	}
 	return c.GetTranscript(ctx, snap.CascadeID(), false, snap.StepCount, snap.GeneratorCount(), snap.OmittedExecutors)
+}
+
+func fetchSweepFull(ctx context.Context, c *daemon.Client, s discovery.Session, id string) (*daemon.Trajectory, error) {
+	t, err := c.GetFullRawTrajectory(ctx, id)
+	if !errors.Is(err, daemon.ErrRecovery) || errors.Is(err, daemon.ErrAuthentication) {
+		return t, err
+	}
+	snap, sourceErr := completeness.ReadSyncSnapshot(ctx, s.PBPath)
+	if sourceErr != nil || snap.OmittedExecutors == 0 {
+		return nil, err
+	}
+	return c.GetTranscript(ctx, snap.CascadeID(), true, snap.StepCount, snap.GeneratorCount(), snap.OmittedExecutors)
 }
 
 func checkSweepIdentity(ctx context.Context, s discovery.Session, got string, returned map[string]string) error {
