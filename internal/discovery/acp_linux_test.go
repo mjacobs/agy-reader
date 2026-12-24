@@ -134,6 +134,19 @@ func TestACPEndpointFindsAgyServerWithCLILogName(t *testing.T) {
 	}
 }
 
+func TestACPEndpointPrefersServerLogOverOpenCLILog(t *testing.T) {
+	for _, fd := range []string{"1", "9"} { // scanned before and after the server log (fd 2)
+		proc, root := acpProcFixture(t)
+		procFile(t, filepath.Join(proc, "300/cmdline"), "/opt/fixture/agy\x00acp\x00")
+		stale := filepath.Join(root, "log/cli-launcher.log")
+		procFile(t, stale, "Language server listening on random port at 41000 for HTTP\n")
+		procLink(t, filepath.Join(proc, "300/fd", fd), stale)
+		if base, _ := cliEndpointFromProc(proc, root, ""); base != "http://127.0.0.1:41111" {
+			t.Fatalf("CLI log on fd %s: got %q, want the port from the server log", fd, base)
+		}
+	}
+}
+
 // An agy that is not an ACP server is never matched through an ACP server log,
 // so the CLI and ACP ownership rules stay separate.
 func TestAgyProcessIgnoresACPServerLog(t *testing.T) {

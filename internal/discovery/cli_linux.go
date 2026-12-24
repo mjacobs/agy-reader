@@ -116,7 +116,8 @@ func cliEndpointsFromProc(proc, root, wantedURL string) []Connection {
 			}
 			if acp && isACPServerLog(root, target) {
 				logPath = target
-			} else if !agy {
+			} else if !agy || (acp && isACPServerLog(root, logPath)) {
+				// An ACP server's own log wins over a CLI log it also holds.
 				continue
 			} else if target == filepath.Join(root, "cli.log") ||
 				(filepath.Dir(target) == filepath.Join(root, "log") && strings.HasPrefix(filepath.Base(target), "cli-") && strings.HasSuffix(target, ".log")) {
