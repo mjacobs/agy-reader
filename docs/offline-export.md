@@ -14,7 +14,38 @@ agy-reader export-offline --format=json /path/to/session.db
 agy-reader export-offline --format=md --out=/path/to/new-transcript.md /path/to/session.db
 ```
 
-Flags precede the path. Both formats default to stdout; Markdown is the default
+## Export by name
+
+`agy-reader export` finds the session file for you and then exports it as
+`export-offline` does, with the same formats, checks and `--out` rules:
+
+```bash
+agy-reader export last
+agy-reader export 7d0f3c1e
+agy-reader export --out=chat.md health check
+```
+
+It searches the stores that `--list` shows; `--root` selects others. The name is
+tried in this order:
+
+1. `last` is the most recently changed conversation, leaving out subagents.
+2. A full conversation id, which can also name a background `implicit/` record.
+3. The first 4 or more characters of an id. If no id starts that way, the text
+   is searched for as a word.
+4. Words. Every word must appear in the first message or in the name of the
+   project folder, in any order and letter case. Later messages are not
+   searched. Subagents count only when no other conversation matches.
+
+If several conversations match, the command lists up to 10 and fails without
+exporting. The conversation it chose is named on stderr, so stdout holds only
+the transcript. When two stores hold the same conversation, an id or words
+select the copy in the first store.
+
+Flags can come before or after the name.
+
+## Export a session file
+
+With `export-offline`, flags precede the path. Both formats default to stdout; Markdown is the default
 format. `--out` creates a new file (mode `0600` on filesystems with Unix
 permissions) and refuses existing paths, including symlinks. Prefer it to shell
 redirection when protecting an existing file matters: the shell can truncate a redirected file before the reader starts.

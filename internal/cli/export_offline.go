@@ -57,6 +57,12 @@ func RunExportOffline(ctx context.Context, argv []string, stdout, stderr io.Writ
 	if !offlineSourceName(path) {
 		return errors.New("export-offline requires a .db or .pb session")
 	}
+	return exportOfflineFile(ctx, path, *format, *out, *withChildren, stdout, stderr)
+}
+
+// exportOfflineFile writes the transcript of one session file. The format and
+// the file name are already checked.
+func exportOfflineFile(ctx context.Context, path, format, out string, withChildren bool, stdout, stderr io.Writer) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
@@ -75,13 +81,13 @@ func RunExportOffline(ctx context.Context, argv []string, stdout, stderr io.Writ
 	if err != nil {
 		return err
 	}
-	if *format == "md" {
+	if format == "md" {
 		var trajectory daemon.Trajectory
 		if err = json.Unmarshal(data, &trajectory); err != nil {
 			return fmt.Errorf("render offline trajectory: %w", err)
 		}
 		var resolver render.SubagentResolver
-		if *withChildren {
+		if withChildren {
 			resolver, err = buildOfflineSubagentResolver(ctx, path, info, &trajectory, stderr)
 			if err != nil {
 				return err
@@ -108,8 +114,8 @@ func RunExportOffline(ctx context.Context, argv []string, stdout, stderr io.Writ
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	if *out != "" {
-		return writeNewExport(*out, bytes.NewReader(data))
+	if out != "" {
+		return writeNewExport(out, bytes.NewReader(data))
 	}
 	_, err = io.Copy(stdout, bytes.NewReader(data))
 	return err

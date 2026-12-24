@@ -19,13 +19,10 @@ read, search, commit, or feed to other tools.
   before it is supported; see [Compatibility](#compatibility).
 
 ```bash
-agy-reader --list
-ls ~/.gemini/antigravity-cli/conversations/SESSION_ID.*
-agy-reader export-offline --out=transcript.md /path/to/session-file
+agy-reader --list                                 # what you worked on, newest first
+agy-reader export last                            # the latest one, as Markdown
+agy-reader export --out=chat.md health check      # the one whose first message has these words
 ```
-
-`SESSION_ID` is a conversation id from the list. Replace `/path/to/session-file`
-with the `.db` file shown by `ls`, or the `.pb` file for an older conversation.
 
 ## What a transcript looks like
 
@@ -128,21 +125,46 @@ path; see
 
 ## Quick start
 
-List your conversations. This reads the session directories only and works
-with Antigravity closed:
+List your conversations, newest first. This reads the session directories only
+and works with Antigravity closed:
 
 ```bash
 agy-reader --list
 ```
 
-### Offline export
+```
+* 7d0f3c1e-52a4-4b86-9f0e-3a1c5b7d9e21  2026-01-02 09:14  shop-api            The health check returns 200 even when the database is down. Fix it.
+  b19a64d8-0c3f-4e75-8a52-6f2e8d4c7b10  2026-01-01 17:40  website             Make the pricing page readable on a phone
+```
 
-Export a session file directly. Nothing else needs to be running.
-Use an id from `agy-reader --list` and replace `/path/to/session-file` with
-the matching filename. Current conversations end in `.db` and older ones end in `.pb`.
+Each row shows the project folder and the start of your first message. A script
+that reads the output through a pipe gets the plain rows it always did, without
+those two columns; add `--titles` to include them, as in
+`agy-reader --list --titles | grep shop-api`.
+
+### Export a conversation
+
+Name the conversation in any of these ways. Nothing else needs to be running:
 
 ```bash
-ls ~/.gemini/antigravity-cli/conversations/SESSION_ID.*
+agy-reader export last                          # the most recently changed one
+agy-reader export 7d0f                          # an id, or the start of one
+agy-reader export health check                  # words from its first message or project
+agy-reader export last --out=chat.md            # to a new file
+agy-reader export last --format=json
+agy-reader export last --with-children          # with its subagents' transcripts
+```
+
+When several conversations match, it lists them and exports nothing. `last`
+skips subagents, and words match a subagent only when nothing else fits.
+Details: [Export by name](docs/offline-export.md#export-by-name).
+
+### Offline export
+
+To export a session file by its path, such as one from a backup, use
+`export-offline`. Current conversations end in `.db` and older ones end in `.pb`:
+
+```bash
 agy-reader export-offline /path/to/session-file
 agy-reader export-offline --format=json ~/.gemini/antigravity/conversations/SESSION_ID.db
 agy-reader export-offline --with-children --out=transcript.md /path/to/session.db
