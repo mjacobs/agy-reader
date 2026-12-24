@@ -565,13 +565,14 @@ def run_live_capture(
         root = Path(td)
         temp_home = root / "home"
         workspace = root / "workspace"
-        raw_dir = keep_raw if keep_raw is not None else (root / "raw")
-        raw_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(raw_dir, 0o700)
         create_synthetic_workspace(workspace)
 
         if not setup_cleanroom_home(temp_home, symlink_oauth=True):
             raise RuntimeError("missing ~/.gemini/antigravity-cli/antigravity-oauth-token")
+
+        raw_dir = keep_raw if keep_raw is not None else (root / "raw")
+        if not raw_dir.exists():
+            raw_dir.mkdir(parents=True, mode=0o700)
 
         env = build_clean_env(temp_home, agy)
         seen_ids: set[str] = set()
@@ -990,13 +991,20 @@ def scrub_directory(
         allow_synthetic_secrets=allow_synthetic_secrets,
     )
     results = []
+    seen_out_slugs: set[str] = set()
     for slug, full_p, def_p in pairs:
         full_obj = json.loads(full_p.read_text(encoding="utf-8"))
         def_obj = json.loads(def_p.read_text(encoding="utf-8"))
         s_full, s_def = scrubber.scrub_pair(full_obj, def_obj)
-        out_slug = scrubber.scrub_string(slug)
+        base_slug = scrubber.scrub_string(slug)
         if UUID_RE.fullmatch(slug):
-            out_slug = scrubber.map_uuid(slug)
+            base_slug = scrubber.map_uuid(slug)
+        out_slug = base_slug
+        suffix = 2
+        while out_slug in seen_out_slugs:
+            out_slug = f"{base_slug}-{suffix}"
+            suffix += 1
+        seen_out_slugs.add(out_slug)
         issues = check_privacy_json(
             s_full, allow_synthetic_secrets=allow_synthetic_secrets, label=f"{out_slug}/full.json"
         ) + check_privacy_json(
@@ -1005,7 +1013,7 @@ def scrub_directory(
         if issues:
             raise RuntimeError(f"privacy gate refused scrubbed case {out_slug}:\n" + "\n".join(issues[:20]))
         dst = out_dir / out_slug
-        dst.mkdir(parents=True, exist_ok=True)
+        dst.mkdir(parents=True, exist_ok=False)
         (dst / "full.json").write_text(json.dumps(s_full, indent=1) + "\n", encoding="utf-8")
         (dst / "default.json").write_text(json.dumps(s_def, indent=1) + "\n", encoding="utf-8")
         results.append({"slug": out_slug, "id": s_full.get("cascadeId", "")})
