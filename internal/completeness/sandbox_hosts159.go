@@ -92,14 +92,15 @@ type jsonObjectMember struct {
 
 // normalizeSandboxAllowlist159 rewrites agy 1.5.9's SidecarSandboxConfig field 5
 // JSON key ("allowedHosts" / "allowed_hosts") to "allowedHttpHosts" in place
-// within the raw JSON token spans, leaving every other byte untouched.
-func normalizeSandboxAllowlist159(data []byte, descriptor protoreflect.MessageDescriptor) ([]byte, error) {
+// within the raw JSON token spans, leaving every other byte untouched. The bool
+// reports whether anything was rewritten.
+func normalizeSandboxAllowlist159(data []byte, descriptor protoreflect.MessageDescriptor) ([]byte, bool, error) {
 	var spans []jsonSpan
 	if err := collectSandboxHostAliases(data, jsonSpan{0, len(data)}, descriptor, 0, &spans); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(spans) == 0 {
-		return data, nil
+		return data, false, nil
 	}
 	slices.SortFunc(spans, func(a, b jsonSpan) int {
 		return cmp.Compare(a.start, b.start)
@@ -110,14 +111,14 @@ func normalizeSandboxAllowlist159(data []byte, descriptor protoreflect.MessageDe
 	pos := 0
 	for _, s := range spans {
 		if s.start < pos || s.end > len(data) || s.start >= s.end {
-			return nil, errors.New("invalid trajectory JSON")
+			return nil, false, errors.New("invalid trajectory JSON")
 		}
 		out.Write(data[pos:s.start])
 		out.WriteString(canonicalKey)
 		pos = s.end
 	}
 	out.Write(data[pos:])
-	return out.Bytes(), nil
+	return out.Bytes(), true, nil
 }
 
 func collectSandboxHostAliases(data []byte, span jsonSpan, md protoreflect.MessageDescriptor, depth int, spans *[]jsonSpan) error {

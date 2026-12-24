@@ -51,6 +51,14 @@ func (s *Snapshot) compareSupportedPresentation(presentation []byte) (Result, bo
 	return compareProjections147(s.trajectory, projected, presentation), false
 }
 
+func (s *Snapshot) compareSupportedPresentationParsed(compact []byte, parsed map[string]any) (Result, bool) {
+	projected, err := project(s.trajectory)
+	if err != nil {
+		return Result{Unknown, err.Error()}, true
+	}
+	return compareProjections147Parsed(s.trajectory, projected, compact, parsed), false
+}
+
 // ComparePresentation checks the supported daemon projection, not a lossless
 // archive. Use CheckAttestation to validate cached evidence and its source-only
 // records; this comparison alone cannot mint a completeness attestation.
@@ -139,10 +147,14 @@ func compareProjection(projected proto.Message, raw []byte) Result {
 	if err != nil {
 		return Result{Unknown, err.Error()}
 	}
-	incoming, err := rpcMessage(stripped)
+	incoming, err := rpcMessagePrechecked(stripped, nil)
 	if err != nil {
 		return Result{Unknown, err.Error()}
 	}
+	return compareProjectedIncoming(projected, incoming)
+}
+
+func compareProjectedIncoming(projected, incoming proto.Message) Result {
 	if !proto.Equal(projected, incoming) {
 		return Result{Incomplete, PresentationDiffers}
 	}
@@ -153,15 +165,28 @@ func rpcMessage(raw []byte) (proto.Message, error) {
 	if _, err := decodeTopLevelObject(raw); err != nil {
 		return nil, err
 	}
+	return rpcMessagePrechecked(raw, nil)
+}
+
+func rpcMessagePrechecked(raw []byte, parsed map[string]any) (proto.Message, error) {
+	if len(raw) > maxBytes {
+		return nil, errors.New("RPC size limit")
+	}
 	m, err := newMessage("gemini_coder.Trajectory")
 	if err != nil {
 		return nil, err
 	}
-	data, err := normalizeSandboxAllowlist159(raw, m.ProtoReflect().Descriptor())
+	desc := m.ProtoReflect().Descriptor()
+	data, changed, err := normalizeSandboxAllowlist159(raw, desc)
 	if err != nil {
 		return nil, err
 	}
-	if err = validateRPCEnums(data, m.ProtoReflect().Descriptor()); err != nil {
+	if parsed != nil && !changed {
+		err = validateJSONMessage(parsed, desc, 0)
+	} else {
+		err = validateRPCEnums(data, desc)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if err = (protojson.UnmarshalOptions{DiscardUnknown: true, Resolver: schemaTypes, RecursionLimit: maxDepth}).Unmarshal(data, m); err != nil {

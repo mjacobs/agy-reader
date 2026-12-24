@@ -520,3 +520,57 @@ func TestReadCascadeIDReadOnlyArchiveCleanlyClosedWAL(t *testing.T) {
 		t.Fatalf("ReadCascadeID with -wal present in 0555 dir = (%q, %v), want error and empty ID", got, err)
 	}
 }
+
+func TestHashHTMLEscapedJSONAndParsedEquivalence(t *testing.T) {
+	samples := []string{
+		`{"cascadeId":"11111111-1111-4111-8111-111111111111","metadata":{},"steps":[]}`,
+		`{"cascadeId":"id","text":"a < b && c > d & <script>","sep":"\u2028\u2029","rawSep":"a` + "\u2028" + `b` + "\u2029" + `c","big":9007199254740993,"agyReader":{"parentCascadeId":"22222222-2222-4222-8222-222222222222"}}`,
+		`{"a":"<&>","b":["\u003c","\u003e","\u0026"],"nested":{"k<1>":"v&2","n":1.5e20}}`,
+	}
+	for i, raw := range samples {
+		want, err := PayloadDigest([]byte(raw))
+		if err != nil {
+			t.Fatalf("sample %d PayloadDigest: %v", i, err)
+		}
+		top, err := decodePayloadObject([]byte(raw))
+		if err != nil {
+			t.Fatalf("sample %d decodePayloadObject: %v", i, err)
+		}
+		compact, err := encodeCompactPayload(top)
+		if err != nil {
+			t.Fatalf("sample %d encodeCompactPayload: %v", i, err)
+		}
+		if got := hashHTMLEscapedJSON(compact); got != want {
+			t.Fatalf("sample %d hashHTMLEscapedJSON = %s, want %s", i, got, want)
+		}
+	}
+
+	// Verify hasCommandWait147Parsed matches hasCommandWait147 across edge cases.
+	s, _ := fixture(t)
+	projected, err := project(s.trajectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitInputs := []string{
+		`{"cascadeId":"11111111-1111-4111-8111-111111111111"}`,
+		`{"steps":null}`,
+		`{"steps":"bad"}`,
+		`{"steps":[null]}`,
+		`{"steps":["bad"]}`,
+		`{"steps":[{"runCommand":{"waitMsBeforeAsync":0}}]}`,
+		`{"steps":[{"run_command":{"wait_ms_before_async":null}}]}`,
+		`{"steps":[{"runCommand":{"commandLine":"echo hi"}}]}`,
+	}
+	for _, raw := range waitInputs {
+		wantP, wantS, wantErr := hasCommandWait147(s.trajectory, projected, []byte(raw))
+		top, err := decodePayloadObject([]byte(raw))
+		if err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		gotP, gotS, gotErr := hasCommandWait147Parsed(s.trajectory, projected, top)
+		if gotP != wantP || gotS != wantS || (gotErr != nil) != (wantErr != nil) {
+			t.Fatalf("hasCommandWait147Parsed(%s) = (%v,%v,%v), want (%v,%v,%v)",
+				raw, gotP, gotS, gotErr, wantP, wantS, wantErr)
+		}
+	}
+}

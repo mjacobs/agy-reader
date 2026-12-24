@@ -18,14 +18,42 @@ import (
 // source-derived waits on 1.4.7. Compare two entire source-built projections;
 // never remove incoming fields or choose behavior independently per step.
 func compareProjections147(source, historical proto.Message, raw []byte) Result {
-	r := compareProjection(historical, raw)
+	stripped, err := stripOfflineReaderMetadata(raw)
+	if err != nil {
+		return Result{Unknown, err.Error()}
+	}
+	incoming, err := rpcMessagePrechecked(stripped, nil)
+	if err != nil {
+		return Result{Unknown, err.Error()}
+	}
+	return compareProjections147Incoming(source, historical, incoming, raw, nil)
+}
+
+func compareProjections147Parsed(source, historical proto.Message, compact []byte, parsed map[string]any) Result {
+	incoming, err := rpcMessagePrechecked(compact, parsed)
+	if err != nil {
+		return Result{Unknown, err.Error()}
+	}
+	return compareProjections147Incoming(source, historical, incoming, compact, parsed)
+}
+
+func compareProjections147Incoming(source, historical, incoming proto.Message, raw []byte, parsed map[string]any) Result {
+	r := compareProjectedIncoming(historical, incoming)
 	if r.State == Incomplete {
-		r = compareSkillMetadata(historical, raw)
+		r = compareSkillMetadataIncoming(historical, incoming)
 	}
 	if r.State == Unknown {
 		return r
 	}
-	hasWait, sourceWaits, err := hasCommandWait147(source, historical, raw)
+	var (
+		hasWait, sourceWaits bool
+		err                  error
+	)
+	if parsed != nil {
+		hasWait, sourceWaits, err = hasCommandWait147Parsed(source, historical, parsed)
+	} else {
+		hasWait, sourceWaits, err = hasCommandWait147(source, historical, raw)
+	}
 	if err != nil {
 		return Result{Unknown, "invalid command presentation JSON"}
 	}
@@ -43,24 +71,71 @@ func compareProjections147(source, historical proto.Message, raw []byte) Result 
 	if err != nil {
 		return Result{Incomplete, PresentationDiffers}
 	}
-	r = compareProjection(current, raw)
+	r = compareProjectedIncoming(current, incoming)
 	if r.State == Incomplete {
-		r = compareSkillMetadata(current, raw)
+		r = compareSkillMetadataIncoming(current, incoming)
 	}
 	return r
 }
 
 // Compare whole-trajectory projections, including those derived by earlier
 // readers. A response cannot select different generations for individual reads.
-func compareSkillMetadata(projected proto.Message, raw []byte) Result {
+func compareSkillMetadataIncoming(projected, incoming proto.Message) Result {
 	for rules := skillNewest; ; {
 		candidate, newest := skillMetadata(projected, rules)
-		r := compareProjection(candidate, raw)
+		r := compareProjectedIncoming(candidate, incoming)
 		if r.State != Incomplete || newest == skillOriginal {
 			return r
 		}
 		rules = newest - 1
 	}
+}
+
+func hasCommandWait147Parsed(source, historical proto.Message, top map[string]any) (present, sourceWaits bool, err error) {
+	var incoming []any
+	if rawSteps, ok := top["steps"]; ok && rawSteps != nil {
+		var isSlice bool
+		incoming, isSlice = rawSteps.([]any)
+		if !isSlice {
+			return false, false, errors.New("invalid steps JSON")
+		}
+	}
+	steps := tool143Get(source.ProtoReflect(), "steps").List()
+	projected := tool143Get(historical.ProtoReflect(), "steps").List()
+	sourceWaits = true
+	for i := 0; i < len(incoming); i++ {
+		if incoming[i] == nil {
+			continue
+		}
+		stepObj, ok := incoming[i].(map[string]any)
+		if !ok {
+			return false, false, errors.New("invalid step JSON")
+		}
+		if i >= steps.Len() {
+			continue
+		}
+		step := steps.Get(i).Message()
+		generic := tool143Get(step, "generic").Message()
+		payload := tool143Get(tool143Get(generic, "result").Message(), "payload").Message()
+		if tool143Get(payload, "type_url").String() != "type.googleapis.com/exa.cortex.core.tools.RunCommand" {
+			continue
+		}
+		for _, name := range []string{"runCommand", "run_command"} {
+			command, ok := stepObj[name].(map[string]any)
+			if !ok {
+				continue
+			}
+			for _, field := range []string{"waitMsBeforeAsync", "wait_ms_before_async"} {
+				if _, ok := command[field]; ok {
+					present = true
+					if !historicalCommandWait147(projected, i) {
+						sourceWaits = false
+					}
+				}
+			}
+		}
+	}
+	return present, present && sourceWaits, nil
 }
 
 // Scalar protobuf equality treats an explicit zero as absent. Presence in the
