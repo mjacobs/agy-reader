@@ -31,12 +31,14 @@ a new `agy` release that committed fixtures cannot know about yet.
 1. **Wire and storage replay plus mutation controls.** Materializes SQLite,
    WAL, legacy `.pb`, implicit `.pb`, source-only, unknown-field, and shadowed
    fixtures via `internal/testfixture` and replays daemon RPCs through the
-   in-process Connect-RPC replay daemon. Mutation controls ensure corrupted,
-   stale, or unknown sources fail verification strictly rather than passing
-   silently.
+   in-process Connect-RPC replay daemon. Automated mutation controls apply
+   724 RPC and SQLite mutations across 42 verified cases and require 100%
+   refusal with zero minted attestations.
 2. **Offline parity, sidecar contract, and shape floor.** Verifies that offline
-   exports, contract checks, and `shape-fingerprint` stay aligned with the
-   committed corpus and that supported path coverage does not regress.
+   exports, Draft 2020-12 contract checks, and `shape-fingerprint` stay aligned
+   with the committed corpus (46 cases: 10 clean-room `agy 1.6.4`, 20 promoted,
+   and 16 synthetic) and pins canonical path coverage at `minCorpusShapePaths = 1732`
+   so coverage regressions fail CI.
 3. **Multi-surface lifecycle and audit pipeline.** Exercises CLI, IDE, and ACP
    store discovery, `doctor`, `audit-sweep`, `audit-qualify`, and watch-mode
    lifecycle paths using isolated stores and deterministic fixtures.
@@ -108,7 +110,16 @@ store with synthetic prompts:
 3. Capture and normalize the clean-room cases into `testdata/validation/` with
    `scripts/capture_public_corpus.py`, registering each entry in
    `testdata/validation/manifest.json` (see `internal/testfixture/corpus.go` for
-   the `CorpusManifest` and `CorpusCase` fields).
+   the `CorpusManifest` and `CorpusCase` fields):
+
+   ```sh
+   python3 -B scripts/capture_public_corpus.py --live --out /path/to/out
+   python3 -B scripts/capture_public_corpus.py --scrub /path/to/raw --out /path/to/out
+   python3 -B scripts/capture_public_corpus.py --check-privacy testdata/validation
+   ```
+
+   Optional flags include `--keep-raw`, `--id-start`, `--workspace-path`,
+   `--allow-synthetic-secrets`, `--timeout`, and `--only`.
 4. Keep placeholder paths and addresses strictly synthetic:
    - Homes: `/home/fixture`, `/home/user`, `/home/user-a`, `/home/user-b`,
      `/home/alice`, `/home/bob`, `/home/runner` (or `/Users/fixture`,

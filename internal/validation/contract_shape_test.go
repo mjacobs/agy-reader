@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,8 +23,9 @@ import (
 	"github.com/mjacobs/agy-reader/internal/testfixture"
 )
 
-// minCorpusShapePaths is pinned to the exact corpus path count in Wave 2 after WS-A lands.
-const minCorpusShapePaths = 0
+// minCorpusShapePaths guards against accidental loss of canonical trajectory
+// shape-path coverage across the committed testdata/validation corpus.
+const minCorpusShapePaths = 1732
 
 func TestVerifyContractSchemaMatchesPublished(t *testing.T) {
 	publishedPath := filepath.Join("..", "..", "schema", "trajectory-sidecar.schema.json")
@@ -70,39 +72,43 @@ func writeVerifiedSidecarViaCache(t *testing.T, mc testfixture.MaterializedCase)
 func TestContractValidationCorpusAndSidecars(t *testing.T) {
 	corpus := testfixture.LoadCorpus(t, validationCorpusDir)
 
-	defaultCount, offlineCount, sidecarCount := 0, 0, 0
-	for _, c := range corpus.Cases {
-		if c.ExpectedVerdict != "verified" && c.ExpectedVerdict != "verified-source-only" {
-			continue
-		}
-		t.Run("corpus/"+c.Slug, func(t *testing.T) {
-			mc := testfixture.MaterializeCase(t, validationCorpusDir, t.TempDir(), c)
-			if len(mc.DefaultJSON) == 0 {
-				t.Fatalf("case %s: missing default JSON", c.Slug)
+	var defaultCount, offlineCount, sidecarCount atomic.Int64
+	t.Run("corpus", func(t *testing.T) {
+		for _, c := range corpus.Cases {
+			if c.ExpectedVerdict != "verified" && c.ExpectedVerdict != "verified-source-only" {
+				continue
 			}
-			if err := contract.ValidateBytes(mc.DefaultJSON); err != nil {
-				t.Fatalf("case %s: default JSON failed contract validation: %v", c.Slug, err)
-			}
-			defaultCount++
-
-			var offline bytes.Buffer
-			if err := cli.Run([]string{"export-offline", "--format=json", mc.SourcePath}, &offline, io.Discard); err != nil {
-				t.Fatalf("case %s: export-offline --format=json: %v", c.Slug, err)
-			}
-			if err := contract.ValidateBytes(offline.Bytes()); err != nil {
-				t.Fatalf("case %s: offline JSON failed contract validation: %v", c.Slug, err)
-			}
-			offlineCount++
-
-			if mc.SidecarPath != "" {
-				sidecar := writeVerifiedSidecarViaCache(t, mc)
-				if err := contract.ValidateBytes(sidecar); err != nil {
-					t.Fatalf("case %s: cache.Write sidecar failed contract validation: %v", c.Slug, err)
+			c := c
+			t.Run(c.Slug, func(t *testing.T) {
+				t.Parallel()
+				mc := testfixture.MaterializeCase(t, validationCorpusDir, t.TempDir(), c)
+				if len(mc.DefaultJSON) == 0 {
+					t.Fatalf("case %s: missing default JSON", c.Slug)
 				}
-				sidecarCount++
-			}
-		})
-	}
+				if err := contract.ValidateBytes(mc.DefaultJSON); err != nil {
+					t.Fatalf("case %s: default JSON failed contract validation: %v", c.Slug, err)
+				}
+				defaultCount.Add(1)
+
+				var offline bytes.Buffer
+				if err := cli.Run([]string{"export-offline", "--format=json", mc.SourcePath}, &offline, io.Discard); err != nil {
+					t.Fatalf("case %s: export-offline --format=json: %v", c.Slug, err)
+				}
+				if err := contract.ValidateBytes(offline.Bytes()); err != nil {
+					t.Fatalf("case %s: offline JSON failed contract validation: %v", c.Slug, err)
+				}
+				offlineCount.Add(1)
+
+				if mc.SidecarPath != "" {
+					sidecar := writeVerifiedSidecarViaCache(t, mc)
+					if err := contract.ValidateBytes(sidecar); err != nil {
+						t.Fatalf("case %s: cache.Write sidecar failed contract validation: %v", c.Slug, err)
+					}
+					sidecarCount.Add(1)
+				}
+			})
+		}
+	})
 
 	t.Run("smoke/verified-sidecar", func(t *testing.T) {
 		const id = "30000000-0000-4000-8000-000000000001"
@@ -206,7 +212,7 @@ func TestContractValidationCorpusAndSidecars(t *testing.T) {
 		}
 	})
 
-	t.Logf("contract validation summary: corpus defaults=%d offline=%d sidecars=%d (plus inline verified/source-only/unverified)", defaultCount, offlineCount, sidecarCount)
+	t.Logf("contract validation summary: corpus defaults=%d offline=%d sidecars=%d (plus inline verified/source-only/unverified)", defaultCount.Load(), offlineCount.Load(), sidecarCount.Load())
 }
 
 func injectAgyReaderMetadata(t *testing.T, doc []byte, parentID string, completeness any) []byte {

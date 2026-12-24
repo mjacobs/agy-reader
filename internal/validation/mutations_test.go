@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/mjacobs/agy-reader/internal/completeness"
@@ -48,40 +49,44 @@ func TestMutationControlsRefused(t *testing.T) {
 		},
 	}
 
-	totalMutations := 0
-	casesTested := 0
+	var totalMutations atomic.Int64
+	var casesTested atomic.Int64
 
-	for _, c := range inlineCases {
-		c := c
-		t.Run("inline/"+c.Slug, func(t *testing.T) {
-			store := t.TempDir()
-			mc := testfixture.MaterializeCase(t, inlineDir, store, c)
-			totalMutations += assertAllMutationsRefused(t, c.Slug, mc)
-			casesTested++
-		})
-	}
-
-	manifest := testfixture.LoadCorpus(t, corpusRelDir)
-	for _, c := range manifest.Cases {
-		if c.ExpectedVerdict != "verified" && c.ExpectedVerdict != "verified-source-only" {
-			continue
+	t.Run("cases", func(t *testing.T) {
+		for _, c := range inlineCases {
+			c := c
+			t.Run("inline/"+c.Slug, func(t *testing.T) {
+				t.Parallel()
+				store := t.TempDir()
+				mc := testfixture.MaterializeCase(t, inlineDir, store, c)
+				totalMutations.Add(int64(assertAllMutationsRefused(t, c.Slug, mc)))
+				casesTested.Add(1)
+			})
 		}
-		if c.Storage == "implicit-pb" {
-			continue
-		}
-		c := c
-		t.Run("corpus/"+c.Slug, func(t *testing.T) {
-			store := t.TempDir()
-			mc := testfixture.MaterializeCase(t, corpusRelDir, store, c)
-			totalMutations += assertAllMutationsRefused(t, c.Slug, mc)
-			casesTested++
-		})
-	}
 
-	if totalMutations == 0 || casesTested == 0 {
-		t.Fatalf("expected mutations to execute, got %d mutations across %d cases", totalMutations, casesTested)
+		manifest := testfixture.LoadCorpus(t, corpusRelDir)
+		for _, c := range manifest.Cases {
+			if c.ExpectedVerdict != "verified" && c.ExpectedVerdict != "verified-source-only" {
+				continue
+			}
+			if c.Storage == "implicit-pb" {
+				continue
+			}
+			c := c
+			t.Run("corpus/"+c.Slug, func(t *testing.T) {
+				t.Parallel()
+				store := t.TempDir()
+				mc := testfixture.MaterializeCase(t, corpusRelDir, store, c)
+				totalMutations.Add(int64(assertAllMutationsRefused(t, c.Slug, mc)))
+				casesTested.Add(1)
+			})
+		}
+	})
+
+	if totalMutations.Load() == 0 || casesTested.Load() == 0 {
+		t.Fatalf("expected mutations to execute, got %d mutations across %d cases", totalMutations.Load(), casesTested.Load())
 	}
-	t.Logf("verified %d mutations across %d cases: 100%% refused", totalMutations, casesTested)
+	t.Logf("verified %d mutations across %d cases: 100%% refused", totalMutations.Load(), casesTested.Load())
 }
 
 func assertAllMutationsRefused(t *testing.T, caseName string, mc testfixture.MaterializedCase) int {

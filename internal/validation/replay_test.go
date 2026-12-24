@@ -154,20 +154,26 @@ func inlineReplayCases(t *testing.T) (string, []testfixture.CorpusCase) {
 
 func TestCorpusReplay(t *testing.T) {
 	inlineDir, inlineCases := inlineReplayCases(t)
-	for _, c := range inlineCases {
-		c := c
-		t.Run("inline/"+c.Slug, func(t *testing.T) {
-			replayOneCase(t, inlineDir, c)
-		})
-	}
+	t.Run("inline", func(t *testing.T) {
+		for _, c := range inlineCases {
+			c := c
+			t.Run(c.Slug, func(t *testing.T) {
+				t.Parallel()
+				replayOneCase(t, inlineDir, c)
+			})
+		}
+	})
 
 	manifest := testfixture.LoadCorpus(t, corpusRelDir)
-	for _, c := range manifest.Cases {
-		c := c
-		t.Run("corpus/"+c.Slug, func(t *testing.T) {
-			replayOneCase(t, corpusRelDir, c)
-		})
-	}
+	t.Run("corpus", func(t *testing.T) {
+		for _, c := range manifest.Cases {
+			c := c
+			t.Run(c.Slug, func(t *testing.T) {
+				t.Parallel()
+				replayOneCase(t, corpusRelDir, c)
+			})
+		}
+	})
 	t.Logf("replayed %d corpus cases and %d inline cases", len(manifest.Cases), len(inlineCases))
 }
 
@@ -200,6 +206,19 @@ func replayOneCase(t *testing.T, corpusDir string, c testfixture.CorpusCase) {
 		}
 		if c.ExpectedReason != "" && !strings.Contains(res.Reason, c.ExpectedReason) {
 			t.Fatalf("case %s: unknown reason %q does not contain %q", c.Slug, res.Reason, c.ExpectedReason)
+		}
+		return
+
+	case "offline-refusal":
+		snap, offErr := completeness.ReadOfflineSnapshot(ctx, mc.SourcePath)
+		if offErr == nil {
+			_, offErr = snap.OfflineJSON()
+		}
+		if offErr == nil {
+			t.Fatalf("case %s: expected offline-refusal error, got nil", c.Slug)
+		}
+		if c.ExpectedReason != "" && !strings.Contains(offErr.Error(), c.ExpectedReason) {
+			t.Fatalf("case %s: offline-refusal error %q does not contain %q", c.Slug, offErr.Error(), c.ExpectedReason)
 		}
 		return
 

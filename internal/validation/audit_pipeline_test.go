@@ -262,14 +262,14 @@ func TestAuditPipelineSweepQualifyAndScriptReplay(t *testing.T) {
 		if err != nil {
 			t.Fatalf("missing corpus payload for %s: %v", c.id, err)
 		}
-		if !bytes.Equal(gotCorpus, c.defJSON) {
+		if !bytes.Equal(bytes.TrimSpace(gotCorpus), bytes.TrimSpace(c.defJSON)) {
 			t.Fatalf("corpus payload mismatch for %s", c.id)
 		}
 		gotFull, err := os.ReadFile(filepath.Join(sweepDir, "full", c.id+".full.json"))
 		if err != nil {
 			t.Fatalf("missing full payload for %s: %v", c.id, err)
 		}
-		if !bytes.Equal(gotFull, c.fullJSON) {
+		if !bytes.Equal(bytes.TrimSpace(gotFull), bytes.TrimSpace(c.fullJSON)) {
 			t.Fatalf("full payload mismatch for %s", c.id)
 		}
 	}

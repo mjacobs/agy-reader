@@ -760,7 +760,11 @@ class Scrubber:
         if isinstance(val, list):
             return [self.scrub_value(item) for item in val]
         if isinstance(val, dict):
-            return {self.scrub_string(k): self.scrub_value(v, k) for k, v in val.items()}
+            return {
+                self.scrub_string(k): self.scrub_value(v, k)
+                for k, v in val.items()
+                if not (k in SCRUB_EMPTY_LIST_KEYS and isinstance(v, list))
+            }
         return val
 
     def scrub_pair(self, full_obj: dict[str, Any], default_obj: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:

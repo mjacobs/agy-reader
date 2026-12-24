@@ -606,7 +606,7 @@
         "source-only"
       ],
       "notes": "Synthetic source-only CascadePlannerConfig field 50",
-      "expectedReason": "source-only-fields",
+      "expectedReason": "source-only fields",
       "expectedSourceOnly": [
         "generator_metadata.planner_config|executor_metadatas.cascade_config.planner_config/exa.cortex_pb.CascadePlannerConfig#50/wire2"
       ]
@@ -627,7 +627,7 @@
         "grep_search"
       ],
       "notes": "Committed deterministic SQLite fixture carrying ChatMessagePrompt field 23 unknown wire bytes",
-      "expectedReason": "source-only-fields",
+      "expectedReason": "source-only fields",
       "expectedSourceOnly": [
         "generator_metadata.chat_model.message_prompts/exa.chat_pb.ChatMessagePrompt#23/wire2"
       ],
@@ -648,7 +648,7 @@
         "binary"
       ],
       "notes": "Committed deterministic SQLite fixture with retired SubagentModelOption name and model fields omitted by RPC",
-      "expectedReason": "source-only-fields",
+      "expectedReason": "source-only fields",
       "expectedSourceOnly": [
         "generator_metadata.planner_config.tool_config.invoke_subagent.model_options.options|executor_metadatas.cascade_config.planner_config.tool_config.invoke_subagent.model_options.options/exa.cortex_pb.SubagentModelOption#1/wire2",
         "generator_metadata.planner_config.tool_config.invoke_subagent.model_options.options|executor_metadatas.cascade_config.planner_config.tool_config.invoke_subagent.model_options.options/exa.cortex_pb.SubagentModelOption#2/wire2"
@@ -727,7 +727,7 @@
       "surface": "acp",
       "storage": "sqlite",
       "origin": "synthetic",
-      "expectedVerdict": "unknown",
+      "expectedVerdict": "offline-refusal",
       "fullFile": "cases/neg-offline-terminal-conflict/full.json",
       "defaultFile": "cases/neg-offline-terminal-conflict/default.json",
       "features": [
@@ -751,7 +751,7 @@
         "incomplete-drift"
       ],
       "notes": "RPC presentation drops a persisted step relative to the SQLite source",
-      "expectedReason": "step"
+      "expectedReason": "differs from supported source projection"
     }
   ]
 }

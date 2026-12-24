@@ -65,7 +65,7 @@ class TestScrubber(unittest.TestCase):
         self.assertEqual(s_full["trajectoryId"], "10000000-0000-4000-8000-000000000002")
         self.assertEqual(s_def["trajectoryId"], "10000000-0000-4000-8000-000000000002")
         self.assertEqual(s_full["metadata"]["projectId"], "fixture-project")
-        self.assertEqual(s_full["metadata"]["mendelExperimentIds"], [])
+        self.assertNotIn("mendelExperimentIds", s_full["metadata"])
         self.assertEqual(s_full["metadata"]["accountEmail"], "fixture@example.com")
         self.assertEqual(s_full["metadata"]["hostname"], "fixture-host")
 
