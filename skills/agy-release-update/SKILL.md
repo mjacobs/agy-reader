@@ -133,6 +133,62 @@ the native source and reader outputs confirm them.
   generates both copies of `COMPATIBILITY.md`. An incomplete run warrants a
   scoped result and leaves the previous qualified record in place.
 
+## Save the output behind each claim
+
+The report is reviewed by another model that cannot see the private stores. It
+can accept a result it was shown, listed as "not independently checked". A
+statement with no saved output leaves the review incomplete, and
+`wu review covered` then refuses the change. So save each output when you run
+the step, in one private folder outside the repository, and write the report
+from those files.
+
+| The report says | Save |
+| --- | --- |
+| What the exercise did, tool by tool | `python3 scripts/review_evidence.py calls` on the saved ordinary responses of the exercise conversations |
+| JSON and Markdown exports kept everything | For each exercise conversation: step count, whether the JSON matched, how the Markdown was checked and its result, and whether the previous build refused it |
+| Altered copies were refused | The output of that check, with the number altered and refused |
+| Sweep and verification totals | Totals from each `manifest.json`, the comparison with the previous audit, and that manifest's SHA-256 |
+| Which daemon served a sweep | The version it reported and the SHA-256 of its executable, noted while it runs |
+| What is still refused, and why | For each refusal, by the previous build too: the tool, the kind of call and the reader's reason |
+| SQLite and sidecar fingerprints | The full output of the final format audit, including the required conversations, passed through `python3 scripts/review_evidence.py clean` |
+| Sidecar paths added or removed | The comparison of the two `shape-fingerprint --paths` listings |
+| Something could not be produced | The command tried and the error it gave |
+| The desktop app's version and schema | Its startup log line, and `agy_proto_snapshot.py verify --binary` on its server |
+| Hashes of builds and programs | The `sha256sum` output |
+| An older conversation behaves some way | Its step types, tool calls and result, without its text |
+
+Then check the draft one statement at a time:
+
+- Name the file that shows it, or the committed file or test, in a `claims.md`
+  saved with the rest. If there is none, run the check and save it, or take the
+  statement out. A list of what was not tested needs no file.
+- Say only what the output shows. "The previous build refused every picture" needs
+  a run on every saved form of a picture, including older ones. If only the new
+  form was tried, name that form.
+- A snapshot comparison covers only the conversation and tool definitions. Before
+  calling the whole schema unchanged, also compare the two
+  `all-extracted.protoset` files.
+
+These files go to another provider's model, so keep them small and free of
+private data. Only the synthetic exercise may show prompts and arguments. For
+every other conversation, give counts, tool names and reasons, never its text,
+ID or path. Read each file before attaching it. Then list them for the review:
+
+```sh
+python3 scripts/review_evidence.py manifest "$evidence"
+wu review branch --writer <author family> --evidence-manifest "$evidence/manifest.json"
+```
+
+The first command refuses files that name this home folder or a conversation ID,
+and anything wu would not accept, such as more than 16 files or 5 MB. It cannot
+recognize other private text. Automatic reviews never receive these files, so submit this review
+yourself, with a wu from December 23, 2026 or later. Read the claims it lists as
+not independently checked before landing. If its limitations name a statement, add
+the missing output or remove the statement, then review again.
+
+For a later correction to a published report, review its commit alone and attach
+only the output behind the statements it changes.
+
 ## Verify and deliver
 
 Run `make check` with a protobuf-equipped Python, `go test -race -count=1 ./...`,
@@ -141,8 +197,9 @@ and the applicable system-Python and proto-printer checks from
 repeat JSON and Markdown export on the final build. Verify its embedded
 compatibility version. Publish aggregate counts, digests, the tested decoder
 tree ID, observed changes and untested areas in the versioned compatibility
-report. Keep private source data, fixture paths, session IDs and raw captures
-out of the public diff and PR.
+report, each with [saved output](#save-the-output-behind-each-claim) behind it.
+Keep private source data, fixture paths, session IDs and raw captures out of the
+public diff and PR.
 
 For a requested squash and hosted landing, apply `squash-local-history` to
 the unpublished topic range, preserving its tested tree, then use `slam-dunk`
