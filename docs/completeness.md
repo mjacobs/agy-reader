@@ -2622,7 +2622,7 @@ built-in browser and its questions. Each keeps the bounds of `desktop2401`.
 [agy 1.6.4 snapshot](../artifacts/proto-snapshots/agy-1.6.4-043f28fec0cb/snapshot.json).
 `agy` 1.6.4 saves `CLI_INVOCATION_MODE_PRINT` on every conversation started with
 `agy -p`, and `CLI_INVOCATION_MODE_STREAM_JSON` on one started with stream-json
-input. Schemas since 1.6.0 declare the field. Both responses repeat it, and verification compares it. The other fields
+input. Schemas since 1.5.32 declare the field. Both responses repeat it, and verification compares it. The other fields
 1.6.4 adds to its schema were not seen saved and are still refused.
 
 `failedinvoke164` accepts a failed `invoke_subagent`, whatever the error. A call

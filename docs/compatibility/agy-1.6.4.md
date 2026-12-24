@@ -9,7 +9,7 @@ their steps and gave identical ordinary responses.
 ## What changed
 
 agy 1.6.4 saves `cliInvocationMode` on a conversation started without the
-interactive screen. Schemas since 1.6.0 declare the field, but no conversation in
+interactive screen. Schemas since 1.5.32 declare the field, but no conversation in
 the 1.6.3 audit had it. The reader now decodes and compares it.
 
 The exercise also found calls that made the previous build refuse a whole
