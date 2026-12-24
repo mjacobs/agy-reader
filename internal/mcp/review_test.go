@@ -450,6 +450,57 @@ func TestSearchFindsWordSavedInPieces(t *testing.T) {
 	}
 }
 
+// Other records with a "text" string can be saved between two pieces of a reply.
+func TestSearchFindsWordAroundOtherTexts(t *testing.T) {
+	for name, content := range map[string]string{
+		"thought":                        `{"text":{"text":"Feed the wal"}},{"thought":{"summary":[{"text":{"text":"thinking"}}]}},{"text":{"text":"rus now"}}`,
+		"citation":                       `{"text":{"text":"Feed the wal","annotations":[{"wordInfo":{"text":"other"}}]}},{"text":{"text":"rus now"}}`,
+		"tool call":                      `{"text":{"text":"Feed the w"}},{"toolCall":{"functionCall":{"arguments":{"text":"x"}}}},{"text":{"text":"al"}},{"toolResult":{"functionResult":{"structResult":{"text":""}}}},{"text":{"text":"rus now"}}`,
+		"a text that looks like a start": `{"text":{"text":"Feed the wal"}},{"thought":{"summary":[{"text":{"text":"w"}},{"text":{"text":"walr"}}]}},{"text":{"text":"r"}},{"text":{"text":"us now"}}`,
+	} {
+		root, dir := emptyRoot(t)
+		reply := step("PLANNER_RESPONSE", stamp(1), `"plannerResponse":{"steps":[{"content":{"content":[`+content+`]}}]}`)
+		write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", reply), day(1))
+		var found searchOutput
+		connect(t, root).decode("search_sessions", map[string]any{"query": "walrus"}, &found)
+		if len(found.Sessions) != 1 {
+			t.Errorf("%s: %+v", name, found)
+		}
+	}
+}
+
+// The byte filter may pass too much, but every way of cutting a word must pass,
+// whatever is saved between the pieces.
+func TestPrefilterPassesEverySplit(t *testing.T) {
+	const word = "walrus"
+	text := func(s string) string { return fmt.Sprintf(`{"text":{"text":%q}}`, s) }
+	for cuts := range 1 << (len(word) - 1) {
+		var pieces []string
+		from := 0
+		for i := 1; i <= len(word); i++ {
+			if i == len(word) || cuts&(1<<(i-1)) != 0 {
+				pieces = append(pieces, text(word[from:i]))
+				from = i
+			}
+		}
+		for _, between := range []string{",", "," + text("thinking") + ",", "," + text("w") + "," + text("") + "," + text("s") + ","} {
+			data := "[" + strings.Join(pieces, between) + "]"
+			if !holdsRuns([]byte(data), []string{word}) {
+				t.Errorf("rejected %s", data)
+			}
+		}
+	}
+	for _, data := range []string{
+		"[" + text("wal") + "," + text("thinking") + "]",
+		"[" + text("us now") + "," + text("Feed the wal") + "]",
+		`[{"text":"wal"},{"other":"rus"}]`,
+	} {
+		if holdsRuns([]byte(data), []string{word}) {
+			t.Errorf("passed %s", data)
+		}
+	}
+}
+
 // A copied or restored file is newer than the session in it.
 func TestSearchOrdersByActivity(t *testing.T) {
 	root, dir := emptyRoot(t)

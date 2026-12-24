@@ -76,14 +76,16 @@ func holdsRuns(data []byte, runs []string) bool {
 var textKey = []byte(`"text"`)
 
 // piecesHoldRun reports a run that may lie across pieces of one reply, each
-// saved as a "text" string of its own. It joins every such string to the one
-// before it, whatever they belong to: the caller checks the real text later.
+// saved as a "text" string of its own. Other records with a "text" string can
+// sit between two pieces, such as a thought summary, a citation or a tool's
+// arguments, so any string may continue the run or be passed over. That lets
+// too much through, never too little: the caller checks the real text later.
 func piecesHoldRun(lower []byte, run string) bool {
-	keep := len(run) - 1 // of the text so far, all that can start the run
-	if keep < 1 {
-		return false
+	if len(run) < 2 {
+		return false // too short to be split
 	}
-	var tail []byte
+	// started[n] says that strings so far can end in the first n bytes of run.
+	started := make([]bool, len(run))
 	for {
 		at := bytes.Index(lower, textKey)
 		if at < 0 {
@@ -103,17 +105,30 @@ func piecesHoldRun(lower []byte, run string) bool {
 			end++
 		}
 		end = min(end, len(value))
-		head := value[:min(end, keep)]
-		if bytes.Contains(append(tail[:len(tail):len(tail)], head...), []byte(run)) {
-			return true
-		}
-		if end >= keep {
-			tail = value[end-keep : end]
-		} else {
-			tail = append(tail[:len(tail):len(tail)], head...)
-			tail = tail[max(0, len(tail)-keep):]
-		}
+		piece := value[:end]
 		lower = value[end:]
+		if len(piece) == 0 {
+			continue
+		}
+		// Longest first, so that one string is not used twice.
+		for n := len(run) - 1; n > 0; n-- {
+			if !started[n] {
+				continue
+			}
+			rest := run[n:]
+			if len(piece) >= len(rest) {
+				if string(piece[:len(rest)]) == rest {
+					return true
+				}
+			} else if string(piece) == rest[:len(piece)] {
+				started[n+len(piece)] = true
+			}
+		}
+		for n := min(len(piece), len(run)-1); n > 0; n-- {
+			if string(piece[len(piece)-n:]) == run[:n] {
+				started[n] = true
+			}
+		}
 	}
 }
 

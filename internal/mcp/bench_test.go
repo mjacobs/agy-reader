@@ -13,3 +13,16 @@ func BenchmarkRedactText(b *testing.B) {
 		redactText(text)
 	}
 }
+
+// BenchmarkPrefilterMiss is the byte filter on a session without the word, the
+// usual case in a search.
+func BenchmarkPrefilterMiss(b *testing.B) {
+	reply := `{"text":{"text":"Ran the tests and they all pass now."}},{"thought":{"summary":[{"text":{"text":"Look at the new row"}}]}},`
+	data := []byte(strings.Repeat(reply, 5000))
+	b.SetBytes(int64(len(data)))
+	for b.Loop() {
+		if holdsRuns(data, []string{"walrus"}) {
+			b.Fatal("passed")
+		}
+	}
+}
