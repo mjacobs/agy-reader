@@ -2,6 +2,7 @@ package completeness
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -83,6 +84,8 @@ func TestSpreadsheetRead161(t *testing.T) {
 func TestSpreadsheetWindow164(t *testing.T) {
 	plain, whole := spreadsheetPair161(t, false)
 	raw, shown := spreadsheetPair161(t, true)
+	const cells = `,\"VisibleCells\":\"A1:B3\"`
+	sheetRaw, sheetShown := strings.ReplaceAll(raw, cells, ""), strings.ReplaceAll(shown, cells, "")
 	for name, tc := range map[string]struct {
 		raw, shown string
 		change     [][2]string
@@ -91,7 +94,7 @@ func TestSpreadsheetWindow164(t *testing.T) {
 		"high resolution": {plain, whole, [][2]string{{"MEDIA_RESOLUTION_MEDIUM", "MEDIA_RESOLUTION_HIGH"}, {"MediaResolution=medium", "MediaResolution=high"}}},
 		"formulas":        {plain, whole, [][2]string{{`["SPREADSHEET_CONTENT_LAYER_DATA"]`, `["SPREADSHEET_CONTENT_LAYER_DATA","SPREADSHEET_CONTENT_LAYER_FORMULAS"]`}, {"[data]", "[data,formulas]"}}},
 		"trimmed range":   {raw, shown, [][2]string{{`"visibleCells":"A1:B3"`, `"visibleCells":"A1:B2"`}, {"VisibleCells=A1:B3", "VisibleCells=A1:B2"}, {"A1:B3 of A1:B4.", "A1:B2."}}},
-		"whole sheet":     {raw, shown, [][2]string{{`,"visibleCells":"A1:B3"`, ``}, {"VisibleCells=A1:B3, ", ""}, {"A1:B3 of A1:B4.", "(A1:B4)."}}},
+		"whole sheet":     {sheetRaw, sheetShown, [][2]string{{`,"visibleCells":"A1:B3"`, ``}, {"VisibleCells=A1:B3, ", ""}, {"A1:B3 of A1:B4.", "(A1:B4)."}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			raw, shown := tc.raw, tc.shown
@@ -106,4 +109,12 @@ func TestSpreadsheetWindow164(t *testing.T) {
 	}
 	bad := replace1216(t, raw, `"sheetIndex":0`, `"sheetIndex":1`)
 	require1216(t, snapshot1216(t, bad), bad, shown, Unknown)
+	// The saved range may be smaller than the call's, but not outside it.
+	for _, cells := range []string{"A4:B4", "A1:C3", "B2:A1", "A:B"} {
+		bad := raw
+		for _, c := range [][2]string{{`"visibleCells":"A1:B3"`, `"visibleCells":"` + cells + `"`}, {"VisibleCells=A1:B3", "VisibleCells=" + cells}, {"A1:B3 of", cells + " of"}} {
+			bad = replace1216(t, bad, c[0], c[1])
+		}
+		require1216(t, snapshot1216(t, bad), bad, shown, Unknown)
+	}
 }

@@ -1021,7 +1021,7 @@ func argumentsPresented(generic, native protoreflect.Message) bool {
 // affected. Arguments not listed keep the untyped comparison.
 var typedToolArguments = map[string]map[string]byte{
 	"define_subagent": {"EnableMCPTools": 'b', "EnableSubagentTools": 'b', "EnableWriteTools": 'b'},
-	"read_file":       {"AudioOptions": 'o', "DocumentOptions": 'o', "EndLine": 'n', "ImageOptions": 'o', "StartLine": 'n', "VideoOptions": 'o'},
+	"read_file":       {"AudioOptions": 'o', "DocumentOptions": 'o', "EndLine": 'n', "ImageOptions": 'o', "SpreadsheetOptions": 'o', "StartLine": 'n', "VideoOptions": 'o'},
 	"run_command":     {"BypassSandbox": 'b', "IsDaemon": 'b', "WaitMsBeforeAsync": 'n'},
 	"run_workflow":    {"WaitMsBeforeAsync": 'n'},
 	"schedule":        {"DurationSeconds": 'n', "IsDaemon": 'b'},

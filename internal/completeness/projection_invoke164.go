@@ -76,7 +76,7 @@ func failedSubagentStart164(step, generic, result, payload protoreflect.Message)
 }
 
 // hookedQuestion164 reports whether a question was asked after a PreToolUse hook
-// had sent it to the user for permission, and the user (or a headless run)
+// had sent it to the user for permission, no hook denied it, and the user (or a headless run)
 // allowed it. agy 1.6.4 then asks the question on the same step, which saves
 // both requests in order and one grant. Every record stays on the shown step.
 func hookedQuestion164(step protoreflect.Message) bool {
@@ -85,7 +85,16 @@ func hookedQuestion164(step protoreflect.Message) bool {
 	interactions := tool143Get(step, "completed_interactions").List()
 	permissions := tool143Get(step, "permissions").Message()
 	grants := tool143Get(permissions, "permission_grants").List()
-	if hooks.Len() == 0 || interactions.Len() != 2 || grants.Len() != 1 || !onlyFields(permissions, fieldSet("permission_grants")) {
+	asks := 0
+	for i := range hooks.Len() {
+		switch tool143Get(hooks.Get(i).Message(), "decision").String() {
+		case "ask":
+			asks++
+		case "deny":
+			return false
+		}
+	}
+	if asks == 0 || interactions.Len() != 2 || grants.Len() != 1 || !onlyFields(permissions, fieldSet("permission_grants")) {
 		return false
 	}
 	done, grant := interactions.Get(0).Message(), grants.Get(0).Message()

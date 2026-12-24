@@ -111,6 +111,20 @@ func TestFailedMediaWindow164(t *testing.T) {
 	}
 }
 
+func TestFailedWorkbookOptions164(t *testing.T) {
+	const path = "/fixture/missing.xlsx"
+	for _, tc := range []struct {
+		options any
+		want    State
+	}{{map[string]any{"SheetIndex": 1, "VisibleCells": "A1:B3"}, Verified}, {`{"SheetIndex":1,"VisibleCells":"A1:B3"}`, Unknown}} {
+		step, g := desktopTool236(t, "read_file", "ERROR", map[string]any{"Path": path, "SpreadsheetOptions": tc.options}, "PENDING", "RUNNING", "ERROR")
+		step["error"] = map[string]string{"shortError": missingFileError, "fullError": missingFileError}
+		g["result"] = map[string]any{"stepRenderInfo": map[string]any{"titleParts": []any{map[string]any{"file": map[string]string{"uri": "file://" + path}}}}}
+		raw := desktopTrajectory236(t, step)
+		require1216(t, snapshot1216(t, raw), raw, desktopPresentation236(t, step, "VIEW_FILE", "viewFile", map[string]any{"absolutePathUri": "file://" + path}), tc.want)
+	}
+}
+
 // A Git hook refused the worktree of a subagent agy had already proposed.
 func TestFailedSubagentWorktree164(t *testing.T) {
 	const msg = "failed to resolve workspace URIs for subagent: failed to create git worktree for subagent branch: git worktree post-checkout hook failed: no"
@@ -202,6 +216,8 @@ func TestQuestion164(t *testing.T) {
 				require1216(t, s, raw, replace1216(t, shown, `"reason":"check","resource"`, `"reason":"other","resource"`), Incomplete)
 				changes = append(changes,
 					[2]string{`"preToolHookResults":[{"decision":"ask","reason":"check"}],`, ``},
+					[2]string{`"decision":"ask"`, `"decision":"deny"`},
+					[2]string{`"decision":"ask","reason":"check"}`, `"decision":"ask","reason":"check"},{"decision":"deny","reason":"no"}`},
 					[2]string{`"permission":{"allow":true}`, `"permission":{}`},
 					[2]string{`"resource":{"action":"custom","target":"tool:ask_question"}`, `"resource":{"action":"custom","target":"tool:run_command"}`})
 			}
