@@ -344,6 +344,7 @@ func readSnapshotConn(ctx context.Context, conn *sql.Conn, allowTranscript bool)
 		resultErr = &UnknownShape{resultErr, cascade, steps}
 	}()
 	budget := maxBytes
+	var hasSourceOnly bool
 	if err = readSteps(ctx, tx, out, &budget); err != nil {
 		return nil, err
 	}
@@ -356,7 +357,7 @@ func readSnapshotConn(ctx context.Context, conn *sql.Conn, allowTranscript bool)
 		{"parent_references", "parent_references"},
 		{"battle_mode_infos", "battle_mode_infos"},
 	} {
-		if err = readList(ctx, tx, list.table, out, list.field, &budget); err != nil {
+		if err = readList(ctx, tx, list.table, out, list.field, &budget, &hasSourceOnly); err != nil {
 			return nil, err
 		}
 	}
@@ -382,7 +383,7 @@ func readSnapshotConn(ctx context.Context, conn *sql.Conn, allowTranscript bool)
 			rows.Close()
 			return nil, refusal("source size limit")
 		}
-		value, e := decode(fields.ByName("metadata").Message().FullName(), data)
+		value, _, e := decodeChild(fields.ByName("metadata").Message().FullName(), data, false)
 		if e != nil {
 			rows.Close()
 			return nil, refuse(e)
@@ -414,19 +415,19 @@ func readSnapshotConn(ctx context.Context, conn *sql.Conn, allowTranscript bool)
 		}
 	}
 	if omitted == 0 {
-		if err = readList(ctx, tx, "executor_metadata", out, "executor_metadatas", &budget); err != nil {
+		if err = readList(ctx, tx, "executor_metadata", out, "executor_metadatas", &budget, &hasSourceOnly); err != nil {
 			return nil, err
 		}
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
-	// finishSnapshot reads nothing but the content already read.
+	// finishSnapshotOwned reads nothing but the content already read.
 	profile := Profile
 	if omitted > 0 {
 		profile = Profile + "/" + TranscriptRepresentation
 	}
-	snapshot, err := finishSnapshotProfile(m, profile)
+	snapshot, err := finishSnapshotOwned(m, profile, hasSourceOnly)
 	if err != nil {
 		return nil, refuse(err)
 	}
@@ -520,7 +521,7 @@ func readSteps(ctx context.Context, tx *sql.Tx, out protoreflect.Message, budget
 		if *budget < 0 {
 			return refusal("source size limit")
 		}
-		step, e := decode("gemini_coder.Step", payload)
+		step, _, e := decodeChild("gemini_coder.Step", payload, false)
 		if e != nil {
 			return refuse(e)
 		}
@@ -547,6 +548,9 @@ func readSteps(ctx context.Context, tx *sql.Tx, out protoreflect.Message, budget
 				continue
 			}
 			fd := sf.ByName(column.name)
+			if len(column.data) == 0 && !sm.Has(fd) {
+				continue
+			}
 			other, e := decode(fd.Message().FullName(), column.data)
 			if e != nil {
 				return refuse(e)
@@ -571,6 +575,9 @@ func readSteps(ctx context.Context, tx *sql.Tx, out protoreflect.Message, budget
 // authoritative when it is absent. A populated column must still agree exactly,
 // including presence of an empty message.
 func checkRenderInfo(step protoreflect.Message, data []byte, present bool) error {
+	if !present {
+		return nil
+	}
 	var nested protoreflect.Message
 	current := step
 	for _, name := range []protoreflect.Name{"generic", "result", "step_render_info"} {
@@ -583,9 +590,6 @@ func checkRenderInfo(step protoreflect.Message, data []byte, present bool) error
 			nested = current
 		}
 	}
-	if !present {
-		return nil
-	}
 	column, err := decode("exa.cortex_pb.StepRenderInfo", data)
 	if err != nil {
 		return err
@@ -596,7 +600,7 @@ func checkRenderInfo(step protoreflect.Message, data []byte, present bool) error
 	return nil
 }
 
-func readList(ctx context.Context, tx *sql.Tx, table string, out protoreflect.Message, field protoreflect.Name, budget *int) error {
+func readList(ctx context.Context, tx *sql.Tx, table string, out protoreflect.Message, field protoreflect.Name, budget *int, hasSourceOnly *bool) error {
 	query := "SELECT idx,data FROM " + table + " ORDER BY idx"
 	if table == "gen_metadata" {
 		query = "SELECT idx,data,size FROM gen_metadata ORDER BY idx"
@@ -608,6 +612,7 @@ func readList(ctx context.Context, tx *sql.Tx, table string, out protoreflect.Me
 	defer rows.Close()
 	fd := out.Descriptor().Fields().ByName(field)
 	list := out.Mutable(fd).List()
+	allowSourceOnly := sourceOnlyRecordField(field)
 	index := 0
 	for rows.Next() {
 		var idx int
@@ -632,9 +637,12 @@ func readList(ctx context.Context, tx *sql.Tx, table string, out protoreflect.Me
 		if *budget < 0 {
 			return refusal("source size limit")
 		}
-		value, e := decode(fd.Message().FullName(), data)
+		value, foundSourceOnly, e := decodeChild(fd.Message().FullName(), data, allowSourceOnly)
 		if e != nil {
 			return refuse(e)
+		}
+		if foundSourceOnly && hasSourceOnly != nil {
+			*hasSourceOnly = true
 		}
 		list.Append(protoreflect.ValueOfMessage(value.ProtoReflect()))
 	}

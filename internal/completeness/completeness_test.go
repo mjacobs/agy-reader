@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -573,4 +574,52 @@ func TestHashHTMLEscapedJSONAndParsedEquivalence(t *testing.T) {
 				raw, gotP, gotS, gotErr, wantP, wantS, wantErr)
 		}
 	}
+}
+
+func TestReadSnapshotOwnedValidationInvariants(t *testing.T) {
+	// Root-level trajectory_type and source enums must still be validated in
+	// field-number order as UnknownShape refusals.
+	for _, tc := range []struct {
+		name  string
+		query string
+		want  string
+	}{
+		{"invalid trajectory_type", "UPDATE trajectory_meta SET trajectory_type=99999", "unsupported enum in gemini_coder.Trajectory.trajectory_type"},
+		{"invalid source", "UPDATE trajectory_meta SET source=99999", "unsupported enum in gemini_coder.Trajectory.source"},
+		{"both invalid uses lower field number", "UPDATE trajectory_meta SET trajectory_type=99999, source=99999", "unsupported enum in gemini_coder.Trajectory.trajectory_type"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "enum.db")
+			db := testfixture.Source(t, p, []byte(syntheticRaw))
+			testfixture.Exec(t, db, tc.query)
+			_, err := ReadSnapshot(t.Context(), p)
+			if err == nil || !IsUnsupported(err) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ReadSnapshot = %v, want UnsupportedError containing %q", err, tc.want)
+			}
+			var shape *UnknownShape
+			if !errors.As(err, &shape) || shape.CascadeID != "11111111-1111-4111-8111-111111111111" {
+				t.Fatalf("expected UnknownShape with cascade ID, got %T %v", err, err)
+			}
+		})
+	}
+
+	// Empty redundant column must still fail when the step payload carries that field,
+	// and non-empty redundant column must still fail when the step payload lacks it.
+	t.Run("empty metadata column disagrees with step metadata", func(t *testing.T) {
+		raw := `{"cascadeId":"11111111-1111-4111-8111-111111111111","metadata":{},"steps":[{"type":"CORTEX_STEP_TYPE_RUN_COMMAND","metadata":{"toolSource":"CORTEX_COMPONENT_SOURCE_BUILTIN"},"runCommand":{"commandLine":"echo x"}}]}`
+		p := filepath.Join(t.TempDir(), "metacol.db")
+		db := testfixture.Source(t, p, []byte(raw))
+		testfixture.Exec(t, db, "UPDATE steps SET metadata=X'' WHERE idx=0")
+		if _, err := ReadSnapshot(t.Context(), p); err == nil || !IsUnsupported(err) {
+			t.Fatalf("ReadSnapshot = %v, want UnsupportedError", err)
+		}
+	})
+	t.Run("non-empty error column disagrees with absent step error", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "errcol.db")
+		db := testfixture.Source(t, p, []byte(syntheticRaw))
+		testfixture.Exec(t, db, "UPDATE steps SET error_details=X'0a04626f6f6d' WHERE idx=0")
+		if _, err := ReadSnapshot(t.Context(), p); err == nil || !IsUnsupported(err) {
+			t.Fatalf("ReadSnapshot = %v, want UnsupportedError", err)
+		}
+	})
 }

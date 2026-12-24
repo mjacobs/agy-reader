@@ -323,20 +323,38 @@ func newMessage(name protoreflect.FullName) (proto.Message, error) {
 }
 
 func decode(name protoreflect.FullName, data []byte) (proto.Message, error) {
+	var scope sourceOnlyScope
+	if sourceOnlyLocations[name] != nil {
+		scope.record = name
+	}
+	m, _, err := decodeIn(name, data, 0, scope)
+	return m, err
+}
+
+func decodeChild(name protoreflect.FullName, data []byte, sourceOnlyRecord bool) (proto.Message, bool, error) {
+	var scope sourceOnlyScope
+	if sourceOnlyRecord && sourceOnlyLocations[name] != nil {
+		scope.record = name
+	}
+	return decodeIn(name, data, 1, scope)
+}
+
+func decodeIn(name protoreflect.FullName, data []byte, depth int, scope sourceOnlyScope) (proto.Message, bool, error) {
 	if len(data) > maxBytes {
-		return nil, errors.New("protobuf size limit")
+		return nil, false, errors.New("protobuf size limit")
 	}
 	m, err := newMessage(name)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err = unmarshalRecord(data, m); err != nil {
-		return nil, errors.New("invalid persisted protobuf")
+		return nil, false, errors.New("invalid persisted protobuf")
 	}
-	if err = normalize(m.ProtoReflect(), 0); err != nil {
-		return nil, err
+	var hasSourceOnly bool
+	if err = normalizeIn(m.ProtoReflect(), depth, scope, &hasSourceOnly); err != nil {
+		return nil, false, err
 	}
-	return m, nil
+	return m, hasSourceOnly, nil
 }
 
 // unmarshalRecord decodes untrusted bytes into m, a message built from the
@@ -374,15 +392,20 @@ func normalize(m protoreflect.Message, depth int) error {
 	if name := m.Descriptor().FullName(); depth == 0 && sourceOnlyLocations[name] != nil {
 		scope.record = name
 	}
-	return normalizeIn(m, depth, scope)
+	return normalizeIn(m, depth, scope, nil)
 }
 
-func normalizeIn(m protoreflect.Message, depth int, scope sourceOnlyScope) error {
+func normalizeIn(m protoreflect.Message, depth int, scope sourceOnlyScope, hasSourceOnly *bool) error {
 	if depth > maxDepth {
 		return errors.New("protobuf nesting limit")
 	}
-	if unknown := m.GetUnknown(); len(unknown) > 0 && !declaredUnknown(scope, m, unknown) {
-		return errUnknownFields
+	if unknown := m.GetUnknown(); len(unknown) > 0 {
+		if !declaredUnknown(scope, m, unknown) {
+			return errUnknownFields
+		}
+		if hasSourceOnly != nil {
+			*hasSourceOnly = true
+		}
 	}
 	if m.Descriptor().FullName() == "google.protobuf.Any" {
 		fields := m.Descriptor().Fields()
@@ -401,7 +424,7 @@ func normalizeIn(m protoreflect.Message, depth int, scope sourceOnlyScope) error
 			return errors.New("invalid Any payload")
 		}
 		// The source-only allowance never extends into an embedded Any.
-		if err = normalizeIn(nested.ProtoReflect(), depth+1, sourceOnlyScope{}); err != nil {
+		if err = normalizeIn(nested.ProtoReflect(), depth+1, sourceOnlyScope{}, nil); err != nil {
 			return err
 		}
 		data, err = (proto.MarshalOptions{Deterministic: true}).Marshal(nested)
@@ -419,7 +442,7 @@ func normalizeIn(m protoreflect.Message, depth int, scope sourceOnlyScope) error
 			if root && sourceOnlyRecordField(f.Name()) {
 				next = sourceOnlyScope{record: f.Message().FullName()}
 			}
-			return normalizeIn(v.Message(), depth+1, next)
+			return normalizeIn(v.Message(), depth+1, next, hasSourceOnly)
 		case protoreflect.EnumKind:
 			if f.Enum().Values().ByNumber(v.Enum()) == nil {
 				return shapeError("unsupported enum in " + string(f.FullName()))
@@ -524,22 +547,73 @@ func finishSnapshot(m proto.Message) (*Snapshot, error) {
 }
 
 func finishSnapshotProfile(m proto.Message, profile string) (*Snapshot, error) {
-	if err := normalize(m.ProtoReflect(), 0); err != nil {
+	var hasSourceOnly bool
+	if err := normalizeIn(m.ProtoReflect(), 0, sourceOnlyScope{}, &hasSourceOnly); err != nil {
 		return nil, err
 	}
+	comparable := m
+	if hasSourceOnly {
+		comparable = proto.Clone(m)
+	}
+	return finishNormalizedSnapshot(m, comparable, profile, hasSourceOnly)
+}
+
+// finishSnapshotOwned finishes a freshly assembled trajectory whose child
+// messages were already normalized at depth 1 via decodeChild. It validates
+// root-level enums, hashes the deterministic serialization without cloning m,
+// and strips declared source-only fields in place only when any were observed.
+func finishSnapshotOwned(m proto.Message, profile string, hasSourceOnly bool) (*Snapshot, error) {
+	rm := m.ProtoReflect()
+	if unknown := rm.GetUnknown(); len(unknown) > 0 {
+		return nil, errUnknownFields
+	}
+	var enumFields [4]protoreflect.FieldDescriptor
+	enums := enumFields[:0]
+	rm.Range(func(f protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+		if f.Kind() == protoreflect.EnumKind {
+			enums = append(enums, f)
+		}
+		return true
+	})
+	slices.SortFunc(enums, func(a, b protoreflect.FieldDescriptor) int {
+		return cmp.Compare(a.Number(), b.Number())
+	})
+	for _, f := range enums {
+		v := rm.Get(f)
+		if f.Enum().Values().ByNumber(v.Enum()) == nil {
+			return nil, shapeError("unsupported enum in " + string(f.FullName()))
+		}
+	}
+	return finishNormalizedSnapshot(m, m, profile, hasSourceOnly)
+}
+
+func finishNormalizedSnapshot(m, comparable proto.Message, profile string, hasSourceOnly bool) (*Snapshot, error) {
 	data, err := (proto.MarshalOptions{Deterministic: true}).Marshal(m)
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(append([]byte(profile+"\x00"), data...))
+	h := sha256.New()
+	_, _ = h.Write([]byte(profile))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(data)
+	var sum [sha256.Size]byte
 	// The RPC never carries the source-only fields, so every comparison uses a
 	// copy without them. The digest above still covers the stored bytes.
-	comparable := proto.Clone(m)
-	sourceOnly, err := stripSourceOnly(comparable.ProtoReflect())
-	if err != nil {
-		return nil, err
+	var sourceOnly []SourceOnlyField
+	if hasSourceOnly {
+		sourceOnly, err = stripSourceOnly(comparable.ProtoReflect())
+		if err != nil {
+			return nil, err
+		}
 	}
-	return &Snapshot{Profile: profile, Digest: hex.EncodeToString(sum[:]), StepCount: m.ProtoReflect().Get(m.ProtoReflect().Descriptor().Fields().ByName("steps")).List().Len(), trajectory: comparable, sourceOnly: sourceOnly}, nil
+	rm := m.ProtoReflect()
+	return &Snapshot{
+		Profile:    profile,
+		Digest:     hex.EncodeToString(h.Sum(sum[:0])),
+		StepCount:  rm.Get(rm.Descriptor().Fields().ByName("steps")).List().Len(),
+		trajectory: comparable,
+		sourceOnly: sourceOnly,
+	}, nil
 }
 
 // CascadeID is the authoritative persisted identity, independent of filename aliases.
