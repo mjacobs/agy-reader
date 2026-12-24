@@ -349,6 +349,19 @@ func (s *Store) summarize(ctx context.Context, e entry) cachedSummary {
 		return err
 	})
 	c.err = err
+	c.complete(e, from)
+	// Repairing a file's permissions does not change its stamp.
+	if ctx.Err() == nil && !errors.Is(err, fs.ErrPermission) {
+		s.mu.Lock()
+		s.summaries[e.key()] = c
+		s.mu.Unlock()
+	}
+	return c
+}
+
+// complete adds what a summary takes from e's files rather than from the steps.
+// from is where load read them.
+func (c *cachedSummary) complete(e entry, from string) {
 	c.sidecar, c.source = e.sidecarStamp, e.sourceStamp
 	c.latest = c.updated
 	if from == "stale-sidecar" || c.latest.IsZero() {
@@ -359,13 +372,6 @@ func (s *Store) summarize(ctx context.Context, e entry) cachedSummary {
 		c.updated = e.modTime()
 		c.summary.Updated = formatTime(c.updated)
 	}
-	// Repairing a file's permissions does not change its stamp.
-	if ctx.Err() == nil && !errors.Is(err, fs.ErrPermission) {
-		s.mu.Lock()
-		s.summaries[e.key()] = c
-		s.mu.Unlock()
-	}
-	return c
 }
 
 // isObject rejects JSON such as null, which decodes as an empty session.

@@ -243,8 +243,14 @@ func (s *Store) search(ctx context.Context, entries []entry, f filter, query str
 			e := part[i].entry
 			var matches []Match
 			var total int
+			var read cachedSummary
 			from, err := s.load(ctx, e, false, func(data []byte) (err error) {
 				matches, total, err = searchSession(ctx, data, terms, runs, maxMatches)
+				// The file may have changed since it was summarized: the hit
+				// describes the copy its matches come from.
+				if err == nil && total > 0 {
+					read, err = parseSummary(data)
+				}
 				return err
 			})
 			if err != nil {
@@ -254,8 +260,12 @@ func (s *Store) search(ctx context.Context, entries []entry, f filter, query str
 			if from == "stale-sidecar" {
 				stale.Add(1)
 			}
-			if total > 0 {
-				found[i] = &SearchHit{Summary: part[i].summary, MatchingSteps: total, Matches: matches}
+			if total == 0 {
+				return
+			}
+			read.complete(e, from)
+			if f == (filter{}) || f.match(read) {
+				found[i] = &SearchHit{Summary: read.summary, MatchingSteps: total, Matches: matches}
 			}
 		})
 		if err != nil {

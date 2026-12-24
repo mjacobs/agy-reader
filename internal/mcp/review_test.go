@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -498,6 +499,75 @@ func TestPrefilterPassesEverySplit(t *testing.T) {
 		if holdsRuns([]byte(data), []string{word}) {
 			t.Errorf("passed %s", data)
 		}
+	}
+}
+
+// replaceOnce puts a new version of a file in place the first time a search
+// looks at its context after every session has been summarized.
+type replaceOnce struct {
+	context.Context
+	store   *Store
+	replace func()
+	done    bool
+}
+
+func (c *replaceOnce) Err() error {
+	c.store.mu.Lock()
+	summarized := len(c.store.summaries) > 0
+	c.store.mu.Unlock()
+	if summarized && !c.done {
+		c.done = true
+		c.replace()
+	}
+	return c.Context.Err()
+}
+
+// The count, times and matches of a hit describe one version of the file, even
+// when watch replaces it during the search.
+func TestSearchHitComesFromOneRead(t *testing.T) {
+	version := func(model string, steps ...string) string {
+		return session(idNew, "/w", model, stamp(1), "", steps...)
+	}
+	old := version("m", message(1, "walrus"))
+	grown := version("m", message(1, "walrus"), message(2, "walrus again"))
+	for name, f := range map[string]filter{"unfiltered": {}, "filtered": {workspace: "/w"}} {
+		for _, warm := range []bool{false, true} {
+			// The new copy either grows or gives the word its only occurrence.
+			for _, first := range []string{old, version("m", message(1, "otter"))} {
+				root, dir := emptyRoot(t)
+				write(t, dir, idNew+sidecarSuffix, first, day(1))
+				store := NewStore([]string{root})
+				entries, _ := store.entries()
+				replace := func() { write(t, dir, idNew+sidecarSuffix, grown, day(2)) }
+				var ctx context.Context = &replaceOnce{Context: context.Background(), store: store, replace: replace}
+				if warm {
+					store.summarize(context.Background(), entries[0])
+					replace()
+					ctx = context.Background()
+				}
+				res, err := store.search(ctx, entries, f, "walrus", 0, 10, 10)
+				if err != nil || len(res.hits) != 1 {
+					t.Fatalf("%s, warm %v: %+v, %v", name, warm, res, err)
+				}
+				hit := res.hits[0]
+				if hit.Steps != 2 || hit.MatchingSteps != 2 || hit.Updated != day(2).Format(time.RFC3339) || hit.Source != "sidecar" || hit.ID != idNew {
+					t.Errorf("%s, warm %v: %+v", name, warm, hit)
+				}
+			}
+		}
+	}
+
+	// A new copy that the filter no longer selects is not a hit.
+	root, dir := emptyRoot(t)
+	write(t, dir, idNew+sidecarSuffix, old, day(1))
+	store := NewStore([]string{root})
+	entries, _ := store.entries()
+	ctx := &replaceOnce{Context: context.Background(), store: store, replace: func() {
+		write(t, dir, idNew+sidecarSuffix, version("other", message(1, "walrus")), day(2))
+	}}
+	res, err := store.search(ctx, entries, filter{model: "m"}, "walrus", 0, 10, 10)
+	if err != nil || len(res.hits) != 0 {
+		t.Errorf("%+v, %v", res, err)
 	}
 }
 
