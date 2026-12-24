@@ -39,7 +39,7 @@ func runUsageAt(argv []string, stdout, stderr io.Writer, now time.Time, loc *tim
 	fs.StringVar(&sinceFlag, "since", "7d", "Start of the range: RFC 3339 time, YYYY-MM-DD (local midnight), or an age such as 36h or 7d")
 	fs.StringVar(&untilFlag, "until", "", "End of the range, exclusive, in the same forms as --since (default: now)")
 	fs.StringVar(&formatFlag, "format", "text", "Output format: text or json")
-	fs.IntVar(&topFlag, "top", 15, "Sessions and large-input calls to list in text output (0 = all)")
+	fs.IntVar(&topFlag, "top", 15, "Sessions and large-input calls to list in text output; with --task, tasks, large calls, retries, repeated reads and unlinked sessions (0 = all)")
 	fs.Int64Var(&largeFlag, "large-input", 100_000, "List calls that sent at least this many uncached input tokens (0 = none)")
 	fs.BoolVar(&utcFlag, "utc", false, "Show times and group days in UTC instead of local time")
 	fs.StringVar(&taskFlag, "task", "", "Task view instead of the report: a session id, for that session and its subagents, or \"all\"")

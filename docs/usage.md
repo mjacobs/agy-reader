@@ -54,9 +54,15 @@ agy-reader usage --task=SESSION_ID --format=json
 A task is a session and every session linked below it. The only link used is
 `agyReader.parentCascadeId` in the saved copy (see the
 [sidecar contract](sidecar-contract.md#reader-metadata-contract-v1)). Run
-`agy-reader backfill-parent-links` to add missing links. With `all`, every
-session without a linked parent starts a task. With a session id, the view holds
-that session and its descendants, and names its parent without counting it.
+`agy-reader backfill-parent-links` to add missing links. With a session id, the
+view holds that session and its descendants, and names its parent without
+counting it.
+
+With `all`, a session without a linked parent heads a task, which is listed when
+it has something to show for the range: a counted call, a repeated record, a call
+or file read without a time, a repeated read, or an unlinked subagent with calls
+in the range. A subagent with no readable saved copy lists its task when the step
+that launched it is in the range or has no recorded time.
 
 The range, `--root`, `--large-input` and `--utc` work as in the report, and
 calls are counted as described below. Each task shows its total, one row per

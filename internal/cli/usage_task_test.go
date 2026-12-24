@@ -3,6 +3,9 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -68,5 +71,103 @@ func TestRunUsageTaskView(t *testing.T) {
 		if err := runUsageAt([]string{"--root", root, bad}, &out, &errOut, now, time.UTC); err == nil || out.Len() != 0 {
 			t.Errorf("%s: err = %v, out = %s", bad, err, out.String())
 		}
+	}
+}
+
+// --task=all leaves a task out only when it has nothing to report for the range.
+func TestRunUsageTaskAllKeepsWhatIsMissingOrUnassigned(t *testing.T) {
+	const (
+		parent = "00000000-0000-4000-8000-00000000000a"
+		child  = "00000000-0000-4000-8000-00000000000b"
+	)
+	// A sidecar with one call at the given time, and extra steps.
+	doc := func(id, response, at string, extra ...string) string {
+		steps := append([]string{fmt.Sprintf(`{"metadata":{"createdAt":%q}}`, at)}, extra...)
+		return fmt.Sprintf(`{"cascadeId":%q,"generatorMetadata":[{"stepIndices":[0],"chatModel":{"usage":{"responseId":%q,"inputTokens":"200000"}}}],"steps":[%s]}`, id, response, strings.Join(steps, ","))
+	}
+	launched := func(at string) string {
+		return fmt.Sprintf(`{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","metadata":{"createdAt":%q},"invokeSubagent":{"results":[{"conversationId":%q}]}}`, at, child)
+	}
+	const before, inside = "2026-12-01T10:00:00Z", "2026-12-06T10:00:00Z"
+	idle := func(step string) string { return doc(parent, "p", before, step) }
+
+	for _, tc := range []struct {
+		name   string
+		files  []string
+		listed string // the one task's session, "" for none
+		unlink string // its unlinked reason
+		dups   int
+	}{
+		{name: "saved unlinked child", files: []string{idle(launched(before)), doc(child, "c", inside)}, listed: child},
+		{name: "child not saved", files: []string{idle(launched(inside))}, listed: parent, unlink: "no readable saved copy"},
+		{name: "launch without a time", files: []string{idle(launched(""))}, listed: parent, unlink: "no readable saved copy"},
+		{name: "launch before the range", files: []string{idle(launched(before))}},
+		{name: "idle unlinked child", files: []string{idle(launched(before)), doc(child, "c", before)}},
+		{name: "only repeats", files: []string{doc(parent, "p", before), doc(child, "p", before)}, listed: child, dups: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "conversations")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for i, body := range tc.files {
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%d.trajectory.json", i)), []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run := func(format string) string {
+				var out, errOut bytes.Buffer
+				args := []string{"--root", root, "--since", "2026-12-05", "--until", "2026-12-08", "--task", "all", "--format", format}
+				if err := runUsageAt(args, &out, &errOut, time.Now(), time.UTC); err != nil {
+					t.Fatalf("%v\n%s", err, errOut.String())
+				}
+				return out.String()
+			}
+			var got struct {
+				Tasks []struct {
+					Session  string `json:"session"`
+					Unlinked []struct {
+						Reason string `json:"reason"`
+					} `json:"unlinked"`
+				} `json:"tasks"`
+				Duplicates int `json:"duplicateRecords"`
+			}
+			if err := json.Unmarshal([]byte(run("json")), &got); err != nil {
+				t.Fatal(err)
+			}
+			text := run("text")
+			// A saved child with calls in range is a task itself, beside its
+			// idle launcher.
+			if tc.name == "saved unlinked child" {
+				if len(got.Tasks) != 2 || got.Tasks[1].Session != parent || len(got.Tasks[1].Unlinked) != 1 {
+					t.Fatalf("tasks = %+v", got.Tasks)
+				}
+				for _, want := range []string{"Task " + parent, "launched by " + parent + ": its saved copy has no parent link", "Unassigned, not in the task total: 1 calls  200K uncached input"} {
+					if !strings.Contains(text, want) {
+						t.Errorf("text lacks %q:\n%s", want, text)
+					}
+				}
+				return
+			}
+			if tc.listed == "" {
+				if len(got.Tasks) != 0 || strings.Contains(text, "\nTask ") {
+					t.Fatalf("tasks = %+v\n%s", got.Tasks, text)
+				}
+				return
+			}
+			if len(got.Tasks) != 1 || got.Tasks[0].Session != tc.listed || got.Duplicates != tc.dups {
+				t.Fatalf("json = %+v", got)
+			}
+			if !strings.Contains(text, "\nTask "+tc.listed+"\n") {
+				t.Errorf("text lacks the task:\n%s", text)
+			}
+			if tc.unlink != "" && (len(got.Tasks[0].Unlinked) != 1 || got.Tasks[0].Unlinked[0].Reason != tc.unlink || !strings.Contains(text, tc.unlink)) {
+				t.Errorf("unlinked = %+v\n%s", got.Tasks[0].Unlinked, text)
+			}
+			if tc.dups > 0 && !strings.Contains(text, "repeats counted in "+parent) {
+				t.Errorf("text lacks where the repeat is counted:\n%s", text)
+			}
+		})
 	}
 }

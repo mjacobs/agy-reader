@@ -30,11 +30,17 @@ type sessionInfo struct {
 	parent      string // agyReader.parentCascadeId, as a session key
 	invalidLink bool   // the stamp is set but is not a session id
 	native      string // metadata.parentConversationId, never used as a link
-	launched    []string
+	launched    []launch
 	reads       []fileRead
 
 	undated  int
 	repeated []string // response ids of records skipped as repeats
+}
+
+// launch is one subagent an invoke_subagent step's results name.
+type launch struct {
+	child string    // session key
+	at    time.Time // the step's recorded time, zero if it has none
 }
 
 type fileRead struct {
@@ -114,6 +120,7 @@ func readSession(data []byte) *sessionInfo {
 		if step.IsInheritedFromAnotherCascade(info.id) {
 			continue
 		}
+		at, _ := time.Parse(time.RFC3339Nano, s.Metadata.CreatedAt)
 		switch s.Type {
 		case "CORTEX_STEP_TYPE_VIEW_FILE":
 			var view struct {
@@ -122,7 +129,6 @@ func readSession(data []byte) *sessionInfo {
 			if s.Status != "CORTEX_STEP_STATUS_DONE" || json.Unmarshal(s.ViewFile, &view) != nil || view.Path == "" {
 				continue
 			}
-			at, _ := time.Parse(time.RFC3339Nano, s.Metadata.CreatedAt)
 			info.reads = append(info.reads, fileRead{path: view.Path, step: i + 1, at: at})
 		case "CORTEX_STEP_TYPE_INVOKE_SUBAGENT":
 			var invocation struct {
@@ -135,7 +141,7 @@ func readSession(data []byte) *sessionInfo {
 			}
 			for _, r := range invocation.Results {
 				if child := daemon.CanonicalCascadeID(r.ConversationID); child != "" {
-					info.launched = append(info.launched, child)
+					info.launched = append(info.launched, launch{child: child, at: at})
 				}
 			}
 		}
@@ -376,13 +382,9 @@ func BuildTasks(scan TaskScan, task string, since, until time.Time, largeInput i
 	}
 	var total Totals
 	for _, root := range roots {
-		t, members := g.task(root, countedIn, largeInput)
-		var undated int
-		for _, s := range t.Sessions {
-			undated += s.Undated
-		}
+		t, members, unlinkedInRange := g.task(root, countedIn, largeInput)
 		// For all tasks, leave out those with nothing to report in range.
-		if task == AllTasks && t.Total.Calls == 0 && undated == 0 {
+		if task == AllTasks && !unlinkedInRange && !t.hasOwnData() {
 			continue
 		}
 		if task != AllTasks {
@@ -457,8 +459,48 @@ func (g *taskGraph) findCycles() [][]string {
 	return loops
 }
 
-// task builds the task that starts at root, and returns its session keys.
-func (g *taskGraph) task(root string, countedIn map[string]string, largeInput int64) (Task, map[string]bool) {
+// hasOwnData reports whether the task's own sessions have anything to show for
+// the range. Repeats and data without a time belong to every range.
+func (t Task) hasOwnData() bool {
+	if t.Total.Calls > 0 || len(t.Reads) > 0 || t.UndatedRead > 0 {
+		return true
+	}
+	return slices.ContainsFunc(t.Sessions, func(s TaskSession) bool { return s.Undated > 0 || s.Duplicates > 0 })
+}
+
+// unlinkedInRange reports whether a subagent the sessions of a task name, but
+// that is not in it, has something to show for the range: saved calls in the
+// range, or no readable saved copy and a launch in the range or without a time.
+func (g *taskGraph) unlinkedInRange(members map[string]bool) bool {
+	for key := range members {
+		for _, child := range g.named[key] {
+			if !members[child] && len(g.calls[child]) > 0 {
+				return true
+			}
+		}
+		s := g.scan.sessions[key]
+		if s == nil {
+			continue
+		}
+		for _, l := range s.launched {
+			if members[l.child] {
+				continue
+			}
+			if g.scan.sessions[l.child] != nil {
+				if len(g.calls[l.child]) > 0 {
+					return true
+				}
+			} else if l.at.IsZero() || g.inRange(l.at) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// task builds the task that starts at root, and returns its session keys and
+// whether an unlinked subagent gives it something to show for the range.
+func (g *taskGraph) task(root string, countedIn map[string]string, largeInput int64) (Task, map[string]bool, bool) {
 	t := Task{Session: g.name(root), Sessions: []TaskSession{}, ByModel: []ModelUsage{}, LargeCalls: []LargeCall{},
 		Retries: []Retry{}, Reads: []RepeatedRead{}, Unlinked: []Unlinked{}}
 	if p := g.stamped[root]; p != "" {
@@ -515,7 +557,9 @@ func (g *taskGraph) task(root string, countedIn map[string]string, largeInput in
 		s := g.scan.sessions[key]
 		launched := append([]string(nil), g.named[key]...)
 		if s != nil {
-			launched = append(launched, s.launched...)
+			for _, l := range s.launched {
+				launched = append(launched, l.child)
+			}
 		}
 		sort.Strings(launched)
 		for _, child := range launched {
@@ -555,7 +599,7 @@ func (g *taskGraph) task(root string, countedIn map[string]string, largeInput in
 	for _, group := range byTokens(byModel) {
 		t.ByModel = append(t.ByModel, ModelUsage{Model: group.Key, Usage: usageOf(group.Totals)})
 	}
-	return t, members
+	return t, members, g.unlinkedInRange(members)
 }
 
 // addEvidence adds one session's large calls, retries and repeated reads.
