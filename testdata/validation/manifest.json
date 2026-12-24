@@ -1,5 +1,757 @@
 {
   "version": 1,
   "agyVersion": "1.6.4",
-  "cases": []
+  "cases": [
+    {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "slug": "live-ask-question-headless",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "clean-room",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/live-ask-question-headless/full.json",
+      "defaultFile": "cases/live-ask-question-headless/default.json",
+      "features": [
+        "ask_question",
+        "headless164",
+        "question164"
+      ],
+      "notes": "agy 1.6.4 clean-room headless ask_question"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000011",
+      "slug": "live-cancel-timeout",
+      "surface": "cli",
+      "storage": "sqlite-wal",
+      "origin": "clean-room",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/live-cancel-timeout/full.json",
+      "defaultFile": "cases/live-cancel-timeout/default.json",
+      "features": [
+        "run_command",
+        "canceled",
+        "print-timeout",
+        "headless164"
+      ],
+      "notes": "agy 1.6.4 clean-room run_command canceled by --print-timeout 8s (WAL storage)"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000021",
+      "slug": "live-edit-write-cmd",
+      "surface": "cli",
+      "storage": "sqlite-null158",
+      "origin": "clean-room",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/live-edit-write-cmd/full.json",
+      "defaultFile": "cases/live-edit-write-cmd/default.json",
+      "features": [
+        "write_file",
+        "edit_file",
+        "run_command",
+        "done",
+        "failed",
+        "headless164"
+      ],
+      "notes": "agy 1.6.4 clean-room write_file, edit_file, and done/failed run_command (null158 storage)"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000031",
+      "slug": "live-media-pdf-read",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "clean-room",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/live-media-pdf-read/full.json",
+      "defaultFile": "cases/live-media-pdf-read/default.json",
+      "features": [
+        "read_file",
+        "media",
+        "image",
+        "pdf",
+        "headless164"
+      ],
+      "notes": "agy 1.6.4 clean-room read_file on synthetic PNG and PDF"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000041",
+      "slug": "live-schedule-task",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "clean-room",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/live-schedule-task/full.json",
+      "defaultFile": "cases/live-schedule-task/default.json",
+      "features": [
+        "schedule",
+        "manage_task",
+        "timer",
+        "headless164"
+      ],
+      "notes": "agy 1.6.4 clean-room 1s schedule timer, manage_task list, and timer fire"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000051",
+      "slug": "live-skill-read",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "clean-room",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/live-skill-read/full.json",
+      "defaultFile": "cases/live-skill-read/default.json",
+      "features": [
+        "read_file",
+        "skill",
+        "frontmatter",
+        "headless164"
+      ],
+      "notes": "agy 1.6.4 clean-room read_file on SKILL.md"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000061",
+      "slug": "live-web-search",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "clean-room",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/live-web-search/full.json",
+      "defaultFile": "cases/live-web-search/default.json",
+      "features": [
+        "search_web",
+        "headless164"
+      ],
+      "notes": "agy 1.6.4 clean-room search_web (read_url_content is not a builtin tool in agy 1.6.4 CLI)"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000071",
+      "slug": "live-workbook-csv-read",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "clean-room",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/live-workbook-csv-read/full.json",
+      "defaultFile": "cases/live-workbook-csv-read/default.json",
+      "features": [
+        "read_file",
+        "workbook",
+        "xlsx",
+        "csv",
+        "headless164"
+      ],
+      "notes": "agy 1.6.4 clean-room read_file on synthetic XLSX and CSV"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000081",
+      "slug": "live-subagent-parent",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "clean-room",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/live-subagent-parent/full.json",
+      "defaultFile": "cases/live-subagent-parent/default.json",
+      "features": [
+        "invoke_subagent",
+        "subagent-tree",
+        "headless164"
+      ],
+      "notes": "agy 1.6.4 clean-room invoke_subagent parent conversation"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000085",
+      "slug": "live-subagent-child",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "clean-room",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/live-subagent-child/full.json",
+      "defaultFile": "cases/live-subagent-child/default.json",
+      "features": [
+        "send_message",
+        "subagent-tree",
+        "headless164"
+      ],
+      "notes": "agy 1.6.4 clean-room subagent child conversation calling send_message",
+      "parentSlug": "live-subagent-parent"
+    },
+    {
+      "id": "10000000-0000-4000-8000-0000000000a1",
+      "slug": "ide-desktop2401-ask-browser",
+      "surface": "ide",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/ide-desktop2401-ask-browser/full.json",
+      "defaultFile": "cases/ide-desktop2401-ask-browser/default.json",
+      "features": [
+        "ask_question",
+        "webview_browser",
+        "read_file",
+        "media",
+        "schedule",
+        "error_message"
+      ],
+      "notes": "Promoted desktop2401 ask_question and webview_browser fixture"
+    },
+    {
+      "id": "10000000-0000-4000-8000-0000000000b1",
+      "slug": "ide-rejected1530",
+      "surface": "ide",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/ide-rejected1530/full.json",
+      "defaultFile": "cases/ide-rejected1530/default.json",
+      "features": [
+        "finish",
+        "exit_plan_mode",
+        "edit_file",
+        "rejected"
+      ],
+      "notes": "Promoted rejected1530 invalid/error tool calls"
+    },
+    {
+      "id": "10000000-0000-4000-8000-0000000000c1",
+      "slug": "acp-command",
+      "surface": "acp",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/acp-command/full.json",
+      "defaultFile": "cases/acp-command/default.json",
+      "features": [
+        "run_command",
+        "acp",
+        "permissions"
+      ],
+      "notes": "Promoted ACP 1.5.16 run_command with permission record"
+    },
+    {
+      "id": "10000000-0000-4000-8000-0000000000d1",
+      "slug": "acp-edit",
+      "surface": "acp",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/acp-edit/full.json",
+      "defaultFile": "cases/acp-edit/default.json",
+      "features": [
+        "edit_file",
+        "acp",
+        "permissions"
+      ],
+      "notes": "Promoted ACP 1.5.16 edit_file with permission record"
+    },
+    {
+      "id": "10000000-0000-4000-8000-0000000000e1",
+      "slug": "acp-write",
+      "surface": "acp",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/acp-write/full.json",
+      "defaultFile": "cases/acp-write/default.json",
+      "features": [
+        "write_file",
+        "acp",
+        "permissions"
+      ],
+      "notes": "Promoted ACP 1.5.16 write_file with permission record"
+    },
+    {
+      "id": "10000000-0000-4000-8000-0000000000f1",
+      "slug": "acp-mcp-done",
+      "surface": "acp",
+      "storage": "sqlite-shadowed-pb",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/acp-mcp-done/full.json",
+      "defaultFile": "cases/acp-mcp-done/default.json",
+      "features": [
+        "mcp_tool",
+        "acp",
+        "shadowed-pb"
+      ],
+      "notes": "Promoted ACP 1.5.16 MCP call (SQLite shadowing legacy .pb)"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000101",
+      "slug": "acp-mcp-error",
+      "surface": "acp",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/acp-mcp-error/full.json",
+      "defaultFile": "cases/acp-mcp-error/default.json",
+      "features": [
+        "mcp_tool",
+        "failed",
+        "acp"
+      ],
+      "notes": "Promoted ACP 1.5.16 failed MCP call"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000111",
+      "slug": "cli-bgcancel150",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/cli-bgcancel150/full.json",
+      "defaultFile": "cases/cli-bgcancel150/default.json",
+      "features": [
+        "run_command",
+        "background",
+        "canceled"
+      ],
+      "notes": "Promoted bgcancel150 canceled background run_command"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000121",
+      "slug": "cli-frontmatter-quoted",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/cli-frontmatter-quoted/full.json",
+      "defaultFile": "cases/cli-frontmatter-quoted/default.json",
+      "features": [
+        "read_file",
+        "skill",
+        "frontmatter"
+      ],
+      "notes": "Promoted frontmatter150 quoted/folded SKILL.md reads"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000131",
+      "slug": "cli-cmd-approved",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/cli-cmd-approved/full.json",
+      "defaultFile": "cases/cli-cmd-approved/default.json",
+      "features": [
+        "run_command",
+        "approved",
+        "permissions"
+      ],
+      "notes": "Promoted prompts1525 always-allowed run_command"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000141",
+      "slug": "cli-cmd-rejected",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/cli-cmd-rejected/full.json",
+      "defaultFile": "cases/cli-cmd-rejected/default.json",
+      "features": [
+        "run_command",
+        "rejected",
+        "permissions"
+      ],
+      "notes": "Promoted prompts1525 user-rejected run_command"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000151",
+      "slug": "cli-hookdenied-cmd",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/cli-hookdenied-cmd/full.json",
+      "defaultFile": "cases/cli-hookdenied-cmd/default.json",
+      "features": [
+        "run_command",
+        "hook-denied"
+      ],
+      "notes": "Promoted hookdenied1412 PreToolUse-denied run_command"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000161",
+      "slug": "cli-readlines-missing",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/cli-readlines-missing/full.json",
+      "defaultFile": "cases/cli-readlines-missing/default.json",
+      "features": [
+        "read_file",
+        "failed"
+      ],
+      "notes": "Promoted readlines150 failed line-range read_file"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000171",
+      "slug": "cli-write-append",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/cli-write-append/full.json",
+      "defaultFile": "cases/cli-write-append/default.json",
+      "features": [
+        "write_file",
+        "append"
+      ],
+      "notes": "Promoted runtime157 append write_file"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000181",
+      "slug": "cli-cron-zero",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/cli-cron-zero/full.json",
+      "defaultFile": "cases/cli-cron-zero/default.json",
+      "features": [
+        "schedule",
+        "cron"
+      ],
+      "notes": "Promoted runtime157 zero-iteration cron schedule"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000191",
+      "slug": "cli-mcp-approved",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/cli-mcp-approved/full.json",
+      "defaultFile": "cases/cli-mcp-approved/default.json",
+      "features": [
+        "mcp_tool",
+        "approved"
+      ],
+      "notes": "Promoted tools158 approved call_mcp_tool"
+    },
+    {
+      "id": "10000000-0000-4000-8000-0000000001a1",
+      "slug": "cli-workflow-inline",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/cli-workflow-inline/full.json",
+      "defaultFile": "cases/cli-workflow-inline/default.json",
+      "features": [
+        "run_workflow"
+      ],
+      "notes": "Promoted workflow159 inline run_workflow"
+    },
+    {
+      "id": "10000000-0000-4000-8000-0000000001b1",
+      "slug": "cli-workflow-background",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/cli-workflow-background/full.json",
+      "defaultFile": "cases/cli-workflow-background/default.json",
+      "features": [
+        "run_workflow",
+        "background"
+      ],
+      "notes": "Promoted workflow1526 background run_workflow"
+    },
+    {
+      "id": "10000000-0000-4000-8000-0000000001c1",
+      "slug": "cli-enter-plan",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/cli-enter-plan/full.json",
+      "defaultFile": "cases/cli-enter-plan/default.json",
+      "features": [
+        "enter_plan_mode"
+      ],
+      "notes": "Promoted workflow159 enter_plan_mode"
+    },
+    {
+      "id": "10000000-0000-4000-8000-0000000001d1",
+      "slug": "cli-exit-plan",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "promoted",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/cli-exit-plan/full.json",
+      "defaultFile": "cases/cli-exit-plan/default.json",
+      "features": [
+        "exit_plan_mode"
+      ],
+      "notes": "Promoted workflow159 exit_plan_mode"
+    },
+    {
+      "id": "10000000-0000-4000-8000-0000000001e1",
+      "slug": "syn-waitms147",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "synthetic",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/syn-waitms147/full.json",
+      "defaultFile": "cases/syn-waitms147/default.json",
+      "features": [
+        "run_command",
+        "waitMsBeforeAsync",
+        "sandbox"
+      ],
+      "notes": "Synthetic 1.4.7 run_command retaining waitMsBeforeAsync and sandbox denial"
+    },
+    {
+      "id": "10000000-0000-4000-8000-0000000001f1",
+      "slug": "syn-native-tools",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "synthetic",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/syn-native-tools/full.json",
+      "defaultFile": "cases/syn-native-tools/default.json",
+      "features": [
+        "list_directory",
+        "grep_search",
+        "read_url_content",
+        "finish"
+      ],
+      "notes": "Synthetic native wrapper steps for list_directory, grep_search, read_url_content, and finish (not exposed as standalone builtins in agy 1.6.4 CLI)"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000201",
+      "slug": "syn-special-uri-steps",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "synthetic",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/syn-special-uri-steps/full.json",
+      "defaultFile": "cases/syn-special-uri-steps/default.json",
+      "features": [
+        "read_file",
+        "special-char-uri",
+        "update_steps"
+      ],
+      "notes": "Synthetic read_file with spaces and parentheses in path plus update_steps checklist"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000211",
+      "slug": "syn-checkpoint-compaction",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "synthetic",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/syn-checkpoint-compaction/full.json",
+      "defaultFile": "cases/syn-checkpoint-compaction/default.json",
+      "features": [
+        "checkpoint",
+        "compaction"
+      ],
+      "notes": "Synthetic compaction checkpoint preserving historical and captured user requests"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000221",
+      "slug": "syn-legacy-pb",
+      "surface": "cli",
+      "storage": "legacy-pb",
+      "origin": "synthetic",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/syn-legacy-pb/full.json",
+      "defaultFile": "cases/syn-legacy-pb/default.json",
+      "features": [
+        "legacy-pb"
+      ],
+      "notes": "Synthetic encrypted legacy .pb conversation built deterministically with FixedTestNonce"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000231",
+      "slug": "syn-implicit-pb",
+      "surface": "cli",
+      "storage": "implicit-pb",
+      "origin": "synthetic",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/syn-implicit-pb/full.json",
+      "defaultFile": "cases/syn-implicit-pb/default.json",
+      "features": [
+        "implicit-pb"
+      ],
+      "notes": "Synthetic encrypted implicit/*.pb conversation with TrajectoryScope envelope"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000241",
+      "slug": "syn-binary-legacy-pb",
+      "surface": "cli",
+      "storage": "binary",
+      "origin": "synthetic",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/syn-binary-legacy-pb/full.json",
+      "defaultFile": "cases/syn-binary-legacy-pb/default.json",
+      "features": [
+        "binary",
+        "legacy-pb"
+      ],
+      "notes": "Committed deterministic encrypted legacy .pb binary fixture",
+      "binaryFile": "binaries/legacy-encrypted.pb"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000251",
+      "slug": "syn-planner50",
+      "surface": "cli",
+      "storage": "sqlite-planner50",
+      "origin": "synthetic",
+      "expectedVerdict": "verified-source-only",
+      "fullFile": "cases/syn-planner50/full.json",
+      "defaultFile": "cases/syn-planner50/default.json",
+      "features": [
+        "planner50",
+        "source-only"
+      ],
+      "notes": "Synthetic source-only CascadePlannerConfig field 50",
+      "expectedReason": "source-only-fields",
+      "expectedSourceOnly": [
+        "generator_metadata.planner_config|executor_metadatas.cascade_config.planner_config/exa.cortex_pb.CascadePlannerConfig#50/wire2"
+      ]
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000261",
+      "slug": "syn-prompt23",
+      "surface": "cli",
+      "storage": "binary",
+      "origin": "synthetic",
+      "expectedVerdict": "verified-source-only",
+      "fullFile": "cases/syn-prompt23/full.json",
+      "defaultFile": "cases/syn-prompt23/default.json",
+      "features": [
+        "prompt23",
+        "source-only",
+        "binary",
+        "grep_search"
+      ],
+      "notes": "Committed deterministic SQLite fixture carrying ChatMessagePrompt field 23 unknown wire bytes",
+      "expectedReason": "source-only-fields",
+      "expectedSourceOnly": [
+        "generator_metadata.chat_model.message_prompts/exa.chat_pb.ChatMessagePrompt#23/wire2"
+      ],
+      "binaryFile": "binaries/prompt23.db"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000271",
+      "slug": "syn-legacychoices156",
+      "surface": "cli",
+      "storage": "binary",
+      "origin": "synthetic",
+      "expectedVerdict": "verified-source-only",
+      "fullFile": "cases/syn-legacychoices156/full.json",
+      "defaultFile": "cases/syn-legacychoices156/default.json",
+      "features": [
+        "legacychoices156",
+        "source-only",
+        "binary"
+      ],
+      "notes": "Committed deterministic SQLite fixture with retired SubagentModelOption name and model fields omitted by RPC",
+      "expectedReason": "source-only-fields",
+      "expectedSourceOnly": [
+        "generator_metadata.planner_config.tool_config.invoke_subagent.model_options.options|executor_metadatas.cascade_config.planner_config.tool_config.invoke_subagent.model_options.options/exa.cortex_pb.SubagentModelOption#1/wire2",
+        "generator_metadata.planner_config.tool_config.invoke_subagent.model_options.options|executor_metadatas.cascade_config.planner_config.tool_config.invoke_subagent.model_options.options/exa.cortex_pb.SubagentModelOption#2/wire2"
+      ],
+      "binaryFile": "binaries/legacychoices156.db"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000281",
+      "slug": "syn-synthetic-secrets",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "synthetic",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/syn-synthetic-secrets/full.json",
+      "defaultFile": "cases/syn-synthetic-secrets/default.json",
+      "features": [
+        "mcp-redaction",
+        "dotenv",
+        "yaml-env",
+        "split-reply"
+      ],
+      "notes": "Dedicated syntheticSecrets fixture using FAKE_TEST_* values for MCP redaction tests",
+      "syntheticSecrets": true
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000291",
+      "slug": "neg-sqlite-unknown",
+      "surface": "cli",
+      "storage": "sqlite-unknown",
+      "origin": "synthetic",
+      "expectedVerdict": "unknown",
+      "fullFile": "cases/neg-sqlite-unknown/full.json",
+      "defaultFile": "cases/neg-sqlite-unknown/default.json",
+      "features": [
+        "negative",
+        "unknown-field"
+      ],
+      "notes": "SQLite source carrying unknown persisted protobuf bytes in executor_metadata",
+      "expectedReason": "unknown"
+    },
+    {
+      "id": "10000000-0000-4000-8000-0000000002a1",
+      "slug": "neg-unsupported-wrapper",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "synthetic",
+      "expectedVerdict": "unknown",
+      "fullFile": "cases/neg-unsupported-wrapper/full.json",
+      "defaultFile": "cases/neg-unsupported-wrapper/default.json",
+      "features": [
+        "negative",
+        "unsupported-wrapper"
+      ],
+      "notes": "Generic tool wrapper carrying an unsupported future argument",
+      "expectedReason": "unsupported"
+    },
+    {
+      "id": "10000000-0000-4000-8000-0000000002b1",
+      "slug": "neg-invalid-enum",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "synthetic",
+      "expectedVerdict": "unknown",
+      "fullFile": "cases/neg-invalid-enum/full.json",
+      "defaultFile": "cases/neg-invalid-enum/default.json",
+      "features": [
+        "negative",
+        "invalid-enum"
+      ],
+      "notes": "RPC presentation carrying an invalid enum name refused by strict verification",
+      "expectedReason": "unsupported"
+    },
+    {
+      "id": "10000000-0000-4000-8000-0000000002c1",
+      "slug": "neg-offline-terminal-conflict",
+      "surface": "acp",
+      "storage": "sqlite",
+      "origin": "synthetic",
+      "expectedVerdict": "unknown",
+      "fullFile": "cases/neg-offline-terminal-conflict/full.json",
+      "defaultFile": "cases/neg-offline-terminal-conflict/default.json",
+      "features": [
+        "negative",
+        "offline-terminal-conflict"
+      ],
+      "notes": "Saved terminal render record exit code 7 contradicts reconstructed command exit code 0",
+      "expectedReason": "terminal"
+    },
+    {
+      "id": "10000000-0000-4000-8000-0000000002d1",
+      "slug": "neg-replay-step-drift",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "synthetic",
+      "expectedVerdict": "incomplete",
+      "fullFile": "cases/neg-replay-step-drift/full.json",
+      "defaultFile": "cases/neg-replay-step-drift/default.json",
+      "features": [
+        "negative",
+        "incomplete-drift"
+      ],
+      "notes": "RPC presentation drops a persisted step relative to the SQLite source",
+      "expectedReason": "step"
+    }
+  ]
 }

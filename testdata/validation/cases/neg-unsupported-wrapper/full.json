@@ -1,0 +1,1 @@
+{"metadata":{},"source":"CORTEX_TRAJECTORY_SOURCE_CLI","steps":[{"type":"CORTEX_STEP_TYPE_GENERIC","status":"CORTEX_STEP_STATUS_DONE","metadata":{"toolCall":{"name":"read_file"}},"generic":{"args":{"Path":"/workspace/fixture/a.txt","Future":"new"},"result":{"result":"fixture"}}}],"cascadeId":"10000000-0000-4000-8000-0000000002a1"}

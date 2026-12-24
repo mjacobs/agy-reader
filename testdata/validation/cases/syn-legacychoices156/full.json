@@ -1,0 +1,1 @@
+{"metadata":{},"source":"CORTEX_TRAJECTORY_SOURCE_CLI","generatorMetadata":[{"plannerConfig":{"toolConfig":{"invokeSubagent":{"modelOptions":{"options":[{"description":"fixture choice"}]}}}}}],"steps":[{"type":"CORTEX_STEP_TYPE_RUN_COMMAND","runCommand":{"commandLine":"echo fixture"}}],"cascadeId":"10000000-0000-4000-8000-000000000271"}

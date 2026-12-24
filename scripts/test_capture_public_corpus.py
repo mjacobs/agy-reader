@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""Offline unit tests for scripts/capture_public_corpus.py."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import capture_public_corpus as cpc  # noqa: E402
+
+
+class TestScrubber(unittest.TestCase):
+    def test_uuid_and_path_normalization_consistent_across_pair(self) -> None:
+        raw_cid = "aaaaaaaa-1111-4222-8333-444444444444"
+        raw_tid = "bbbbbbbb-1111-4222-8333-444444444444"
+        full = {
+            "cascadeId": raw_cid,
+            "trajectoryId": raw_tid,
+            "metadata": {
+                "projectId": "secret-cloud-proj",
+                "mendelExperimentIds": ["12345", "67890"],
+                "accountEmail": "person@corp.example",
+                "hostname": "dev-laptop.tail1234.ts.net",
+            },
+            "steps": [
+                {
+                    "type": "CORTEX_STEP_TYPE_READ_FILE",
+                    "metadata": {
+                        "toolCall": {
+                            "argumentsJson": json.dumps(
+                                {
+                                    "Path": "/tmp/agy-cleanroom-abc123/workspace/hello.go",
+                                    "Trace": raw_tid,
+                                    "Home": "/home/alice/notes.txt",
+                                }
+                            )
+                        }
+                    },
+                    "text": "See /home/alice and /Users/bob and 100.64.0.9 and 192.168.1.42",
+                }
+            ],
+        }
+        default = {
+            "cascadeId": raw_cid,
+            "trajectoryId": raw_tid,
+            "steps": [
+                {
+                    "type": "CORTEX_STEP_TYPE_READ_FILE",
+                    "text": "See /tmp/agy-cleanroom-abc123/workspace/hello.go",
+                }
+            ],
+        }
+        scrubber = cpc.Scrubber(id_start=1)
+        s_full, s_def = scrubber.scrub_pair(full, default)
+
+        self.assertEqual(s_full["cascadeId"], "10000000-0000-4000-8000-000000000001")
+        self.assertEqual(s_def["cascadeId"], "10000000-0000-4000-8000-000000000001")
+        self.assertEqual(s_full["trajectoryId"], "10000000-0000-4000-8000-000000000002")
+        self.assertEqual(s_def["trajectoryId"], "10000000-0000-4000-8000-000000000002")
+        self.assertEqual(s_full["metadata"]["projectId"], "fixture-project")
+        self.assertEqual(s_full["metadata"]["mendelExperimentIds"], [])
+        self.assertEqual(s_full["metadata"]["accountEmail"], "fixture@example.com")
+        self.assertEqual(s_full["metadata"]["hostname"], "fixture-host")
+
+        args = json.loads(s_full["steps"][0]["metadata"]["toolCall"]["argumentsJson"])
+        self.assertEqual(args["Path"], "/workspace/fixture/hello.go")
+        self.assertEqual(args["Trace"], "10000000-0000-4000-8000-000000000002")
+        self.assertEqual(args["Home"], "/home/fixture/notes.txt")
+        self.assertEqual(s_def["steps"][0]["text"], "See /workspace/fixture/hello.go")
+        self.assertNotIn("alice", json.dumps(s_full))
+        self.assertNotIn("bob", json.dumps(s_full))
+        self.assertNotIn("100.64.0.9", json.dumps(s_full))
+        self.assertNotIn("192.168.1.42", json.dumps(s_full))
+        self.assertEqual(cpc.check_privacy_json(s_full, label="full"), [])
+        self.assertEqual(cpc.check_privacy_json(s_def, label="default"), [])
+
+    def test_scrub_redacts_secrets_and_preserves_example_emails(self) -> None:
+        scrubber = cpc.Scrubber()
+        out = scrubber.scrub_string(
+            "ok alice@example.com bad bob@realcompany.io "
+            "key=sk-" + ("a" * 24) + " doc=198.51.100.5 lan=172.16.0.2 "
+            "host=box.internal"
+        )
+        self.assertIn("alice@example.com", out)
+        self.assertNotIn("bob@realcompany.io", out)
+        self.assertIn("fixture@example.com", out)
+        self.assertNotIn("sk-" + ("a" * 24), out)
+        self.assertIn("198.51.100.5", out)
+        self.assertNotIn("172.16.0.2", out)
+        self.assertNotIn("box.internal", out)
+
+    def test_preserves_sandbox_word_and_arguments_json_order(self) -> None:
+        with mock.patch.object(cpc.socket, "gethostname", return_value="sandbox"):
+            scrubber = cpc.Scrubber()
+            self.assertEqual(scrubber.scrub_string("Ran in the sandbox"), "Ran in the sandbox")
+            self.assertEqual(cpc.check_privacy_text("Ran in the sandbox", label="t"), [])
+        raw_args = '{"Z": 1, "A": "/home/alice/file.go"}'
+        obj = {"metadata": {"toolCall": {"argumentsJson": raw_args}}}
+        out = cpc.Scrubber().scrub_value(obj)
+        self.assertEqual(
+            out["metadata"]["toolCall"]["argumentsJson"],
+            '{"Z": 1, "A": "/home/fixture/file.go"}',
+        )
+
+    def test_scrub_directory_roundtrip_and_refusal(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "raw" / "case-one"
+            dst = Path(td) / "out"
+            src.mkdir(parents=True)
+            cid = "11111111-2222-4333-8444-555555555555"
+            payload = {"cascadeId": cid, "note": "/home/carol/project"}
+            (src / "full.json").write_text(json.dumps(payload), encoding="utf-8")
+            (src / "default.json").write_text(json.dumps(payload), encoding="utf-8")
+
+            summary = cpc.scrub_directory(Path(td) / "raw", dst, id_start=0x10)
+            self.assertEqual(summary["cases"][0]["id"], "10000000-0000-4000-8000-000000000010")
+            s_full = json.loads((dst / "case-one" / "full.json").read_text(encoding="utf-8"))
+            self.assertEqual(s_full["note"], "/home/fixture/project")
+
+
+class TestPrivacyGate(unittest.TestCase):
+    def test_refuses_home_paths(self) -> None:
+        for sample in ("/home/alice/dev", "/Users/bob/work"):
+            issues = cpc.check_privacy_text(sample, label="t")
+            self.assertTrue(issues, f"expected refusal for {sample}")
+        self.assertEqual(cpc.check_privacy_text("/home/fixture/dev", label="t"), [])
+
+    def test_refuses_private_and_tailnet_ips_and_hosts(self) -> None:
+        for sample in (
+            "10.1.2.3",
+            "192.168.10.20",
+            "172.20.5.6",
+            "100.64.12.34",
+            "100.100.100.100",
+            "node.tail9999.ts.net",
+            "printer.local",
+            "nas.lan",
+        ):
+            issues = cpc.check_privacy_text(sample, label="t")
+            self.assertTrue(issues, f"expected refusal for {sample}")
+        for ok in ("127.0.0.1", "192.0.2.1", "198.51.100.7", "203.0.113.9", "fixture.example.test"):
+            self.assertEqual(cpc.check_privacy_text(ok, label="t"), [])
+
+    def test_refuses_non_example_emails(self) -> None:
+        self.assertTrue(cpc.check_privacy_text("user@acme.org", label="t"))
+        for ok in ("a@example.com", "b@example.org", "c@example.test"):
+            self.assertEqual(cpc.check_privacy_text(ok, label="t"), [])
+
+    def test_refuses_real_secret_patterns(self) -> None:
+        samples = [
+            "sk-" + ("A" * 24),
+            "ghp_" + ("b" * 24),
+            "AKIA" + ("1" * 16),
+            "AIza" + ("c" * 32),
+            "ya29." + ("d" * 24),
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart",
+            "-----BEGIN RSA PRIVATE KEY-----",
+        ]
+        for s in samples:
+            self.assertTrue(cpc.check_privacy_text(s, label="t"), f"expected refusal for {s[:12]}")
+            self.assertTrue(
+                cpc.check_privacy_text(s, allow_synthetic_secrets=True, label="t"),
+                f"expected refusal even with syntheticSecrets for {s[:12]}",
+            )
+        self.assertEqual(
+            cpc.check_privacy_text(
+                "FAKE_TEST_API_KEY_1234567890abcdef", allow_synthetic_secrets=True, label="t"
+            ),
+            [],
+        )
+
+    def test_refuses_non_canonical_uuid_and_mismatch(self) -> None:
+        self.assertTrue(
+            cpc.check_privacy_text("12345678-1234-4123-8123-123456789abc", label="t")
+        )
+        self.assertEqual(
+            cpc.check_privacy_text("10000000-0000-4000-8000-0000000000ff", label="t"), []
+        )
+        with tempfile.TemporaryDirectory() as td:
+            cdir = Path(td)
+            (cdir / "cases" / "m").mkdir(parents=True)
+            (cdir / "cases" / "m" / "full.json").write_text(
+                json.dumps({"cascadeId": "10000000-0000-4000-8000-000000000002"}),
+                encoding="utf-8",
+            )
+            (cdir / "cases" / "m" / "default.json").write_text(
+                json.dumps({"cascadeId": "10000000-0000-4000-8000-000000000002"}),
+                encoding="utf-8",
+            )
+            (cdir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "agyVersion": "1.6.4",
+                        "cases": [
+                            {
+                                "id": "10000000-0000-4000-8000-000000000001",
+                                "slug": "m",
+                                "surface": "cli",
+                                "storage": "sqlite",
+                                "origin": "synthetic",
+                                "expectedVerdict": "verified",
+                                "fullFile": "cases/m/full.json",
+                                "defaultFile": "cases/m/default.json",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            issues = cpc.check_privacy_corpus(cdir)
+            self.assertTrue(any("cascadeId" in i for i in issues))
+
+
+class TestCleanroomHelpers(unittest.TestCase):
+    def test_synthetic_workspace_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            cpc.create_synthetic_workspace(ws)
+            self.assertTrue((ws / "sample.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+            pdf = (ws / "sample.pdf").read_bytes()
+            self.assertTrue(pdf.startswith(b"%PDF-1.4\n"))
+            self.assertIn(b"%%EOF", pdf)
+            with zipfile.ZipFile(ws / "sample.xlsx", "r") as zf:
+                self.assertIn("xl/worksheets/sheet1.xml", zf.namelist())
+            self.assertIn("FIXTURE_NEEDLE", (ws / "hello.go").read_text(encoding="utf-8"))
+            self.assertIn("name: fixture-skill", (ws / ".agents/skills/fixture-skill/SKILL.md").read_text(encoding="utf-8"))
+
+    def test_clean_env_strips_secrets_and_isolates_home(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td) / "home"
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "OPENAI_API_KEY": "should-be-stripped",
+                    "GH_TOKEN": "should-be-stripped",
+                    "ANTHROPIC_API_KEY": "should-be-stripped",
+                    "LANG": "C.UTF-8",
+                },
+                clear=True,
+            ):
+                env = cpc.build_clean_env(home, "/usr/bin/env")
+            self.assertEqual(env["HOME"], str(home))
+            self.assertEqual(env["USER"], "fixture")
+            self.assertNotIn("OPENAI_API_KEY", env)
+            self.assertNotIn("GH_TOKEN", env)
+            self.assertNotIn("ANTHROPIC_API_KEY", env)
+            self.assertFalse(cpc.setup_cleanroom_home(home, symlink_oauth=False))
+            self.assertFalse((home / ".gemini" / "antigravity-cli" / "conversations").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
