@@ -71,6 +71,11 @@ func TestRejectedReadOption164(t *testing.T) {
 	s := snapshot1216(t, raw)
 	requireOfflineMatchesRPC(t, s, raw, raw)
 	options145RequireBoth(t, s, raw, strings.ReplaceAll(raw, "a.mp4", "b.mp4"))
+	// The tool never read the option, so the model may have sent any type.
+	step, _ = desktopTool236(t, "read_file", "INVALID", map[string]any{"Path": "/fixture/a.mp4", "VideoOptions": "first second"}, "PENDING", "INVALID")
+	step["error"] = map[string]string{"shortError": msg, "fullError": msg}
+	text := desktopTrajectory236(t, step)
+	requireOfflineMatchesRPC(t, snapshot1216(t, text), text, text)
 	for _, change := range [][2]string{
 		{`"shortError":"invalid arguments:\n- additional properties 'VideoOptions'`, `"shortError":"invalid arguments:\n- additional properties 'AudioOptions'`},
 		{`"VideoOptions":"{`, `"AudioOptions":"{`},
@@ -257,5 +262,25 @@ func TestWebviewNoWindow164(t *testing.T) {
 	} {
 		bad := replace1216(t, raw, change[0], change[1])
 		require1216(t, snapshot1216(t, bad), bad, bad, Unknown)
+	}
+}
+
+func TestHookAllowedCommand164(t *testing.T) {
+	step, g := desktopTool236(t, "run_command", "DONE", map[string]any{"CommandLine": "echo hi", "NotificationTimeoutSeconds": 30, "WaitMsBeforeAsync": 500, "toolSummary": "Say hi"},
+		"PENDING", "RUNNING", "DONE")
+	metadata := step["metadata"].(map[string]any)
+	metadata["completedAt"] = "2026-01-01T00:00:01Z"
+	metadata["preToolHookResults"] = []any{map[string]string{"decision": "allow"}}
+	step["taskDetails"] = map[string]string{"id": "fixture/task-2", "movedToBackgroundAt": "2026-01-01T00:00:00Z"}
+	g["result"] = map[string]any{"result": "hi", "payload": map[string]any{"@type": "type.googleapis.com/exa.cortex.core.tools.RunCommand",
+		"commandLine": "echo hi", "cwd": "/fixture", "shellName": "bash", "exitCode": 0}}
+	raw := desktopTrajectory236(t, step)
+	shown := desktopPresentation236(t, step, "RUN_COMMAND", "runCommand", map[string]any{"commandLine": "echo hi", "proposedCommandLine": "echo hi",
+		"cwd": "/fixture", "shellName": "bash", "exitCode": 0, "waitMsBeforeAsync": "500", "combinedOutput": map[string]string{"full": "hi"}})
+	s := snapshot1216(t, raw)
+	requireOfflineMatchesRPC(t, s, raw, shown)
+	for _, hooks := range []string{`[{"decision":"deny"}]`, `[{"decision":"allow"},{"decision":"allow"}]`} {
+		bad := replace1216(t, raw, `[{"decision":"allow"}]`, hooks)
+		require1216(t, snapshot1216(t, bad), bad, replace1216(t, shown, `[{"decision":"allow"}]`, hooks), Unknown)
 	}
 }

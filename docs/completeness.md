@@ -11,7 +11,7 @@ partial or same-step stale response.
 
 ## Supported representation
 
-Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530-rejected1530-desktop2401-sendrunning1531-skillquoted1530-sources1532-config160-reads161-retained161-config162-edits162-skillunnumbered161-media163-subagentstop163-desktop243-failedread163-headless164-failedinvoke164-rejectedread164-mediawindow164-question164-workbook164-webview164` supports SQLite
+Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530-rejected1530-desktop2401-sendrunning1531-skillquoted1530-sources1532-config160-reads161-retained161-config162-edits162-skillunnumbered161-media163-subagentstop163-desktop243-failedread163-headless164-failedinvoke164-rejectedread164-mediawindow164-question164-workbook164-webview164-hookallowed164` supports SQLite
 `user_version=1`, the seven known tables and their exact columns, contiguous
 zero-based indices, and `step_format=0`. All persisted protobuf fields and enum
 values must be known, except the declared source-only fields below.
@@ -2633,7 +2633,8 @@ type, role and prompt of the call. It has a branch only when the call asked for 
 
 `rejectedread164` accepts a `read_file` call that carried a media option the
 model's tool does not have. `agy` rejects it before it runs, and the response
-repeats the saved step. The error must name the one option the call used.
+repeats the saved step. The error must name the one option the call used, whose
+value may have any type.
 
 `mediawindow164` accepts a read that failed on its media window. `agy` 1.6.4
 refuses a start at or after the end of a clip. A start after the call's own end is
@@ -2651,9 +2652,12 @@ selected a sheet or cells.
 
 `workbook164` widens the `reads161` rule for XLSX. The text may list every sheet,
 and the call may select a whole sheet, only cells, a resolution or more layers.
-`agy` trims a range to the cells the sheet uses, so the saved range may differ from
-the call. The reader rebuilds the last line of the text from the saved record and
+`agy` trims a range to the cells the sheet uses, so the saved range may be smaller
+than the one in the call. The reader rebuilds the last line of the text from the saved record and
 refuses a difference, and a sheet named in the call must match.
 
 `webview164` accepts a browser script the user approved that then found no window
 showing the conversation.
+
+`hookallowed164` accepts a finished command with a `NotificationTimeoutSeconds` that
+one PreToolUse hook answered with a bare `allow`. Both responses keep that answer.

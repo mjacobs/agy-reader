@@ -18,12 +18,12 @@ type notificationCommandArgs struct {
 }
 
 // The generic map stores text. Only accept the matching typed arguments of a
-// builtin run_command with no pre-tool hooks.
+// builtin run_command that no pre-tool hook answered, or one allowed.
 func readNotificationCommandArgs(step, generic protoreflect.Message) (notificationCommandArgs, bool) {
 	var args notificationCommandArgs
 	timeout, present := genericArg(generic, "NotificationTimeoutSeconds")
 	meta := tool143Get(step, "metadata").Message()
-	if !present || genericToolName(step) != "run_command" || !historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN") || tool143Get(meta, "pre_tool_hook_results").List().Len() != 0 {
+	if !present || genericToolName(step) != "run_command" || !historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN") || (tool143Get(meta, "pre_tool_hook_results").List().Len() != 0 && !allowedByHook164(step)) {
 		return args, false
 	}
 	names := []string{"CommandLine", "NotificationTimeoutSeconds", "WaitMsBeforeAsync", "toolSummary"}
@@ -101,6 +101,14 @@ func notificationCommandWait(step, generic protoreflect.Message, approved bool) 
 		return 0, false
 	}
 	return args.wait, true
+}
+
+// allowedByHook164 reports whether a finished command's one PreToolUse hook only
+// allowed it. The ordinary response repeats that answer in the step's metadata.
+func allowedByHook164(step protoreflect.Message) bool {
+	hook, ok := onlyHookResult(step)
+	return ok && statusName(step) == "CORTEX_STEP_STATUS_DONE" &&
+		onlyFields(hook, fieldSet("decision")) && tool143Get(hook, "decision").String() == "allow"
 }
 
 func notificationBackgroundTask(step protoreflect.Message) bool {

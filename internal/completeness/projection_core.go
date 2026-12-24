@@ -1063,7 +1063,9 @@ func retainedCallTyped(step protoreflect.Message) error {
 		default:
 			typed = len(v) > 0 && v[0] == '{'
 		}
-		if !typed {
+		// A call rejected because the tool has no such option keeps whatever
+		// the model sent, and nothing used it (qualifyRejectedOption164).
+		if !typed && !errorStartsWith(step, "invalid arguments:\n- additional properties '"+name+"' not allowed") {
 			return errRetainedArgumentType
 		}
 	}
