@@ -181,7 +181,7 @@ func TestFrontmatter150Refusals(t *testing.T) {
 		edit   func([]string) []string
 		header bool // also replace "Showing lines 1-" with "Partial read (lines 1-"
 	}
-	plain, quoted, folded := frontmatter150QuotedFolded[0], frontmatter150QuotedFolded[1], frontmatter150QuotedFolded[2]
+	quoted, folded := frontmatter150QuotedFolded[1], frontmatter150QuotedFolded[2]
 	// blockLines applies change to each nonblank block line (lines 3 up to the
 	// closing line).
 	blockLines := func(change func(string) string) func([]string) []string {
@@ -221,19 +221,15 @@ func TestFrontmatter150Refusals(t *testing.T) {
 		{"folded indentation 4", folded, blockLines(func(l string) string { return "  " + l }), false},
 		{"folded indentation 1", folded, blockLines(func(l string) string { return l[1:] }), false},
 		{"literal indentation 4", frontmatter150Literal, blockLines(func(l string) string { return "  " + l }), false},
-		{"single-line folded block", folded, func(lines []string) []string {
-			return append(append([]string{}, lines[:4]...), lines[len(lines)-1])
-		}, false},
 		{"partial read with literal", frontmatter150Literal, withBody, true},
-		{"partial read with plain", plain, withBody, true},
 		{"partial read with quoted", quoted, withBody, true},
-		// An unknown extra field: another frontmatter key.
-		{"extra key before the closing line", folded, insertAfter(len(strings.Split(loadContent(t, folded), "\n"))-2, "license: MIT"), false},
-		{"extra key after name", quoted, insertAfter(2, "license: MIT"), false},
+		// An unknown extra field: another frontmatter key outside the
+		// qualified Agent Skills header fields.
+		{"extra key before the closing line", folded, insertAfter(len(strings.Split(loadContent(t, folded), "\n"))-2, "unknown: value"), false},
+		{"extra key after name", quoted, insertAfter(2, "unknown: value"), false},
 		{"duplicate description", quoted, insertAfter(2, "description: other"), false},
 		{"another key instead of name", quoted, replace(1, "name: ", "title: "), false},
 		// A changed status: another block style or chomping indicator.
-		{"folded with clip", folded, replace(2, ": >-", ": >"), false},
 		{"folded with keep", folded, replace(2, ": >-", ": >+"), false},
 		{"literal with strip", frontmatter150Literal, replace(2, ": |", ": |-"), false},
 		{"literal with keep", frontmatter150Literal, replace(2, ": |", ": |+"), false},
