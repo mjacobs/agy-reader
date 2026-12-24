@@ -42,9 +42,12 @@ AGENTS.local.md
 .kata.local.toml
 
 # Agent skill install dirs (first-party skills live in skills/;
-# `make install-skills` symlinks them into here and .claude/skills/)
+# `make install-skills` symlinks them into here and .claude/skills/).
+# Only the shared Claude Code settings are tracked; keep personal ones in
+# .claude/settings.local.json.
 .agents/
-.claude/
+.claude/*
+!.claude/settings.json
 # roborev snapshots
 /.roborev/
 
