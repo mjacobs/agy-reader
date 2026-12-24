@@ -11,6 +11,20 @@
 - `--list` shows each conversation's project folder and first message when it
   writes to a terminal. Piped output keeps its format; `--titles` adds the two
   columns there, and `--titles=false` turns them off.
+
+### Fixed
+
+- T3 Code conversations sync again with agy 1.6.0 and later on Linux. That agy
+  refuses requests without its token, and the reader only looked for the token
+  when T3 Code's server ran as `antigravity acp`, not as `agy acp`. The watcher
+  picks the token up while the agent runs a command, then also catches up on
+  older conversations. See
+  [T3 Code sessions](docs/surfaces.md#t3-code-antigravity-acp-sessions).
+
+## v0.2.0 (2026-12-24)
+
+### Added
+
 - Sync and export conversations started with `agy -p` or stream-json input in agy
   1.6.4. agy now marks them in the saved conversation, and the reader refused
   every one. It also accepts several failed or unusual calls that blocked a whole
@@ -56,12 +70,6 @@
 
 ### Fixed
 
-- T3 Code conversations sync again with agy 1.6.0 and later on Linux. That agy
-  refuses requests without its token, and the reader only looked for the token
-  when T3 Code's server ran as `antigravity acp`, not as `agy acp`. The watcher
-  picks the token up while the agent runs a command, then also catches up on
-  older conversations. See
-  [T3 Code sessions](docs/surfaces.md#t3-code-antigravity-acp-sessions).
 - A `Source File` link in a Markdown export opens the right file when the saved
   location is percent-escaped, such as `my%20shot.png` for `my shot.png`. The
   attachment's display name decides when a name could be read both ways. Without
