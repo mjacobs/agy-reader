@@ -124,6 +124,54 @@ class TestScrubber(unittest.TestCase):
             s_full = json.loads((dst / "case-one" / "full.json").read_text(encoding="utf-8"))
             self.assertEqual(s_full["note"], "/home/fixture/project")
 
+            # audit-sweep --save-full layout (corpus/<id>.trajectory.json + full/<id>.full.json + manifest.json)
+            sweep = Path(td) / "sweep"
+            (sweep / "corpus").mkdir(parents=True)
+            (sweep / "full").mkdir(parents=True)
+            (sweep / "corpus" / f"{cid}.trajectory.json").write_text(json.dumps(payload), encoding="utf-8")
+            (sweep / "full" / f"{cid}.full.json").write_text(json.dumps(payload), encoding="utf-8")
+            (sweep / "manifest.json").write_text(
+                json.dumps({"manifestVersion": 5, "complete": True, "sessions": [{"fileId": cid}]}),
+                encoding="utf-8",
+            )
+            sweep_out = Path(td) / "sweep-out"
+            sweep_summary = cpc.scrub_directory(sweep, sweep_out, id_start=0x20)
+            self.assertEqual(sweep_summary["cases"][0]["slug"], cid)
+            self.assertEqual(sweep_summary["cases"][0]["id"], "10000000-0000-4000-8000-000000000020")
+            sw_full = json.loads((sweep_out / cid / "full.json").read_text(encoding="utf-8"))
+            self.assertEqual(sw_full["note"], "/home/fixture/project")
+
+            # Empty input directory must refuse rather than returning 0 cases.
+            empty = Path(td) / "empty"
+            empty.mkdir()
+            with self.assertRaises(RuntimeError):
+                cpc.scrub_directory(empty, Path(td) / "empty-out")
+
+    def test_scrub_removes_entire_multiline_pem_block(self) -> None:
+        pem = (
+            "prefix\n"
+            "-----BEGIN PRIVATE KEY-----\n"
+            "MIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7\n"
+            "-----END PRIVATE KEY-----\n"
+            "suffix"
+        )
+        out = cpc.Scrubber().scrub_string(pem)
+        self.assertNotIn("MIIBVQIBADAN", out)
+        self.assertNotIn("END PRIVATE KEY", out)
+        self.assertIn("prefix", out)
+        self.assertIn("suffix", out)
+        self.assertEqual(cpc.check_privacy_text(out, label="t"), [])
+
+    def test_fetch_trajectory_refuses_empty_continuation_page(self) -> None:
+        def fake_post(base_url, method, body, csrf_token=""):
+            if method == "GetCascadeTrajectory":
+                return {"trajectory": {"cascadeId": body["cascadeId"], "steps": [{"type": "STEP"}]}, "numTotalSteps": 2}
+            return {"steps": []}
+
+        with mock.patch.object(cpc, "_post_json", side_effect=fake_post):
+            with self.assertRaises(RuntimeError):
+                cpc._fetch_trajectory("http://127.0.0.1:1", "10000000-0000-4000-8000-000000000001", full=True)
+
 
 class TestPrivacyGate(unittest.TestCase):
     def test_refuses_home_paths(self) -> None:
@@ -162,6 +210,7 @@ class TestPrivacyGate(unittest.TestCase):
             "ya29." + ("d" * 24),
             "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturepart",
             "-----BEGIN RSA PRIVATE KEY-----",
+            "-----END PRIVATE KEY-----",
         ]
         for s in samples:
             self.assertTrue(cpc.check_privacy_text(s, label="t"), f"expected refusal for {s[:12]}")
@@ -217,6 +266,35 @@ class TestPrivacyGate(unittest.TestCase):
             )
             issues = cpc.check_privacy_corpus(cdir)
             self.assertTrue(any("cascadeId" in i for i in issues))
+
+    def test_check_privacy_corpus_scans_binary_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cdir = Path(td)
+            (cdir / "binaries").mkdir()
+            (cdir / "binaries" / "bad.db").write_bytes(b"\x00\xffconnect to 192.168.1.20 or bob@company.io\x00")
+            (cdir / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "agyVersion": "1.6.4",
+                        "cases": [
+                            {
+                                "id": "10000000-0000-4000-8000-000000000001",
+                                "slug": "bin",
+                                "surface": "cli",
+                                "storage": "binary",
+                                "origin": "synthetic",
+                                "expectedVerdict": "verified",
+                                "binaryFile": "binaries/bad.db",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            issues = cpc.check_privacy_corpus(cdir)
+            self.assertTrue(any("192.168.1.20" in i for i in issues), issues)
+            self.assertTrue(any("bob@company.io" in i for i in issues), issues)
 
 
 class TestCleanroomHelpers(unittest.TestCase):

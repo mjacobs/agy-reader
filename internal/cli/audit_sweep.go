@@ -180,6 +180,8 @@ func RunAuditSweepTo(ctx context.Context, args []string, out io.Writer) error {
 			fullCancel()
 			if fullErr != nil {
 				fetchErr = fmt.Errorf("fetch full response: %w", fullErr)
+			} else if fullID := daemon.CanonicalCascadeID(fullTraj.CascadeID); fullID == "" || !selectedSweepIdentity(ctx, s, fullID) {
+				fetchErr = fmt.Errorf("fetch full response: daemon returned invalid or mismatched trajectory identity %q", fullTraj.CascadeID)
 			} else {
 				fetchErr = os.WriteFile(filepath.Join(fullDir, s.CascadeID+".full.json"), fullTraj.RawJSON, 0o600)
 			}
@@ -237,14 +239,15 @@ func fetchSweepPresentation(ctx context.Context, c *daemon.Client, s discovery.S
 
 func fetchSweepFull(ctx context.Context, c *daemon.Client, s discovery.Session, id string) (*daemon.Trajectory, error) {
 	t, err := c.GetFullRawTrajectory(ctx, id)
-	if !errors.Is(err, daemon.ErrRecovery) || errors.Is(err, daemon.ErrAuthentication) {
-		return t, err
+	if err == nil {
+		return t, nil
 	}
-	snap, sourceErr := completeness.ReadSyncSnapshot(ctx, s.PBPath)
-	if sourceErr != nil || snap.OmittedExecutors == 0 {
-		return nil, err
+	if errors.Is(err, daemon.ErrRecovery) && !errors.Is(err, daemon.ErrAuthentication) {
+		if snap, sourceErr := completeness.ReadSyncSnapshot(ctx, s.PBPath); sourceErr == nil && snap.OmittedExecutors > 0 {
+			return nil, fmt.Errorf("--save-full cannot save a full response for transcript-only session with %d omitted executor record(s): %w", snap.OmittedExecutors, err)
+		}
 	}
-	return c.GetTranscript(ctx, snap.CascadeID(), true, snap.StepCount, snap.GeneratorCount(), snap.OmittedExecutors)
+	return nil, err
 }
 
 func checkSweepIdentity(ctx context.Context, s discovery.Session, got string, returned map[string]string) error {

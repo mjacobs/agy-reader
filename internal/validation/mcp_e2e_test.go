@@ -694,12 +694,13 @@ func TestMCPSessionStdioRedactionAndImmutability(t *testing.T) {
 
 	// Exercise any syntheticSecrets: true cases loaded from testdata/validation/manifest.json.
 	for _, mc := range corpusSecretCases {
+		wantOK := mc.Case.ExpectedVerdict == "verified" || mc.Case.ExpectedVerdict == "verified-source-only"
 		text, failed := c.call("get_session/corpus-"+mc.Case.Slug, "get_session", map[string]any{"session_id": mc.Case.ID, "max_chars": 100000})
-		if mc.Case.ExpectedVerdict == "accept" && failed {
+		if wantOK && failed {
 			t.Errorf("corpus case %s get_session failed: %s", mc.Case.Slug, text)
 		}
 		callsText, callsFailed := c.call("get_tool_calls/corpus-"+mc.Case.Slug, "get_tool_calls", map[string]any{"session_id": mc.Case.ID, "include_results": true, "max_chars": 20000})
-		if mc.Case.ExpectedVerdict == "accept" && callsFailed {
+		if wantOK && callsFailed {
 			t.Errorf("corpus case %s get_tool_calls failed: %s", mc.Case.Slug, callsText)
 		}
 	}

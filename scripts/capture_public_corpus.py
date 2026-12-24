@@ -69,7 +69,7 @@ REAL_SECRET_PATTERNS = [
     ("hf-token", re.compile(r"\bhf_[A-Za-z0-9]{20,}")),
     ("tailscale-key", re.compile(r"\btskey-[A-Za-z0-9\-]{12,}")),
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}(?:\.[A-Za-z0-9_\-]*)?")),
-    ("private-key-block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")),
+    ("private-key-block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)|-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----", re.DOTALL)),
 ]
 
 # Boilerplate JSON field names scrubbed identically across full.json and default.json.
@@ -483,9 +483,13 @@ def _fetch_trajectory(
                 page_req["disableRehydration"] = True
             page = _post_json(base_url, method, page_req, csrf_token=csrf_token)
             chunk = page.get(resp_key) or []
-            if not chunk:
-                break
+            if not chunk or len(chunk) > total - len(items):
+                raise RuntimeError(
+                    f"{method} returned invalid page length {len(chunk)} at offset {len(items)} of {total} for {cascade_id}"
+                )
             items.extend(chunk)
+        if total and len(items) != total:
+            raise RuntimeError(f"{method} assembled {len(items)} items, want {total} for {cascade_id}")
         if items:
             traj[field] = items
     return traj
@@ -892,6 +896,16 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
                     issues.append(
                         f"{rel}: cascadeId {obj.get('cascadeId')!r} != manifest id {cid!r}"
                     )
+        bin_rel = case.get("binaryFile")
+        if bin_rel:
+            bin_text = (corpus_dir / bin_rel).read_bytes().decode("utf-8", errors="ignore")
+            issues.extend(
+                check_privacy_text(
+                    bin_text,
+                    allow_synthetic_secrets=allow_syn,
+                    label=bin_rel,
+                )
+            )
     return issues
 
 
@@ -904,15 +918,36 @@ def scrub_directory(
     home_paths: list[str] | None = None,
     allow_synthetic_secrets: bool = False,
 ) -> dict[str, Any]:
-    """Scrub all {full,default}.json pairs under input_dir into out_dir."""
+    """Scrub all {full,default}.json pairs (or audit-sweep --save-full layout) into out_dir."""
     out_dir.mkdir(parents=True, exist_ok=True)
     pairs: list[tuple[str, Path, Path]] = []
     if (input_dir / "full.json").is_file() and (input_dir / "default.json").is_file():
         pairs.append((input_dir.name, input_dir / "full.json", input_dir / "default.json"))
+    elif (input_dir / "corpus").is_dir() and (input_dir / "full").is_dir():
+        corpus_dir = input_dir / "corpus"
+        full_dir = input_dir / "full"
+        manifest_path = input_dir / "manifest.json"
+        if manifest_path.is_file():
+            sweep = json.loads(manifest_path.read_text(encoding="utf-8"))
+            file_ids = [s["fileId"] for s in sweep.get("sessions", []) if isinstance(s, dict) and s.get("fileId")]
+        else:
+            file_ids = sorted(
+                p.name.removesuffix(".trajectory.json")
+                for p in corpus_dir.glob("*.trajectory.json")
+                if p.is_file()
+            )
+        for fid in file_ids:
+            def_p = corpus_dir / f"{fid}.trajectory.json"
+            full_p = full_dir / f"{fid}.full.json"
+            if not def_p.is_file() or not full_p.is_file():
+                raise RuntimeError(f"incomplete audit-sweep --save-full pair for {fid} under {input_dir}")
+            pairs.append((fid, full_p, def_p))
     else:
         for child in sorted(input_dir.iterdir()):
             if child.is_dir() and (child / "full.json").is_file() and (child / "default.json").is_file():
                 pairs.append((child.name, child / "full.json", child / "default.json"))
+    if not pairs:
+        raise RuntimeError(f"no full/default fixture pairs found under {input_dir}")
     scrubber = Scrubber(
         id_start=id_start,
         workspace_paths=workspace_paths,

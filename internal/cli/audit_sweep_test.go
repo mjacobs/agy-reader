@@ -439,3 +439,88 @@ func TestAuditSweepSaveFull(t *testing.T) {
 		t.Fatalf("expected full RPC for both --save-full and qualification, got %d", d.Count("GetCascadeTrajectory:full"))
 	}
 }
+
+func TestAuditSweepSaveFullRejectsEmptyOrOversizedFull(t *testing.T) {
+	t.Run("empty full response", func(t *testing.T) {
+		root := t.TempDir()
+		dbPath := filepath.Join(root, "conversations", sweepTestID+".db")
+		db := testfixture.Source(t, dbPath, qualifyPayload(sweepTestID))
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		fullJSON := qualifyPayload(sweepTestID)
+		firstFull := true
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/LoadTrajectory") {
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			var req struct {
+				Verbosity string `json:"trajectoryVerbosity"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Verbosity == "CLIENT_TRAJECTORY_VERBOSITY_FULL" && firstFull {
+				firstFull = false
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"trajectory":` + string(fullJSON) + `}`))
+		}))
+		defer srv.Close()
+		t.Setenv("ANTIGRAVITY_DAEMON_URL", srv.URL)
+		t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "fixture-secret")
+
+		dest := filepath.Join(t.TempDir(), "sweep-empty-full")
+		err := RunAuditSweepTo(t.Context(), []string{"--root", root, "--out", dest, "--save-full"}, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "mismatched trajectory identity") {
+			t.Fatalf("expected empty full response refusal, got %v", err)
+		}
+		m := readSweepManifest(t, dest)
+		if m.Complete || len(m.Sessions) != 0 {
+			t.Fatalf("expected incomplete manifest, got %+v", m)
+		}
+		if _, statErr := os.Stat(filepath.Join(dest, "full", sweepTestID+".full.json")); !os.IsNotExist(statErr) {
+			t.Fatalf("wrote invalid empty full.json: stat err=%v", statErr)
+		}
+	})
+
+	t.Run("oversized transcript-only session", func(t *testing.T) {
+		root, dest, _ := sweepFixture(t)
+		raw := `{"cascadeId":"` + sweepTestID + `","metadata":{}}`
+		db := testfixture.Source(t, filepath.Join(root, "conversations", sweepTestID+".db"), []byte(raw))
+		testfixture.Exec(t, db, "INSERT INTO executor_metadata VALUES(0,zeroblob(67108865))")
+		header := protowire.AppendString(protowire.AppendTag(nil, 6, protowire.BytesType), sweepTestID)
+		header = protowire.AppendBytes(protowire.AppendTag(header, 7, protowire.BytesType), nil)
+		envelope := protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), header)
+		envelope = protowire.AppendVarint(protowire.AppendTag(envelope, 5, protowire.VarintType), 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") {
+				if r.Header.Get("Content-Type") == "application/proto" {
+					_, _ = w.Write(envelope)
+					return
+				}
+				var req struct {
+					Verbosity string `json:"trajectoryVerbosity"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if req.Verbosity == "CLIENT_TRAJECTORY_VERBOSITY_FULL" {
+					_, _ = w.Write([]byte(`{"trajectory":` + raw + `,"numTotalExecutorMetadata":1}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"trajectory":` + raw + `,"numTotalExecutorMetadata":1}`))
+				return
+			}
+			_, _ = w.Write([]byte("{}"))
+		}))
+		defer srv.Close()
+		t.Setenv("ANTIGRAVITY_DAEMON_URL", srv.URL)
+		err := RunAuditSweepTo(t.Context(), []string{"--root", root, "--out", dest, "--save-full"}, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "cannot save a full response for transcript-only session") {
+			t.Fatalf("expected --save-full refusal for oversized session, got %v", err)
+		}
+		m := readSweepManifest(t, dest)
+		if m.Complete {
+			t.Fatalf("expected incomplete manifest, got %+v", m)
+		}
+	})
+}
