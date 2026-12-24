@@ -37,6 +37,10 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
 			return RunExportOffline(ctx, argv[1:], stdout, stderr)
+		case "export":
+			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer cancel()
+			return RunExport(ctx, argv[1:], stdout, stderr)
 		case "shape-fingerprint":
 			return RunShapeFingerprint(argv[1:], stdout, stderr)
 		case "backfill-parent-links":
@@ -65,6 +69,7 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 
 	var (
 		listFlag             bool
+		titlesFlag           bool
 		includeImplicitFlag  bool
 		formatFlag           string
 		syncFlag             bool
@@ -75,6 +80,7 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 		outFlag              string
 	)
 	fs.BoolVar(&listFlag, "list", false, "List syncable conversation sessions and exit")
+	fs.BoolVar(&titlesFlag, "titles", false, "With --list, show each conversation's project and first message (on by default in a terminal; --titles=false turns it off)")
 	fs.BoolVar(&includeImplicitFlag, "include-implicit", false, "Include unsupported implicit sessions in --list output")
 	fs.StringVar(&formatFlag, "format", "md", "Output format: md, json, both")
 	fs.BoolVar(&syncFlag, "sync", false, "Fetch and persist sidecar, no rendering to stdout")
@@ -112,6 +118,9 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	titlesSet := false
+	fs.Visit(func(f *flag.Flag) { titlesSet = titlesSet || f.Name == "titles" })
+
 	roots, problems, err := ResolveRootsWithProblems(rootFlags)
 	if err != nil {
 		return err
@@ -124,6 +133,9 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 	}
 	if listFlag {
 		warnDefaultRootProblems(stderr, problems)
+		if titlesFlag || !titlesSet && isTerminal(stdout) {
+			return RunListTitles(context.Background(), stdout, stderr, roots, includeImplicitFlag, !explicitRoots)
+		}
 		return RunListToPolicy(stdout, stderr, roots, includeImplicitFlag, !explicitRoots)
 	}
 
@@ -237,8 +249,9 @@ func Usage(w io.Writer, fs *flag.FlagSet) {
 
 Usage:
   agy-reader [flags] <cascade-id>
+  agy-reader export [--format=md|json] [--out=NEW_FILE] last|ID|WORDS...
   agy-reader export-offline [--format=md|json] [--out=NEW_FILE] SESSION.db|SESSION.pb
-  agy-reader --list
+  agy-reader --list [--titles]
   agy-reader --watch [--watch-interval=DURATION]
   agy-reader backfill-parent-links [--repair] [--root=PATH]...
   agy-reader audit-sweep --out=NEW_DIRECTORY [--root=PATH] [--timeout=30s]
@@ -306,6 +319,7 @@ func RequireDaemonURL(root string) (string, error) {
 type ListedSession struct {
 	discovery.Session
 	Surface discovery.Surface
+	Root    string
 }
 
 func RunListTo(out, msg io.Writer, roots []string, includeImplicit bool) error {
@@ -325,7 +339,43 @@ func RunListTo(out, msg io.Writer, roots []string, includeImplicit bool) error {
 //   - An unreadable .pb beside a readable .db of the same conversation changes
 //     neither: the .db is the source, so the .pb is only named in a warning.
 func RunListToPolicy(out, msg io.Writer, roots []string, includeImplicit, skipUnreadable bool) error {
-	sessions := []ListedSession{}
+	sessions, strictErr, err := collectSessions(msg, roots, includeImplicit, skipUnreadable)
+	if err != nil {
+		return err
+	}
+	if len(sessions) == 0 {
+		return noSessions(msg, roots, strictErr)
+	}
+	multi := len(roots) > 1
+	for _, s := range sessions {
+		marker := " "
+		if cache.Exists(s.SidecarPath) {
+			marker = "*"
+		}
+		if multi {
+			fmt.Fprintf(out, "%s %s  %s  (%s)  %s\n", marker, s.CascadeID, s.ModTime.Format(time.RFC3339), s.Bucket, s.Surface)
+		} else {
+			fmt.Fprintf(out, "%s %s  %s  (%s)\n", marker, s.CascadeID, s.ModTime.Format(time.RFC3339), s.Bucket)
+		}
+	}
+	fmt.Fprintf(msg, "\n(* = sidecar present)\n")
+	// Explicit roots fail when any entry or store was unreadable, after the
+	// readable sessions are shown.
+	return strictErr
+}
+
+func noSessions(msg io.Writer, roots []string, strictErr error) error {
+	if strictErr == nil {
+		fmt.Fprintf(msg, "no sessions found under %s\n", strings.Join(roots, ", "))
+	}
+	return strictErr
+}
+
+// collectSessions finds the sessions a listing shows, newest first, under the
+// rules of RunListToPolicy. strictErr holds what could not be read under
+// explicit roots, to be returned after the readable sessions were used; err
+// means nothing could be read.
+func collectSessions(msg io.Writer, roots []string, includeImplicit, skipUnreadable bool) (sessions []ListedSession, strictErr, err error) {
 	read := 0
 	var lastErr error
 	var strictErrs []error
@@ -359,39 +409,16 @@ func RunListToPolicy(out, msg io.Writer, roots []string, includeImplicit, skipUn
 		}
 		surface := discovery.DetectSurface(root)
 		for _, s := range found {
-			sessions = append(sessions, ListedSession{Session: s, Surface: surface})
+			sessions = append(sessions, ListedSession{Session: s, Surface: surface, Root: root})
 		}
 	}
 	slices.SortStableFunc(sessions, func(a, b ListedSession) int {
 		return b.ModTime.Compare(a.ModTime)
 	})
 	if read == 0 && lastErr != nil {
-		return fmt.Errorf("no readable stores found: %w", lastErr)
+		return nil, nil, fmt.Errorf("no readable stores found: %w", lastErr)
 	}
-	strictErr := joinErrors(strictErrs)
-	if len(sessions) == 0 {
-		if strictErr != nil {
-			return strictErr
-		}
-		fmt.Fprintf(msg, "no sessions found under %s\n", strings.Join(roots, ", "))
-		return nil
-	}
-	multi := len(roots) > 1
-	for _, s := range sessions {
-		marker := " "
-		if cache.Exists(s.SidecarPath) {
-			marker = "*"
-		}
-		if multi {
-			fmt.Fprintf(out, "%s %s  %s  (%s)  %s\n", marker, s.CascadeID, s.ModTime.Format(time.RFC3339), s.Bucket, s.Surface)
-		} else {
-			fmt.Fprintf(out, "%s %s  %s  (%s)\n", marker, s.CascadeID, s.ModTime.Format(time.RFC3339), s.Bucket)
-		}
-	}
-	fmt.Fprintf(msg, "\n(* = sidecar present)\n")
-	// Explicit roots fail when any entry or store was unreadable, after the
-	// readable sessions are shown.
-	return strictErr
+	return sessions, joinErrors(strictErrs), nil
 }
 
 // joinErrors is nil for none, the error itself for one, and errors.Join for

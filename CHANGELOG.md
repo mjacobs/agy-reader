@@ -4,6 +4,13 @@
 
 ### Added
 
+- `agy-reader export` finds a conversation by name and exports it with nothing
+  else running: `export last`, the start of an id, or words from its first message
+  or project folder. When several match, it lists them and exports nothing. See
+  [Export by name](docs/offline-export.md#export-by-name).
+- `--list` shows each conversation's project folder and first message when it
+  writes to a terminal. Piped output keeps its format; `--titles` adds the two
+  columns there, and `--titles=false` turns them off.
 - Sync and export conversations started with `agy -p` or stream-json input in agy
   1.6.4. agy now marks them in the saved conversation, and the reader refused
   every one. It also accepts several failed or unusual calls that blocked a whole
