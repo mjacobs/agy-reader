@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -370,39 +371,57 @@ func TestOfflineParityCorpusAndSmoke(t *testing.T) {
 	}
 
 	verifiedCount, refusalCount, treeCount := 0, 0, 0
-	for _, c := range corpus.Cases {
-		switch c.ExpectedVerdict {
-		case "verified", "verified-source-only":
-			verifiedCount++
-			t.Run("corpus/"+c.Slug, func(t *testing.T) {
-				mc := testfixture.MaterializeCase(t, validationCorpusDir, t.TempDir(), c)
-				assertOfflineParity(t, mc)
-			})
-			if c.ParentSlug != "" {
-				parentCase, ok := bySlug[c.ParentSlug]
-				if !ok {
-					t.Fatalf("case %s references unknown parentSlug %q", c.Slug, c.ParentSlug)
+	t.Run("corpus", func(t *testing.T) {
+		for _, c := range corpus.Cases {
+			c := c
+			switch c.ExpectedVerdict {
+			case "verified", "verified-source-only":
+				verifiedCount++
+				t.Run(c.Slug, func(t *testing.T) {
+					t.Parallel()
+					mc := testfixture.MaterializeCase(t, validationCorpusDir, t.TempDir(), c)
+					assertOfflineParity(t, mc)
+				})
+				if c.ParentSlug != "" {
+					parentCase, ok := bySlug[c.ParentSlug]
+					if !ok {
+						t.Fatalf("case %s references unknown parentSlug %q", c.Slug, c.ParentSlug)
+					}
+					if parentCase.ExpectedVerdict == "verified" || parentCase.ExpectedVerdict == "verified-source-only" {
+						treeCount++
+						t.Run("tree-"+c.Slug, func(t *testing.T) {
+							t.Parallel()
+							childCase := c
+							assertParentChildAndAmbiguousRefusal(t, func(storeRoot string) (testfixture.MaterializedCase, testfixture.MaterializedCase) {
+								p := testfixture.MaterializeCase(t, validationCorpusDir, storeRoot, parentCase)
+								ch := testfixture.MaterializeCase(t, validationCorpusDir, storeRoot, childCase)
+								return p, ch
+							}, false)
+						})
+					}
 				}
-				if parentCase.ExpectedVerdict == "verified" || parentCase.ExpectedVerdict == "verified-source-only" {
-					treeCount++
-					t.Run("corpus-tree/"+c.Slug, func(t *testing.T) {
-						childCase := c
-						assertParentChildAndAmbiguousRefusal(t, func(storeRoot string) (testfixture.MaterializedCase, testfixture.MaterializedCase) {
-							p := testfixture.MaterializeCase(t, validationCorpusDir, storeRoot, parentCase)
-							ch := testfixture.MaterializeCase(t, validationCorpusDir, storeRoot, childCase)
-							return p, ch
-						}, false)
-					})
+			case "offline-refusal":
+				refusalCount++
+				t.Run("refusal-"+c.Slug, func(t *testing.T) {
+					t.Parallel()
+					mc := testfixture.MaterializeCase(t, validationCorpusDir, t.TempDir(), c)
+					assertOfflineRefusal(t, mc.SourcePath)
+				})
+			case "unknown":
+				// RPC-only invalid enum cases have a valid SQLite source; only the daemon
+				// presentation is invalid, so export-offline legitimately succeeds on the DB.
+				if slices.Contains(c.Features, "invalid-enum") {
+					continue
 				}
+				refusalCount++
+				t.Run("refusal-"+c.Slug, func(t *testing.T) {
+					t.Parallel()
+					mc := testfixture.MaterializeCase(t, validationCorpusDir, t.TempDir(), c)
+					assertOfflineRefusal(t, mc.SourcePath)
+				})
 			}
-		case "unknown":
-			refusalCount++
-			t.Run("corpus-refusal/"+c.Slug, func(t *testing.T) {
-				mc := testfixture.MaterializeCase(t, validationCorpusDir, t.TempDir(), c)
-				assertOfflineRefusal(t, mc.SourcePath)
-			})
 		}
-	}
+	})
 
 	t.Run("smoke/sqlite", func(t *testing.T) {
 		const id = "20000000-0000-4000-8000-000000000001"
