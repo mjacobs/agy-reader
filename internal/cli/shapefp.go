@@ -36,7 +36,7 @@ func RunShapeFingerprint(argv []string, stdout, stderr io.Writer) error {
 	}
 	if len(files) == 0 {
 		fmt.Fprintln(stderr, "shape-fingerprint: no *.trajectory.json sidecars found")
-		os.Exit(3)
+		return &ExitError{Code: 3}
 	}
 
 	docs := make([][]byte, 0, len(files))

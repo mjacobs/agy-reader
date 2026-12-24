@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -131,6 +132,82 @@ func Binary(t testing.TB, m protoreflect.Message) []byte {
 		return []byte{}
 	}
 	return b
+}
+
+// DeterministicBinary encodes m with deterministic protobuf serialization.
+func DeterministicBinary(t testing.TB, m protoreflect.Message) []byte {
+	t.Helper()
+	b, err := (proto.MarshalOptions{Deterministic: true}).Marshal(m.Interface())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b == nil {
+		return []byte{}
+	}
+	return b
+}
+
+// SourceWAL builds a SQLite fixture in WAL mode with an uncheckpointed frame
+// left in <path>-wal. The caller (or t.Cleanup) closes the returned DB.
+func SourceWAL(t testing.TB, path string, raw []byte) *sql.DB {
+	t.Helper()
+	db := Source(t, path, raw)
+	Exec(t, db, "PRAGMA journal_mode=WAL")
+	Exec(t, db, "PRAGMA wal_autocheckpoint=0")
+	Exec(t, db, "PRAGMA user_version=1")
+	return db
+}
+
+// SourceNullRedundant158 builds a SQLite fixture matching agy 1.5.8+ where
+// redundant steps.permissions and steps.render_info are SQL NULL and
+// gen_metadata.size is 0.
+func SourceNullRedundant158(t testing.TB, path string, raw []byte) *sql.DB {
+	t.Helper()
+	db := Source(t, path, raw)
+	Exec(t, db, "UPDATE steps SET permissions=NULL, render_info=NULL")
+	Exec(t, db, "UPDATE gen_metadata SET size=0")
+	return db
+}
+
+// SourceWithPlanner50 builds a SQLite fixture with the declared source-only
+// CascadePlannerConfig field 50 (empty wire2 message) injected into gen_metadata
+// row 0. If raw has no generatorMetadata, an empty plannerConfig row is inserted.
+func SourceWithPlanner50(t testing.TB, path string, raw []byte) *sql.DB {
+	t.Helper()
+	db := Source(t, path, raw)
+	var data []byte
+	err := db.QueryRow("SELECT data FROM gen_metadata WHERE idx=0").Scan(&data)
+	record := Message(t, "exa.cortex_pb.CortexStepGeneratorMetadata", []byte(`{"plannerConfig":{}}`)).ProtoReflect()
+	if err == nil {
+		if err := proto.Unmarshal(data, record.Interface()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	planner := record.Mutable(record.Descriptor().Fields().ByName("planner_config")).Message()
+	unknown := append(append([]byte(nil), planner.GetUnknown()...), protowire.AppendBytes(protowire.AppendTag(nil, 50, protowire.BytesType), nil)...)
+	planner.SetUnknown(unknown)
+	encoded := DeterministicBinary(t, record)
+	if err == nil {
+		Exec(t, db, "UPDATE gen_metadata SET data=?1, size=length(?1) WHERE idx=0", encoded)
+	} else {
+		Exec(t, db, "INSERT INTO gen_metadata VALUES(0,?1,length(?1))", encoded)
+	}
+	return db
+}
+
+// SourceWithUnknownField builds a SQLite fixture with an unknown persisted
+// protobuf field in executor_metadata so strict verification refuses it.
+func SourceWithUnknownField(t testing.TB, path string, raw []byte) *sql.DB {
+	t.Helper()
+	db := Source(t, path, raw)
+	unknown := []byte{0xc2, 0x3e, 0x00}
+	var existing []byte
+	if err := db.QueryRow("SELECT data FROM executor_metadata WHERE idx=0").Scan(&existing); err == nil {
+		Exec(t, db, "UPDATE executor_metadata SET data=?1 WHERE idx=0", append(append([]byte(nil), existing...), unknown...))
+	} else {
+		Exec(t, db, "INSERT INTO executor_metadata VALUES(0,?)", unknown)
+	}
+	return db
 }
 func InsertStep(t testing.TB, db *sql.DB, index int, m protoreflect.Message) {
 	t.Helper()
