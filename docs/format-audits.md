@@ -58,7 +58,10 @@ Credentials are not included.
 
 The output directory must not already exist. Files are private, and live
 sidecars are not modified. Daemon loads can update the source store's own
-state. Any fetch, render, or write failure exits nonzero; a failed or interrupted
+state. Pass `--save-full` to also write full raw daemon responses under
+`full/<id>.full.json` alongside `corpus/`, which keeps manifest version 5 and
+feeds clean-room fixture capture described in [Validation](validation.md).
+Any fetch, render, or write failure exits nonzero; a failed or interrupted
 run leaves an incomplete manifest and possibly a partial corpus. Do not assert
 `--corpus-swept` for that directory. Fix the cause and rerun into a new directory.
 The timeout applies per conversation; SIGINT/SIGTERM cancels an in-flight fetch.
@@ -195,6 +198,8 @@ update a running reader. Raw corpora and repair backups contain private
 conversation data; keep them outside the repository. Retain a public report of
 coverage, limitations, and fingerprints instead, and state in it only what you
 [saved output for](../skills/agy-release-update/SKILL.md#save-the-output-behind-each-claim).
+To turn clean-room synthetic sessions into committed regression fixtures, see
+[Validation](validation.md#adding-new-release-fixtures).
 
 The reader unit suite runs automatically. To include the separate agentsview
 consumer suite, set `AGENTSVIEW_DIR=/path/to/agentsview`. Its own dependencies

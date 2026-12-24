@@ -435,6 +435,10 @@ func TestReachableDaemonConnectionPinnedUnreachableDoesNotFallBack(t *testing.T)
 }
 
 func TestRunDoctorEndToEnd(t *testing.T) {
+	t.Setenv("PATH", "")
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
+	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
 	root := t.TempDir()
 	conv := filepath.Join(root, "conversations")
 	writeFileT(t, filepath.Join(conv, "c.db"), []byte("x"))

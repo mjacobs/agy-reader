@@ -1,0 +1,348 @@
+package validation_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+	"unicode/utf8"
+)
+
+const (
+	privacyValidationDir   = "../../testdata/validation"
+	privacyCompletenessDir = "../../internal/completeness/testdata"
+	privacyRenderDir       = "../../internal/render/testdata"
+	privacySyntheticMarker = "FAKE_TEST_"
+	privacyHermeticChild   = "AGY_VALIDATION_HERMETIC_CHILD"
+)
+
+var (
+	privacyLinuxHomeRe = regexp.MustCompile(`/home/([A-Za-z0-9._-]+)`)
+	privacyMacHomeRe   = regexp.MustCompile(`/Users/([A-Za-z0-9._-]+)`)
+	privacyTailnetRe   = regexp.MustCompile(`(?i)\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:ts\.net|tailnet)\b`)
+	privacyIPv4Re      = regexp.MustCompile(`\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b`)
+	privacyEmailRe     = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@(localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b`)
+
+	privacyAllowedLinuxHomes = map[string]bool{
+		"fixture": true,
+		"user":    true,
+		"user-a":  true,
+		"user-b":  true,
+		"alice":   true,
+		"bob":     true,
+		"runner":  true,
+	}
+	privacyAllowedMacHomes = map[string]bool{
+		"fixture": true,
+		"user":    true,
+		"alice":   true,
+		"bob":     true,
+	}
+	privacyAllowedEmailDomains = map[string]bool{
+		"example.com":              true,
+		"example.org":              true,
+		"example.test":             true,
+		"localhost":                true,
+		"noreply.github.com":       true,
+		"users.noreply.github.com": true,
+	}
+	privacyPrivatePrefixes = []netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("192.168.0.0/16"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+	}
+	privacyCredentialRules = []struct {
+		name string
+		re   *regexp.Regexp
+	}{
+		{"github-token", regexp.MustCompile(`\b(?:ghp|gho|github_pat)_[A-Za-z0-9_]{8,}`)},
+		{"sk-token", regexp.MustCompile(`\bsk-(?:ant-)?[A-Za-z0-9_-]{8,}`)},
+		{"aws-access-key", regexp.MustCompile(`\bAKIA[0-9A-Z_]{10,}`)},
+		{"google-api-key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{12,}`)},
+		{"slack-token", regexp.MustCompile(`\bxox[a-zA-Z]-[A-Za-z0-9_-]{8,}`)},
+		{"private-key", regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)},
+		{"jwt", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}`)},
+	}
+	privacyBinaryExts = map[string]bool{
+		".bin":    true,
+		".db":     true,
+		".db-shm": true,
+		".db-wal": true,
+		".gif":    true,
+		".gz":     true,
+		".jpeg":   true,
+		".jpg":    true,
+		".pb":     true,
+		".pdf":    true,
+		".png":    true,
+		".sqlite": true,
+		".tar":    true,
+		".webp":   true,
+		".zip":    true,
+	}
+)
+
+type privacyManifest struct {
+	Version int `json:"version"`
+	Cases   []struct {
+		Slug             string `json:"slug"`
+		FullFile         string `json:"fullFile"`
+		DefaultFile      string `json:"defaultFile"`
+		BinaryFile       string `json:"binaryFile"`
+		SyntheticSecrets bool   `json:"syntheticSecrets"`
+	} `json:"cases"`
+}
+
+func privacyLoadSyntheticSecretFiles(validationDir string) (map[string]bool, error) {
+	manifestPath := filepath.Join(validationDir, "manifest.json")
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", manifestPath, err)
+	}
+	var m privacyManifest
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", manifestPath, err)
+	}
+	absRoot, err := filepath.Abs(validationDir)
+	if err != nil {
+		return nil, err
+	}
+	allowed := map[string]bool{}
+	for _, c := range m.Cases {
+		if !c.SyntheticSecrets {
+			continue
+		}
+		for _, rel := range []string{c.FullFile, c.DefaultFile, c.BinaryFile} {
+			if rel == "" {
+				continue
+			}
+			full := filepath.Join(absRoot, filepath.FromSlash(rel))
+			check, err := filepath.Rel(absRoot, full)
+			if err != nil || check == ".." || strings.HasPrefix(check, ".."+string(filepath.Separator)) {
+				return nil, fmt.Errorf("manifest case %q path %q escapes %s", c.Slug, rel, validationDir)
+			}
+			allowed[filepath.Clean(full)] = true
+		}
+	}
+	return allowed, nil
+}
+
+func privacyIsBinary(path string, data []byte) bool {
+	if privacyBinaryExts[strings.ToLower(filepath.Ext(path))] {
+		return true
+	}
+	return bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data)
+}
+
+func privacyScanBytes(path string, data []byte, allowSyntheticSecrets bool) []string {
+	var findings []string
+	binary := privacyIsBinary(path, data)
+	normalized := bytes.ReplaceAll(data, []byte(`\/`), []byte(`/`))
+
+	for _, m := range privacyLinuxHomeRe.FindAllSubmatch(normalized, -1) {
+		name := string(m[1])
+		if !privacyAllowedLinuxHomes[name] {
+			findings = append(findings, fmt.Sprintf("real linux home path: %s", m[0]))
+		}
+	}
+	for _, m := range privacyMacHomeRe.FindAllSubmatch(normalized, -1) {
+		name := string(m[1])
+		if !privacyAllowedMacHomes[name] {
+			findings = append(findings, fmt.Sprintf("real macOS home path: %s", m[0]))
+		}
+	}
+	for _, m := range privacyTailnetRe.FindAll(normalized, -1) {
+		findings = append(findings, fmt.Sprintf("tailnet host: %s", m))
+	}
+	for _, rule := range privacyCredentialRules {
+		for _, m := range rule.re.FindAll(data, -1) {
+			if allowSyntheticSecrets && bytes.Contains(m, []byte(privacySyntheticMarker)) {
+				continue
+			}
+			preview := string(m)
+			if len(preview) > 48 {
+				preview = preview[:48] + "..."
+			}
+			findings = append(findings, fmt.Sprintf("credential pattern (%s): %s", rule.name, preview))
+		}
+	}
+
+	if binary {
+		return findings
+	}
+
+	for _, m := range privacyIPv4Re.FindAllSubmatch(data, -1) {
+		addr, err := netip.ParseAddr(string(m[1]))
+		if err != nil || !addr.Is4() {
+			continue
+		}
+		for _, pfx := range privacyPrivatePrefixes {
+			if pfx.Contains(addr) {
+				findings = append(findings, fmt.Sprintf("private/CGNAT IPv4: %s", addr))
+				break
+			}
+		}
+	}
+	for _, m := range privacyEmailRe.FindAllSubmatch(data, -1) {
+		domain := strings.ToLower(string(m[1]))
+		if !privacyAllowedEmailDomains[domain] {
+			findings = append(findings, fmt.Sprintf("non-placeholder email: %s", m[0]))
+		}
+	}
+	return findings
+}
+
+func TestCommittedTestdataPrivacy(t *testing.T) {
+	syntheticFiles, err := privacyLoadSyntheticSecretFiles(privacyValidationDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := []string{
+		privacyValidationDir,
+		privacyCompletenessDir,
+		privacyRenderDir,
+	}
+	scanned := 0
+	for _, root := range roots {
+		absRoot, err := filepath.Abs(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() {
+				return nil
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			scanned++
+			allowSynthetic := syntheticFiles[filepath.Clean(path)]
+			for _, f := range privacyScanBytes(path, data, allowSynthetic) {
+				rel := path
+				if r, err := filepath.Rel(absRoot, path); err == nil {
+					rel = filepath.Join(filepath.ToSlash(root), filepath.ToSlash(r))
+				}
+				t.Errorf("%s: %s", rel, f)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", root, err)
+		}
+	}
+	if scanned == 0 {
+		t.Fatal("privacy scan visited 0 files")
+	}
+	t.Logf("privacy scan checked %d files across %d testdata roots", scanned, len(roots))
+}
+
+func TestPrivacyScannerRules(t *testing.T) {
+	cases := []struct {
+		name           string
+		path           string
+		data           string
+		allowSynthetic bool
+		wantHit        bool
+	}{
+		{"allowed linux home", "a.json", `{"p":"/home/fixture/repo"}`, false, false},
+		{"allowed mac home", "a.json", `{"p":"/Users/alice/repo"}`, false, false},
+		{"real linux home", "a.json", `{"p":"/home/realperson/repo"}`, false, true},
+		{"json escaped real home", "a.json", `{"p":"\/home\/realperson\/repo"}`, false, true},
+		{"real home in binary", "a.db", "\x00\xff/home/realperson/x\x00", false, true},
+		{"tailnet host", "a.json", `https://box.tail123.ts.net/api`, false, true},
+		{"rfc1918 10", "a.json", `http://10.1.2.3:8080`, false, true},
+		{"rfc1918 172", "a.json", `http://172.16.4.5:8080`, false, true},
+		{"rfc1918 192", "a.json", `http://192.168.1.20:8080`, false, true},
+		{"cgnat 100", "a.json", `http://100.64.0.10:8080`, false, true},
+		{"loopback allowed", "a.json", `http://127.0.0.1:8080`, false, false},
+		{"rfc5737 allowed", "a.json", `192.0.2.1 198.51.100.2 203.0.113.3`, false, false},
+		{"allowed email", "a.json", `dev@example.com bot@users.noreply.github.com me@localhost`, false, false},
+		{"real email", "a.json", `someone@company.io`, false, true},
+		{"synthetic token disallowed without flag", "a.json", `ghp_FAKE_TEST_012345`, false, true},
+		{"synthetic token allowed with flag", "a.json", `ghp_FAKE_TEST_012345`, true, false},
+		{"real token disallowed even with flag", "a.json", `ghp_RealLooking123456`, true, true},
+		{"synthetic sk allowed with flag", "a.json", `sk-ant-FAKE_TEST_012345`, true, false},
+		{"synthetic pem allowed with flag", "a.json", "-----BEGIN PRIVATE KEY-----\nFAKE_TEST_KEY\n-----END PRIVATE KEY-----", true, false},
+		{"real pem disallowed with flag", "a.json", "-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n-----END RSA PRIVATE KEY-----", true, true},
+		{"unmarked jwt disallowed", "a.json", `eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcde12345`, true, true},
+		{"synthetic aws allowed with flag", "a.json", `AKIAFAKE_TEST_0001`, true, false},
+		{"synthetic gcp allowed with flag", "a.json", `AIzaFAKE_TEST_0001`, true, false},
+		{"synthetic slack allowed with flag", "a.json", `xoxb-FAKE_TEST_0001`, true, false},
+		{"real home disallowed even with synthetic flag", "a.json", `/home/realperson/file`, true, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := privacyScanBytes(tc.path, []byte(tc.data), tc.allowSynthetic)
+			if tc.wantHit && len(got) == 0 {
+				t.Fatalf("expected finding for %q, got none", tc.data)
+			}
+			if !tc.wantHit && len(got) > 0 {
+				t.Fatalf("unexpected finding(s) for %q: %v", tc.data, got)
+			}
+		})
+	}
+}
+
+func TestValidationPackageRunsHermetically(t *testing.T) {
+	if os.Getenv(privacyHermeticChild) == "1" {
+		t.Skip("already running inside hermetic child")
+	}
+	binName := "validation.test"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	bin := filepath.Join(t.TempDir(), binName)
+	build := exec.Command("go", "test", "-c", "-o", bin, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("compile validation test binary: %v\n%s", err, out)
+	}
+
+	drop := map[string]bool{
+		privacyHermeticChild:     true,
+		"HOME":                   true,
+		"XDG_CONFIG_HOME":        true,
+		"XDG_CACHE_HOME":         true,
+		"ANTIGRAVITY_DAEMON_URL": true,
+		"ANTIGRAVITY_CSRF_TOKEN": true,
+		"ANTIGRAVITY_CLI_ROOT":   true,
+	}
+	var env []string
+	for _, kv := range os.Environ() {
+		key, _, _ := strings.Cut(kv, "=")
+		if !drop[key] {
+			env = append(env, kv)
+		}
+	}
+	env = append(env,
+		privacyHermeticChild+"=1",
+		"HOME=/nonexistent",
+		"XDG_CONFIG_HOME=/nonexistent",
+		"XDG_CACHE_HOME="+t.TempDir(),
+		"ANTIGRAVITY_DAEMON_URL=",
+		"ANTIGRAVITY_CSRF_TOKEN=",
+		"ANTIGRAVITY_CLI_ROOT=",
+	)
+
+	run := exec.Command(bin, "-test.v", "-test.run=^TestCommittedTestdataPrivacy$")
+	run.Env = env
+	out, err := run.CombinedOutput()
+	if err != nil {
+		t.Fatalf("hermetic child failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "--- PASS: TestCommittedTestdataPrivacy") {
+		t.Fatalf("hermetic child did not report TestCommittedTestdataPrivacy pass:\n%s", out)
+	}
+}
