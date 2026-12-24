@@ -44,6 +44,26 @@ class ReviewEvidence(unittest.TestCase):
             "  3 | PLANNER_RESPONSE | DONE | asked for | invoke_subagent | {\"Prompt\":\"make a file\"}",
         ])
 
+    def test_calls_names_the_real_mcp_tool_and_allows_a_missing_status(self):
+        source = self.dir / "one.json"
+        source.write_text(json.dumps({"steps": [{"type": "CORTEX_STEP_TYPE_MCP_TOOL",
+            "metadata": {"toolCall": {"id": "c", "name": "call_mcp_tool"}},
+            "mcpTool": {"serverName": "echo", "toolCall": {"name": "ping", "argumentsJson": "{\"a\":1}"},
+                        "resultString": "secret"}}]}))
+        self.assertEqual(tool.calls([source]).splitlines()[1],
+                         "  0 | MCP_TOOL | no saved status | call_mcp_tool |  | echo | ping | {\"a\":1}")
+
+    def test_an_encoded_home_folder_is_found(self):
+        with mock.patch.object(tool.pathlib.Path, "home", return_value=pathlib.PurePosixPath("/home/Jos\u00e9 B")):
+            self.assertEqual(tool.clean("file:///home/Jos%C3%A9%20B/x /home/Jos\u00e9 B/y", {}), "file://~/x ~/y")
+
+    def test_manifest_refuses_names_that_differ_only_in_case(self):
+        for name in ("Audit.txt", "audit.txt"):
+            (self.dir / name).write_text("x")
+        if len(list(self.dir.iterdir())) == 2:  # a case-insensitive disk keeps one
+            with self.assertRaisesRegex(ValueError, "capital"):
+                tool.manifest(self.dir)
+
     def test_calls_refuses_part_of_a_conversation(self):
         source = self.dir / "one.json"
         source.write_text(json.dumps({"numTotalSteps": 2, "trajectory": {"steps": [
