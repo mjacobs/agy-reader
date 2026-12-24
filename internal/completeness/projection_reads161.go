@@ -3,6 +3,7 @@ package completeness
 import (
 	"encoding/json"
 	pathpkg "path"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -27,40 +28,105 @@ func spreadsheetRead161(step, generic, result, payload, item protoreflect.Messag
 	intrinsic := tool143Get(item, "intrinsic_metadata").Message()
 	if !intrinsic.IsValid() || !onlyFields(intrinsic, fieldSet("size_bytes")) ||
 		tool143Get(intrinsic, "size_bytes").Int() <= 0 ||
-		uint64(tool143Get(intrinsic, "size_bytes").Int()) != tool143Get(payload, "file_num_bytes").Uint() ||
-		enumName(item, fields.ByName("media_resolution")) != "MEDIA_RESOLUTION_MEDIUM" {
+		uint64(tool143Get(intrinsic, "size_bytes").Int()) != tool143Get(payload, "file_num_bytes").Uint() {
 		return false
 	}
-	layers := tool143Get(item, "spreadsheet_content_layers").List()
-	data := fields.ByName("spreadsheet_content_layers").Enum().Values().ByName("SPREADSHEET_CONTENT_LAYER_DATA")
-	if layers.Len() != 1 || layers.Get(0).Enum() != data.Number() {
-		return false
-	}
-	// SheetIndex is one-based in the retained tool call and zero-based in
-	// Media. Explicit zero must survive separately from a default read.
-	_, selected := genericArg(generic, "SpreadsheetOptions")
-	cells := tool143Get(item, "visible_cells").String()
-	if selected != item.Has(fields.ByName("sheet_index")) || selected != (cells != "") {
-		return false
-	}
-	sheet := "1"
-	selection := ""
-	if selected {
-		index := tool143Get(item, "sheet_index").Int()
-		called, ok := calledArguments(step)
-		var args map[string]json.RawMessage
-		if index < 0 || !ok || json.Unmarshal(called["SpreadsheetOptions"], &args) != nil || len(args) != 2 ||
-			string(args["SheetIndex"]) != strconv.FormatInt(index+1, 10) {
-			return false
-		}
-		if value, ok := literalString(args["VisibleCells"]); !ok || value != cells {
-			return false
-		}
-		sheet = strconv.FormatInt(index+1, 10)
-		selection = "SheetIndex=" + sheet + ", VisibleCells=" + cells + ", "
-	}
+	// The last line of the text repeats the saved window, so the two copies must
+	// agree. The saved window must also fit the call: agy cuts a range down to
+	// the cells the sheet uses, and fills in the first sheet when the call names
+	// only cells. The other options are kept but not compared.
 	header, body, ok := strings.Cut(tool143Get(result, "result").String(), "\n")
-	return ok && strings.HasPrefix(header, "Showing sheet "+sheet+" \"") &&
-		(!selected || strings.Contains(header, "\" "+cells+" of ")) &&
-		body == "Showing binary file of type "+spreadsheetMIME+" ("+selection+"MediaResolution=medium, ContentLayers=[data])"
+	window, known := spreadsheetWindow164(item)
+	if !ok || !known || body != "Showing binary file of type "+spreadsheetMIME+" ("+window+")" {
+		return false
+	}
+	var options map[string]json.RawMessage
+	if _, selected := genericArg(generic, "SpreadsheetOptions"); selected {
+		called, ok := calledArguments(step)
+		if !ok || json.Unmarshal(called["SpreadsheetOptions"], &options) != nil {
+			return false
+		}
+	}
+	sheet, single := options["SheetIndex"]
+	cells := tool143Get(item, "visible_cells").String()
+	if !item.Has(fields.ByName("sheet_index")) {
+		_, ranged := options["VisibleCells"]
+		return !single && !ranged && cells == "" &&
+			(strings.HasPrefix(header, "Showing sheet 1 \"") || allSheets164.MatchString(header))
+	}
+	// SheetIndex is one-based in the call and the text, and zero-based in Media.
+	number := strconv.FormatInt(tool143Get(item, "sheet_index").Int()+1, 10)
+	if raw, ranged := options["VisibleCells"]; ranged {
+		asked, ok := literalString(raw)
+		if !ok || (asked != cells && !cellsWithin164(cells, asked)) {
+			return false
+		}
+	}
+	return (!single || string(sheet) == number) && strings.HasPrefix(header, "Showing sheet "+number+" \"") &&
+		(cells == "" || strings.Contains(header, "\" "+cells+" of ") || strings.HasSuffix(header, "\" "+cells+"."))
+}
+
+var allSheets164 = regexp.MustCompile(`^Showing all [1-9][0-9]* sheets: 1 "`)
+
+// spreadsheetWindow164 rebuilds the parenthesis of a workbook's type line from
+// the saved record: "SheetIndex=1, VisibleCells=A1:B2, MediaResolution=medium, ContentLayers=[data]".
+func spreadsheetWindow164(item protoreflect.Message) (string, bool) {
+	fields := item.Descriptor().Fields()
+	var parts []string
+	if index := fields.ByName("sheet_index"); item.Has(index) {
+		if item.Get(index).Int() < 0 {
+			return "", false
+		}
+		parts = append(parts, "SheetIndex="+strconv.FormatInt(item.Get(index).Int()+1, 10))
+	}
+	if cells := tool143Get(item, "visible_cells").String(); cells != "" {
+		parts = append(parts, "VisibleCells="+cells)
+	}
+	resolution, ok := strings.CutPrefix(string(enumName(item, fields.ByName("media_resolution"))), "MEDIA_RESOLUTION_")
+	if !ok || resolution == "UNSPECIFIED" {
+		return "", false
+	}
+	layers, fd := tool143Get(item, "spreadsheet_content_layers").List(), fields.ByName("spreadsheet_content_layers")
+	var shown []string
+	for i := range layers.Len() {
+		value := fd.Enum().Values().ByNumber(layers.Get(i).Enum())
+		if value == nil {
+			return "", false
+		}
+		name, ok := strings.CutPrefix(string(value.Name()), "SPREADSHEET_CONTENT_LAYER_")
+		if !ok || name == "UNSPECIFIED" {
+			return "", false
+		}
+		shown = append(shown, strings.ToLower(name))
+	}
+	if len(shown) == 0 {
+		return "", false
+	}
+	parts = append(parts, "MediaResolution="+strings.ToLower(resolution), "ContentLayers=["+strings.Join(shown, ",")+"]")
+	return strings.Join(parts, ", "), true
+}
+
+var cellRange164 = regexp.MustCompile(`^([A-Z]{1,3})([1-9][0-9]{0,6}):([A-Z]{1,3})([1-9][0-9]{0,6})$`)
+
+// cellsWithin164 reports whether the range inner, such as "A1:B2", lies inside
+// outer. Any other notation is refused.
+func cellsWithin164(inner, outer string) bool {
+	bounds := func(text string) (left, top, right, bottom int, ok bool) {
+		m := cellRange164.FindStringSubmatch(text)
+		if m == nil {
+			return 0, 0, 0, 0, false
+		}
+		column := func(name string) (n int) {
+			for _, letter := range name {
+				n = n*26 + int(letter-'A') + 1
+			}
+			return n
+		}
+		top, _ = strconv.Atoi(m[2])
+		bottom, _ = strconv.Atoi(m[4])
+		return column(m[1]), top, column(m[3]), bottom, true
+	}
+	l, t, r, b, ok := bounds(inner)
+	left, top, right, bottom, known := bounds(outer)
+	return ok && known && left <= l && l <= r && r <= right && top <= t && t <= b && b <= bottom
 }

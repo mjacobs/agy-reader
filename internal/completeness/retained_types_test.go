@@ -30,6 +30,7 @@ func typedArgumentCases(t *testing.T) map[[2]string][2]string {
 		raw, shown := c.pair(t)
 		return [2]string{raw, shown}
 	}
+	workbook, workbookShown := spreadsheetPair161(t, true)
 	return map[[2]string][2]string{
 		{"define_subagent", "EnableMCPTools"}:      capture("tools158", "define"),
 		{"define_subagent", "EnableSubagentTools"}: capture("tools158", "define"),
@@ -37,6 +38,7 @@ func typedArgumentCases(t *testing.T) map[[2]string][2]string {
 		{"read_file", "AudioOptions"}:              media(sound163()),
 		{"read_file", "DocumentOptions"}:           media(document163()),
 		{"read_file", "ImageOptions"}:              media(lowPicture163()),
+		{"read_file", "SpreadsheetOptions"}:        {workbook, workbookShown},
 		{"read_file", "VideoOptions"}:              media(video163()),
 		{"read_file", "EndLine"}:                   capture("tools158", "inverted-read"),
 		{"read_file", "StartLine"}:                 capture("tools158", "inverted-read"),

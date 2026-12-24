@@ -155,7 +155,7 @@ func readRequest163(step protoreflect.Message, kind permissionRecordKind, allow 
 // mediaOptionOnly163 reports whether a read_file call has, besides Path, only
 // the options of one media type.
 func mediaOptionOnly163(generic protoreflect.Message) bool {
-	for _, option := range []string{"AudioOptions", "DocumentOptions", "ImageOptions", "VideoOptions"} {
+	for _, option := range []string{"AudioOptions", "DocumentOptions", "ImageOptions", "SpreadsheetOptions", "VideoOptions"} {
 		if genericArgsAllowed(generic, "Path", option) {
 			return true
 		}

@@ -229,7 +229,7 @@ func projectTrajectoryChecked(source proto.Message, offline, checkTerminal bool)
 
 var (
 	baseOuterFields       = fieldSet("type", "status", "metadata", "generic", "task_details", "error")
-	askOuterFields        = fieldSet("type", "status", "metadata", "generic", "task_details", "error", "completed_interactions")
+	askOuterFields        = fieldSet("type", "status", "metadata", "generic", "task_details", "error", "permissions", "completed_interactions")
 	waitingOuterFields    = fieldSet("type", "status", "metadata", "generic", "requested_interaction")
 	permissionOuterFields = fieldSet("type", "status", "metadata", "generic", "task_details", "error", "permissions", "completed_interactions")
 )
@@ -335,13 +335,16 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 		return native, nil
 	}
 	if !generic.Has(gf.ByName("result")) {
+		if genericToolName(step) == "read_file" && qualifyRejectedOption164(step, generic) {
+			return nil, nil
+		}
 		if genericToolName(step) == "call_mcp_tool" {
 			if err := qualifyDeniedMCP158(step, generic); err != nil {
 				return nil, err
 			}
 			return nil, nil
 		}
-		if genericToolName(step) == "read_file" && failedRead158Candidate(step) {
+		if genericToolName(step) == "read_file" && (failedRead158Candidate(step) || failedMediaWindow164(step, generic)) {
 			if onlyFields(step, fieldSet("type", "status", "metadata", "error", "generic")) {
 				if native, ok := failedReadView163(step, generic); ok {
 					return native, nil
@@ -1018,7 +1021,7 @@ func argumentsPresented(generic, native protoreflect.Message) bool {
 // affected. Arguments not listed keep the untyped comparison.
 var typedToolArguments = map[string]map[string]byte{
 	"define_subagent": {"EnableMCPTools": 'b', "EnableSubagentTools": 'b', "EnableWriteTools": 'b'},
-	"read_file":       {"AudioOptions": 'o', "DocumentOptions": 'o', "EndLine": 'n', "ImageOptions": 'o', "StartLine": 'n', "VideoOptions": 'o'},
+	"read_file":       {"AudioOptions": 'o', "DocumentOptions": 'o', "EndLine": 'n', "ImageOptions": 'o', "SpreadsheetOptions": 'o', "StartLine": 'n', "VideoOptions": 'o'},
 	"run_command":     {"BypassSandbox": 'b', "IsDaemon": 'b', "WaitMsBeforeAsync": 'n'},
 	"run_workflow":    {"WaitMsBeforeAsync": 'n'},
 	"schedule":        {"DurationSeconds": 'n', "IsDaemon": 'b'},
@@ -1060,7 +1063,11 @@ func retainedCallTyped(step protoreflect.Message) error {
 		default:
 			typed = len(v) > 0 && v[0] == '{'
 		}
-		if !typed {
+		// A call rejected because the tool has no such option keeps whatever
+		// the model sent, and nothing used it (qualifyRejectedOption164).
+		rejected := statusName(step) == "CORTEX_STEP_STATUS_INVALID" && strings.HasSuffix(name, "Options") &&
+			errorStartsWith(step, "invalid arguments:\n- additional properties '"+name+"' not allowed")
+		if !typed && !rejected {
 			return errRetainedArgumentType
 		}
 	}
@@ -1324,6 +1331,8 @@ func qualifyResultless(step, generic protoreflect.Message) (proto.Message, error
 			return nil, errors.New("unsupported failed manage_subagents call")
 		}
 		return nil, nil
+	case "invoke_subagent":
+		return projectFailedInvoke164(step, generic)
 	case "generate_image":
 		args = []string{"AspectRatio", "ImageName", "Prompt"}
 	case "view_file":

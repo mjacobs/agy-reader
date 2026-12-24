@@ -31,6 +31,13 @@ func qualifiedWebview2401(step, generic protoreflect.Message) bool {
 		return false
 	}
 	result := tool143Get(generic, "result").Message()
+	if statusName(step) == desktopError && exactGenericArgs(step, generic, "intention", "observation", "script") {
+		// The user approved the visit, but no window showed the conversation.
+		return onlyFields(step, fieldSet("type", "status", "metadata", "generic", "error", "permissions", "completed_interactions")) &&
+			exactHistoricalError(step, "webview_browser script request failed: "+webviewNoWindow2401) && renderOnlyDesktopResult(result) &&
+			webviewApproval2401(step) &&
+			historicalTransitions(step, desktopPending, desktopRunning, desktopWaiting, desktopRunning, desktopError)
+	}
 	if statusName(step) == desktopError {
 		if !onlyFields(step, fieldSet("type", "status", "metadata", "generic", "error")) ||
 			!exactHistoricalError(step, webviewNoWindow2401) || !renderOnlyDesktopResult(result) ||
@@ -158,13 +165,26 @@ func projectAskQuestion2401(step, generic, result, payload protoreflect.Message)
 			onlyFields(result, fieldSet("payload")) && questionRequest2401(requested, questions) && !answered2401(questions) &&
 			historicalTransitions(step, desktopPending, desktopRunning, desktopWaiting)
 	case desktopDone:
+		hooked := hookedQuestion164(step)
 		response, matched := questionResponse2401(step, questions)
-		ok = matched && onlyFields(step, fieldSet("type", "status", "metadata", "generic", "completed_interactions")) &&
+		ok = matched && onlyFields(step, fieldSet("type", "status", "metadata", "generic", "completed_interactions", "permissions")) &&
+			(hooked || !step.Has(step.Descriptor().Fields().ByName("permissions"))) &&
 			onlyFields(result, fieldSet("result", "full_output_uri", "payload")) &&
 			strings.HasPrefix(tool143Get(result, "full_output_uri").String(), "file:///") &&
-			onlyFields(response, fieldSet("responses")) && listsEqual(tool143Get(response, "responses").List(), questions) &&
-			answerText2401(step, tool143Get(result, "result").String(), questions) &&
-			historicalTransitions(step, desktopPending, desktopRunning, desktopWaiting, desktopRunning, desktopDone)
+			answerText2401(step, tool143Get(result, "result").String(), questions)
+		switch {
+		case !ok:
+		case onlyFields(response, fieldSet()):
+			// Nobody can answer in a headless run (agy -p), so the question
+			// finishes at once with an empty reply.
+			ok = !answered2401(questions) && historicalTransitions(step, desktopPending, desktopRunning, desktopDone)
+		case hooked:
+			ok = onlyFields(response, fieldSet("responses")) && listsEqual(tool143Get(response, "responses").List(), questions) &&
+				historicalTransitions(step, desktopPending, desktopRunning, desktopWaiting, desktopRunning, desktopWaiting, desktopRunning, desktopDone)
+		default:
+			ok = onlyFields(response, fieldSet("responses")) && listsEqual(tool143Get(response, "responses").List(), questions) &&
+				historicalTransitions(step, desktopPending, desktopRunning, desktopWaiting, desktopRunning, desktopDone)
+		}
 	case desktopError:
 		response, matched := questionResponse2401(step, questions)
 		ok = matched && onlyFields(step, fieldSet("type", "status", "metadata", "generic", "completed_interactions", "error")) &&
@@ -184,10 +204,12 @@ func projectAskQuestion2401(step, generic, result, payload protoreflect.Message)
 // questionResponse2401 returns the reply to the step's one question request,
 // after matching the request to the payload and the reply to the step.
 func questionResponse2401(step protoreflect.Message, questions protoreflect.List) (protoreflect.Message, bool) {
-	if !notificationResponseMatchesStep(step, tool143Get(step, "metadata").Message()) {
+	interactions := tool143Get(step, "completed_interactions").List()
+	last := interactions.Len() - 1
+	if last < 0 || (last > 0 && !hookedQuestion164(step)) || !interactionMatchesStep(step, interactions.Get(last).Message()) {
 		return nil, false
 	}
-	done := tool143Get(step, "completed_interactions").List().Get(0).Message()
+	done := interactions.Get(last).Message()
 	response := tool143Get(done, "response").Message()
 	if !onlyFields(done, fieldSet("request", "response")) ||
 		!onlyFields(response, fieldSet("trajectory_id", "step_index", "ask_question")) ||
@@ -297,10 +319,12 @@ func answerText2401(step protoreflect.Message, text string, questions protorefle
 		if written := tool143Get(question, "write_in_response").String(); written != "" {
 			answers = append(answers, written)
 		}
-		if tool143Get(question, "skipped").Bool() != (len(answers) == 0) {
-			return false
-		}
-		if len(answers) == 0 {
+		// A question submitted without a choice is not skipped, and its line
+		// ends after the number.
+		if tool143Get(question, "skipped").Bool() {
+			if len(answers) != 0 {
+				return false
+			}
 			answers = []string{"User Skipped"}
 		}
 		lines[i] = fmt.Sprintf("A%d: %s", i+1, strings.Join(answers, ", "))

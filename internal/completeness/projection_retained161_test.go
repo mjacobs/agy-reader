@@ -1,6 +1,9 @@
 package completeness
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestRetained161Cleared(t *testing.T) {
 	for _, tool := range []string{"invoke_subagent", "edit_file", "write_file", "search_web", "enter_plan_mode", "exit_plan_mode"} {
@@ -43,8 +46,11 @@ func TestRetained161FailedInvoke(t *testing.T) {
 	s := snapshot1216(t, raw)
 	requireOfflineMatchesRPC(t, s, raw, shown)
 	require1216(t, s, raw, replace1216(t, shown, "Read it", "Other"), Incomplete)
+	// Any error is kept, as long as both saved copies agree (failedinvoke164).
+	other := strings.ReplaceAll(raw, "not found", "missing")
+	require1216(t, snapshot1216(t, other), other, strings.ReplaceAll(shown, "not found", "missing"), Verified)
 	for _, change := range [][2]string{
-		{"not found", "missing"}, {`"initialPrompt":"Read it"`, `"initialPrompt":"Other"`}, {`"inherit":true`, `"inherit":false`},
+		{`"shortError":"subagent`, `"shortError":"other`}, {`"initialPrompt":"Read it"`, `"initialPrompt":"Other"`}, {`"inherit":true`, `"inherit":false`},
 		{`"Role":"reader"`, `"Role":"other"`}, {`"stepRenderInfo":`, `"result":"other","stepRenderInfo":`},
 	} {
 		bad := replace1216(t, raw, change[0], change[1])
