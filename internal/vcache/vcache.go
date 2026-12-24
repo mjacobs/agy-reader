@@ -360,6 +360,13 @@ func SourceFingerprint(path string) (Files, bool) {
 	return sourceFingerprint(path, false)
 }
 
+// NormalizedSourceFingerprint returns source metadata with transient empty-WAL
+// churn (a 0-byte -wal and a freshly initialized -shm index with zero frames)
+// collapsed to the no-WAL state, matching Fingerprint and staleFingerprint.
+func NormalizedSourceFingerprint(path string) (Files, bool) {
+	return sourceFingerprint(path, true)
+}
+
 func sourceFingerprint(path string, normalizeEmptyWAL bool) (Files, bool) {
 	var files Files
 	if filepath.Ext(path) == ".pb" {
@@ -433,6 +440,7 @@ const (
 	walIndexVersion    = 3007000 // iVersion, bytes 0..3
 	walIndexIsInit     = 12      // isInit, 1 once the index is initialized
 	walIndexChecksum   = 40      // aCksum, two words over bytes 0..39
+	walIndexSalt       = 32      // aSalt, two words at bytes 32..39
 	walIndexPageSize   = 14      // szPage, or 1 for 65536
 	walIndexMxFrame    = 16      // mxFrame, the number of published frames
 
@@ -483,10 +491,12 @@ func walIndexHeader(path string) (headerHex string, emptyIndex bool) {
 		if !validWALIndexHeader(header) || unpublishedFrame(path+"-wal", header) {
 			return "", false
 		}
-		// A newly initialized index has only iVersion, isInit and the
-		// checksum set. Retain any other valid header byte in the fingerprint.
+		// A newly initialized index has only iVersion, isInit, optional fresh
+		// salts (seeded when a read-write connection initializes an empty WAL
+		// with zero frames), and the checksum set. Retain any other valid
+		// header byte (iChange, szPage, mxFrame, nPage, aFrameCksum).
 		pristine := [8]byte(header[4:walIndexIsInit]) == [8]byte{} &&
-			[27]byte(header[walIndexIsInit+1:walIndexChecksum]) == [27]byte{}
+			[19]byte(header[walIndexIsInit+1:walIndexSalt]) == [19]byte{}
 		return hex.EncodeToString(header), pristine
 	}
 	return "", false

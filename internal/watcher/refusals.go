@@ -166,7 +166,7 @@ func (m RefusalMemo) holdsWith(s discovery.Session, endpoint string, readDigest,
 		return false
 	}
 	if !held.RetryAt.IsZero() {
-		files, ok := vcache.SourceFingerprint(s.PBPath)
+		files, ok := vcache.NormalizedSourceFingerprint(s.PBPath)
 		if !held.MtimeOnlyRetry && (!ok || files != held.SourceFiles) {
 			delete(m, s.PBPath)
 			return false
@@ -316,7 +316,7 @@ func (m RefusalMemo) holdUntilRetry(s discovery.Session, endpoint string, delay 
 }
 
 func retryInputs(s discovery.Session, endpoint string) HeldRefusal {
-	files, ok := vcache.SourceFingerprint(s.PBPath)
+	files, ok := vcache.NormalizedSourceFingerprint(s.PBPath)
 	return HeldRefusal{
 		MtimeOnlyRetry: !ok, Endpoint: endpoint, Profile: completeness.ProfileForPath(s.PBPath),
 		SourceModTime: s.ModTime, SidecarState: StatSidecar(s.SidecarPath), SourceFiles: files,
