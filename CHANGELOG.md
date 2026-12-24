@@ -8,8 +8,9 @@
   1.6.4. agy now marks them in the saved conversation, and the reader refused
   every one. It also accepts several failed or unusual calls that blocked a whole
   conversation: subagents that could not start, reads with a media option the
-  model lacks or a window that starts after its end, questions asked after a hook's permission check or in a headless run, workbooks
-  with more than one sheet, and background commands a hook allowed. See
+  model lacks or a window that starts after its end, questions asked after a
+  hook's permission check or in a headless run, workbooks with more than one
+  sheet, and background commands a hook allowed. See
   [agy 1.6.4 compatibility](docs/compatibility/agy-1.6.4.md) and
   [Antigravity desktop 2.43.1 compatibility](docs/compatibility/antigravity-2.43.1.md).
 - Sync and export conversations from agy 1.6.3 and Antigravity desktop 2.43.0 in
