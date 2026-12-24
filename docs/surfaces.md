@@ -109,10 +109,10 @@ the verified export and RPC behavior.
 ## T3 Code Antigravity ACP sessions
 
 T3 Code's Antigravity provider runs the CLI's language server as
-`antigravity acp --gemini-dir ~/.t3/userdata/providers/antigravity/<hash>
+`agy acp` (or `antigravity acp`) `--gemini-dir ~/.t3/userdata/providers/antigravity/<hash>
 --app-data-dir antigravity-acp`. Its conversations live in that directory's
 `antigravity-acp/conversations/` in the CLI's format, and each server start
-logs its ports to `antigravity-acp/log/acp-server-<time>-<pid>.log`; there is
+logs its ports to `antigravity-acp/log/acp-server-*.log`; there is
 no `cli.log`.
 
 A bare invocation covers every such root that exists, after the CLI and IDE
@@ -121,13 +121,20 @@ stores. To pin one, pass it with `--root`. If
 its permissions were changed), agy-reader cannot find the stores inside it.
 `--list`, `--watch` and a fetch then warn when they start. `doctor` names the
 directory and exits 1. `usage` warns, and fails if it read nothing else. On Linux the daemon is found from
-the running `antigravity acp` process and the log it holds open; otherwise
+the running `acp` process and the log it holds open; otherwise
 agy-reader checks the port in the newest `acp-server-*.log`. It requests a
 trajectory listing without credentials and uses the port only if the response
 contains a `trajectorySummaries` map. If the server requires authentication
 for this check or returns an empty JSON object, discovery reports the port
 and log and stops. To use a daemon you have identified independently, set
 `ANTIGRAVITY_DAEMON_URL` to its HTTP address.
+
+From agy 1.6.0 on, this server refuses requests without its token. It takes no
+`--csrf_token` flag, so on Linux agy-reader reads the token from a command the
+agent is running, and the watcher then keeps it until that server exits. Until
+a poll coincides with a running command, new T3 Code conversations are not
+synced. Once one does, the watcher also catches up on older conversations in
+that store. Automatic token discovery for this server is Linux only.
 
 **A moved T3 Code store.** If the T3 Code store is moved to
 `~/.gemini/antigravity`, with a link left at its old path, agy-reader treats
