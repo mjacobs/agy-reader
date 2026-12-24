@@ -33,6 +33,7 @@ func runUsageAt(argv []string, stdout, stderr io.Writer, now time.Time, loc *tim
 		topFlag    int
 		largeFlag  int64
 		utcFlag    bool
+		taskFlag   string
 	)
 	fs.Var(&rootFlags, "root", "Session root (repeatable; default: the same roots as --list)")
 	fs.StringVar(&sinceFlag, "since", "7d", "Start of the range: RFC 3339 time, YYYY-MM-DD (local midnight), or an age such as 36h or 7d")
@@ -41,6 +42,7 @@ func runUsageAt(argv []string, stdout, stderr io.Writer, now time.Time, loc *tim
 	fs.IntVar(&topFlag, "top", 15, "Sessions and large-input calls to list in text output (0 = all)")
 	fs.Int64Var(&largeFlag, "large-input", 100_000, "List calls that sent at least this many uncached input tokens (0 = none)")
 	fs.BoolVar(&utcFlag, "utc", false, "Show times and group days in UTC instead of local time")
+	fs.StringVar(&taskFlag, "task", "", "Task view instead of the report: a session id, for that session and its subagents, or \"all\"")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "usage: agy-reader usage [--since=TIME] [--until=TIME] [--root=PATH]... [--format=text|json]")
 		fmt.Fprintln(stderr, "  Totals model calls and tokens from trajectory sidecars by day, session")
@@ -56,6 +58,11 @@ func runUsageAt(argv []string, stdout, stderr io.Writer, now time.Time, loc *tim
 	if fs.NArg() > 0 {
 		fs.Usage()
 		return fmt.Errorf("usage: unexpected argument %q", fs.Arg(0))
+	}
+	taskSet := false
+	fs.Visit(func(f *flag.Flag) { taskSet = taskSet || f.Name == "task" })
+	if taskSet && taskFlag == "" {
+		return errors.New(`usage: --task needs a session id or "all"`)
 	}
 	if utcFlag {
 		loc = time.UTC
@@ -112,7 +119,16 @@ func runUsageAt(argv []string, stdout, stderr io.Writer, now time.Time, loc *tim
 			}
 		}
 	}
-	scan, err := usage.ScanRoots(roots, !explicitRoots)
+	var (
+		scan  usage.Scan
+		tasks usage.TaskScan
+	)
+	if taskSet {
+		tasks, err = usage.ScanTasks(roots, !explicitRoots)
+		scan = tasks.Scan
+	} else {
+		scan, err = usage.ScanRoots(roots, !explicitRoots)
+	}
 	if err != nil {
 		return err
 	}
@@ -126,6 +142,28 @@ func runUsageAt(argv []string, stdout, stderr io.Writer, now time.Time, loc *tim
 	}
 	for _, u := range scan.Unreadable {
 		fmt.Fprintf(stderr, "warning: skipping unreadable sidecar %s\n", u)
+	}
+	if taskSet {
+		view, err := usage.BuildTasks(tasks, taskFlag, since, until, largeFlag)
+		if err != nil {
+			return fmt.Errorf("usage: --task: %w", err)
+		}
+		if formatFlag == "json" {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(struct {
+				usage.TaskReport
+				Roots      []string `json:"roots"`
+				Sidecars   int      `json:"sidecars"`
+				Unreadable []string `json:"unreadableSidecars"`
+				Skipped    []string `json:"unreadableStores"`
+			}{view, roots, scan.Sidecars, append([]string{}, scan.Unreadable...), append([]string{}, scan.SkippedRoots...)})
+		}
+		ew := &errWriter{w: stdout}
+		if err := writeTaskText(ew, view, scan, roots, loc, topFlag); err != nil {
+			return err
+		}
+		return ew.err
 	}
 	report := usage.Build(scan.Calls, since, until, loc, largeFlag)
 

@@ -11,6 +11,9 @@
 // The same call can appear in more than one sidecar (a restored or copied
 // conversation), so calls are counted once per response id.
 //
+// The task view (BuildTasks) groups the same calls by session and by the
+// parent links saved in the sidecars.
+//
 // The package reads sidecar files only. It never contacts the daemon and
 // never writes to a session root.
 package usage
@@ -23,6 +26,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,6 +45,15 @@ type Call struct {
 	// Cached is input read from the prompt cache.
 	Cached int64 `json:"cachedInput"`
 	Output int64 `json:"output"`
+
+	// The task view reads these; the report leaves them out.
+
+	// Steps are the display numbers, from 1, of the steps the call generated.
+	Steps []int `json:"-"`
+	// Attempts counts the call's retryInfos entries, and FailedAttempts
+	// those that record an error.
+	Attempts       int `json:"-"`
+	FailedAttempts int `json:"-"`
 }
 
 // Totals sums a set of calls.
@@ -104,6 +117,15 @@ var sidecarDirs = []string{"conversations", "implicit"}
 // found no calls. With at least one sidecar read, the problems are only
 // reported in SkippedRoots and Unreadable.
 func ScanRoots(roots []string, skipUnreadable bool) (Scan, error) {
+	return scanRoots(roots, skipUnreadable, nil)
+}
+
+// visitFunc sees each sidecar that was read and parsed, in read order, with
+// the number of its calls that have no time and the response ids of its
+// records that were skipped as repeats.
+type visitFunc func(f sidecarFile, data []byte, undated int, repeated []string)
+
+func scanRoots(roots []string, skipUnreadable bool, visit visitFunc) (Scan, error) {
 	var files []sidecarFile
 	var skipped []string
 	for _, root := range roots {
@@ -128,7 +150,7 @@ func ScanRoots(roots []string, skipUnreadable bool) (Scan, error) {
 			}
 		}
 	}
-	s := scanFiles(files)
+	s := scanFiles(files, visit)
 	if problems := append(append([]string(nil), skipped...), s.Unreadable...); s.Sidecars == 0 && len(problems) > 0 {
 		return Scan{}, fmt.Errorf("usage: no sidecar could be read: %s", strings.Join(problems, "; "))
 	}
@@ -141,7 +163,7 @@ type sidecarFile struct {
 	path string
 }
 
-func scanFiles(files []sidecarFile) Scan {
+func scanFiles(files []sidecarFile, visit visitFunc) Scan {
 	// Read in a fixed order so a call found in several sidecars is always
 	// attributed to the same one.
 	sort.Slice(files, func(i, j int) bool {
@@ -165,9 +187,11 @@ func scanFiles(files []sidecarFile) Scan {
 		}
 		s.Sidecars++
 		s.Undated += undated
+		var repeated []string
 		for _, c := range calls {
 			if seen[c.ResponseID] {
 				s.Duplicates++
+				repeated = append(repeated, c.ResponseID)
 				continue
 			}
 			seen[c.ResponseID] = true
@@ -176,6 +200,9 @@ func scanFiles(files []sidecarFile) Scan {
 				c.Session = strings.TrimSuffix(filepath.Base(f.path), ".trajectory.json")
 			}
 			s.Calls = append(s.Calls, c)
+		}
+		if visit != nil {
+			visit(f, data, undated, repeated)
 		}
 	}
 	sort.SliceStable(s.Calls, func(i, j int) bool {
@@ -239,6 +266,10 @@ type sidecarDoc struct {
 	GeneratorMetadata []struct {
 		StepIndices []int `json:"stepIndices"`
 		ChatModel   *struct {
+			// Kept raw so an unexpected shape cannot cost the file its
+			// token counts.
+			RetryInfos json.RawMessage `json:"retryInfos"`
+
 			Model            label `json:"model"`
 			ModelDisplayName label `json:"modelDisplayName"`
 			ResponseModel    label `json:"responseModel"`
@@ -306,9 +337,40 @@ func ParseSidecar(data []byte) (calls []Call, undated int, err error) {
 			Uncached:   int64(cm.Usage.InputTokens),
 			Cached:     int64(cm.Usage.CacheReadTokens),
 			Output:     int64(cm.Usage.OutputTokens),
+			Steps:      displaySteps(g.StepIndices, len(doc.Steps)),
 		})
+		last := &calls[len(calls)-1]
+		last.Attempts, last.FailedAttempts = countAttempts(cm.RetryInfos)
 	}
 	return calls, undated, nil
+}
+
+// displaySteps turns the step indices a call generated into the step numbers
+// transcripts show, in order, leaving out indices with no step.
+func displaySteps(indices []int, steps int) []int {
+	out := []int{}
+	for _, i := range indices {
+		if i >= 0 && i < steps {
+			out = append(out, i+1)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func countAttempts(raw json.RawMessage) (attempts, failed int) {
+	var entries []struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(raw, &entries) != nil {
+		return 0, 0
+	}
+	for _, e := range entries {
+		if v := string(e.Error); v != "" && v != "null" && v != `""` {
+			failed++
+		}
+	}
+	return len(entries), failed
 }
 
 func firstNonEmpty(values ...string) string {
