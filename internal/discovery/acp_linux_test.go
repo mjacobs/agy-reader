@@ -98,8 +98,25 @@ func TestACPEndpointRejectsOtherProcessesAndLogs(t *testing.T) {
 	}
 }
 
-// agy itself is never matched through an ACP server log, so the CLI and ACP
-// ownership rules stay separate.
+// T3 Code can also launch the server as `agy acp`, which needs a token from agy
+// 1.6.0 on. The tool token must be found, and the endpoint must be reported even
+// while no tool runs, so the watcher keeps looking for the token.
+func TestACPEndpointFindsServerLaunchedAsAgy(t *testing.T) {
+	proc, root := acpProcFixture(t)
+	procFile(t, filepath.Join(proc, "300/cmdline"), "/opt/fixture/agy\x00acp\x00--gemini-dir\x00/fixture/gemini\x00--app-data-dir\x00antigravity-acp\x00--log-file\x00"+filepath.Join(root, "log/acp-server-20260102_000000-300.log")+"\x00")
+	if got := cliEndpointsFromProc(proc, root, ""); len(got) != 1 || got[0].BaseURL != "http://127.0.0.1:41111" || got[0].Token != "" {
+		t.Fatalf("no tool running: got %+v, want the logged HTTP listener without a token", got)
+	}
+	procLink(t, filepath.Join(proc, "301/ns/net"), "net:[42]")
+	procFile(t, filepath.Join(proc, "301/environ"), "ANTIGRAVITY_LS_ADDRESS=localhost:41111\x00ANTIGRAVITY_CSRF_TOKEN=fixture-token\x00ANTIGRAVITY_LS_VERSION=cli-1.6.4\x00")
+	got := cliEndpointsFromProc(proc, root, "")
+	if len(got) != 1 || got[0].BaseURL != "http://127.0.0.1:41111" || got[0].Token != "fixture-token" {
+		t.Fatalf("tool running: got %d endpoints, want the HTTP listener with the tool's token", len(got))
+	}
+}
+
+// An agy that is not an ACP server is never matched through an ACP server log,
+// so the CLI and ACP ownership rules stay separate.
 func TestAgyProcessIgnoresACPServerLog(t *testing.T) {
 	proc, root := acpProcFixture(t)
 	procFile(t, filepath.Join(proc, "300/cmdline"), "/usr/bin/agy\x00")

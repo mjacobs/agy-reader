@@ -224,12 +224,16 @@ func parseGRPCPorts(data string) map[string]bool {
 
 // acpServerProcess reports whether cmdline is an Antigravity ACP server, as
 // T3 Code launches it: `antigravity acp --gemini-dir <dir> --app-data-dir
-// <name>`. It embeds the same language server as agy and logs its ports to
-// <root>/log/acp-server-<timestamp>-<pid>.log. Its launch arguments carry no
-// credential, so its token can only come from a tool process environment.
+// <name>`, or `agy acp ...`. It logs its ports to <root>/log/acp-server-*.log.
+// `agy acp` has no --csrf_token flag, so its token can only come from a tool
+// process environment. agy 1.6.0 and later refuse requests without it.
 func acpServerProcess(cmdline []byte) bool {
 	args := strings.Split(string(cmdline), "\x00")
-	return len(args) > 1 && filepath.Base(args[0]) == "antigravity" && args[1] == "acp"
+	if len(args) < 2 || args[1] != "acp" {
+		return false
+	}
+	name := filepath.Base(args[0])
+	return name == "antigravity" || name == "agy"
 }
 
 // Only accept the first argument: without agy's complete flag schema, a

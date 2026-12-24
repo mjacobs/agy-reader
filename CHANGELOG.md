@@ -49,6 +49,12 @@
 
 ### Fixed
 
+- T3 Code conversations sync again with agy 1.6.0 and later on Linux. That agy
+  refuses requests without its token, and the reader only looked for the token
+  when T3 Code's server ran as `antigravity acp`, not as `agy acp`. The watcher
+  picks the token up while the agent runs a command, then also catches up on
+  older conversations. See
+  [T3 Code sessions](docs/surfaces.md#t3-code-antigravity-acp-sessions).
 - A `Source File` link in a Markdown export opens the right file when the saved
   location is percent-escaped, such as `my%20shot.png` for `my shot.png`. The
   attachment's display name decides when a name could be read both ways. Without
