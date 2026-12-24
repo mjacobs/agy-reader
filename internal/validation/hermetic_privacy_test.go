@@ -149,14 +149,12 @@ func privacyScanBytes(path string, data []byte, allowSyntheticSecrets bool) []st
 	normalized := bytes.ReplaceAll(data, []byte(`\/`), []byte(`/`))
 
 	for _, m := range privacyLinuxHomeRe.FindAllSubmatch(normalized, -1) {
-		name := string(m[1])
-		if !privacyAllowedLinuxHomes[name] {
+		if !privacyAllowedLinuxHomes[string(m[1])] {
 			findings = append(findings, fmt.Sprintf("real linux home path: %s", m[0]))
 		}
 	}
 	for _, m := range privacyMacHomeRe.FindAllSubmatch(normalized, -1) {
-		name := string(m[1])
-		if !privacyAllowedMacHomes[name] {
+		if !privacyAllowedMacHomes[string(m[1])] {
 			findings = append(findings, fmt.Sprintf("real macOS home path: %s", m[0]))
 		}
 	}
