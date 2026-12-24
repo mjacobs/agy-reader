@@ -410,6 +410,29 @@ class Snapshot(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertIn(f'FAILED {name}: the directory name does not match', text)
 
+    @unittest.skipUnless(HAVE_PROTOC, 'grpcio-tools is not installed')
+    def test_verify_all_matches_the_prefix_to_the_recorded_program(self):
+        printer = fake_printer(self.base, {'pkg/a.proto': A_PROTO, 'pkg/b.proto': B_PROTO})
+        toolchain = tool.probe_toolchain(None, str(printer))
+        for source, own, other in (('agy', 'agy', 'ide'), ('agy-9.9.9', 'agy', 'ide'), ('ls-ide', 'ide', 'agy'),
+                                   ('something-else', None, None)):
+            with self.subTest(source=source):
+                binary = self.base / source
+                if binary != self.binary:
+                    shutil.copyfile(self.binary, binary)
+                out = self.base / f'out-{source}'
+                out.mkdir()
+                made = tool.snapshot(self.options(binary=str(binary), printer=str(printer), out_root=str(out)), toolchain)
+                release = made.name.removeprefix('agy-')
+                for prefix in ('agy', 'ide'):
+                    made = made.rename(out / f'{prefix}-{release}')
+                    code, text = self.verify_all(out)
+                    if prefix == own:
+                        self.assertEqual(code, 0, text)
+                    else:
+                        self.assertEqual(code, 2, text)
+                        self.assertIn('unknown program' if own is None else f'recorded program and release {own}-{release}', text)
+
     def test_checksums_list_a_nested_file_of_the_same_name(self):
         (self.out / 'proto').mkdir()
         (self.out / 'proto' / 'SHA256SUMS').write_text('x')

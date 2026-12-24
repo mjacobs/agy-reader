@@ -162,7 +162,10 @@ Rechecking each record against its byte range needs the original binary
 rerun when the binary is gone.
 
 `make verify-snapshots PYTHON="$py"` runs the offline check on every saved
-snapshot. CI runs it on each pull request, so its log accounts for every file.
+snapshot. It also requires each directory prefix to match the name of the binary
+that was read: `agy-` for `agy`, `agy-<version>` or the archive member
+`antigravity`, and `ide-` for the desktop language server saved as `ls-ide`
+(`snapshot` names every directory `agy-`, so rename a desktop one). CI runs it on each pull request, so its log accounts for every file.
 
 Commit each snapshot on its own, and review that commit on its own. One snapshot
 adds more than 400 files. Reviewers given two at once listed them by pattern
