@@ -74,7 +74,7 @@ func (s *Snapshot) Refusal() error {
 	if s.CascadeID() == "" {
 		return refusal("persisted cascade identity is empty")
 	}
-	_, err := project(s.trajectory)
+	_, err := s.projected()
 	return refuse(err)
 }
 

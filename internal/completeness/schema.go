@@ -515,6 +515,26 @@ type Snapshot struct {
 	trajectory       proto.Message
 	sourceOnly       []SourceOnlyField
 	implicitScope    json.RawMessage
+	projCache        *projectionCache
+}
+
+// projectionCache holds the projection of one Snapshot's trajectory.
+type projectionCache struct {
+	once      sync.Once
+	projected proto.Message
+	err       error
+}
+
+// projected returns project(s.trajectory), computed once per Snapshot. The result
+// is shared and may be s.trajectory itself, so callers must not modify it.
+func (s *Snapshot) projected() (proto.Message, error) {
+	if s.projCache == nil {
+		return project(s.trajectory)
+	}
+	s.projCache.once.Do(func() {
+		s.projCache.projected, s.projCache.err = project(s.trajectory)
+	})
+	return s.projCache.projected, s.projCache.err
 }
 
 type State string
@@ -613,6 +633,7 @@ func finishNormalizedSnapshot(m, comparable proto.Message, profile string, hasSo
 		StepCount:  rm.Get(rm.Descriptor().Fields().ByName("steps")).List().Len(),
 		trajectory: comparable,
 		sourceOnly: sourceOnly,
+		projCache:  &projectionCache{},
 	}, nil
 }
 

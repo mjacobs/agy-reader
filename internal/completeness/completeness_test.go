@@ -623,3 +623,48 @@ func TestReadSnapshotOwnedValidationInvariants(t *testing.T) {
 		}
 	})
 }
+
+func TestSnapshotProjectionCacheAndIsolation(t *testing.T) {
+	s, _ := fixture(t)
+	before := proto.Clone(s.trajectory)
+
+	// Refusal populates the projection cache; CheckAttestation reuses it without
+	// mutating s.trajectory.
+	if err := s.Refusal(); err != nil {
+		t.Fatalf("Refusal = %v, want nil", err)
+	}
+	a, r := s.VerifyResponses([]byte(syntheticRaw), []byte(syntheticPresentation))
+	if r.State != Verified {
+		t.Fatalf("VerifyResponses = %+v", r)
+	}
+	if r := s.CheckAttestation([]byte(syntheticPresentation), a); r.State != Verified {
+		t.Fatalf("CheckAttestation = %+v", r)
+	}
+	if !proto.Equal(before, s.trajectory) {
+		t.Fatal("s.trajectory was mutated by projection caching")
+	}
+
+	// withoutLegacyModelChoices must not inherit s's cached projection.
+	legacyRaw := `{"cascadeId":"11111111-1111-4111-8111-111111111111","metadata":{},"generatorMetadata":[{"plannerConfig":{"toolConfig":{"invokeSubagent":{"modelOptions":{"options":[{"name":"fast","model":{"modelName":"gemini-fast"}}]}}}}}],"steps":[{"type":"CORTEX_STEP_TYPE_RUN_COMMAND","runCommand":{"commandLine":"echo hi"}}]}`
+	p := filepath.Join(t.TempDir(), "legacy_choices.db")
+	testfixture.Source(t, p, []byte(legacyRaw))
+	ls, err := ReadSnapshot(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origProj, err := ls.projected()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stripped, ok := ls.withoutLegacyModelChoices()
+	if !ok {
+		t.Fatal("expected withoutLegacyModelChoices to succeed")
+	}
+	strippedProj, err := stripped.projected()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proto.Equal(origProj, strippedProj) {
+		t.Fatal("withoutLegacyModelChoices served stale cached projection from original snapshot")
+	}
+}

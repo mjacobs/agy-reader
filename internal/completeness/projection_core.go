@@ -44,7 +44,7 @@ func (s *Snapshot) compareResponses(fullRaw, presentation []byte) (Result, bool)
 }
 
 func (s *Snapshot) compareSupportedPresentation(presentation []byte) (Result, bool) {
-	projected, err := project(s.trajectory)
+	projected, err := s.projected()
 	if err != nil {
 		return Result{Unknown, err.Error()}, true
 	}
@@ -52,7 +52,7 @@ func (s *Snapshot) compareSupportedPresentation(presentation []byte) (Result, bo
 }
 
 func (s *Snapshot) compareSupportedPresentationParsed(compact []byte, parsed map[string]any) (Result, bool) {
-	projected, err := project(s.trajectory)
+	projected, err := s.projected()
 	if err != nil {
 		return Result{Unknown, err.Error()}, true
 	}
@@ -222,11 +222,12 @@ func projectOfflineTrajectory(source proto.Message, checkTerminal bool) (proto.M
 }
 
 func projectTrajectoryChecked(source proto.Message, offline, checkTerminal bool) (proto.Message, error) {
-	out := proto.Clone(source)
-	m := out.ProtoReflect()
-	steps := m.Mutable(m.Descriptor().Fields().ByName("steps")).List()
-	for i := 0; i < steps.Len(); i++ {
-		step := steps.Get(i).Message()
+	src := source.ProtoReflect()
+	stepsField := src.Descriptor().Fields().ByName("steps")
+	srcSteps := src.Get(stepsField).List()
+	var replacements map[int]protoreflect.Value
+	for i := 0; i < srcSteps.Len(); i++ {
+		step := srcSteps.Get(i).Message()
 		if err := retainedCallTyped(step); err != nil {
 			return nil, err
 		}
@@ -246,10 +247,38 @@ func projectTrajectoryChecked(source proto.Message, offline, checkTerminal bool)
 			return nil, err
 		}
 		if projected != nil {
-			steps.Set(i, protoreflect.ValueOfMessage(projected.ProtoReflect()))
+			if replacements == nil {
+				replacements = make(map[int]protoreflect.Value)
+			}
+			replacements[i] = protoreflect.ValueOfMessage(projected.ProtoReflect())
 		}
 	}
-	return out, nil
+	if len(replacements) == 0 {
+		return source, nil
+	}
+	// Shallow-copy the root Trajectory message so immutable non-step records
+	// (generator_metadata, executor_metadatas, metadata, etc.) and unchanged
+	// steps are shared read-only instead of deep-cloned on every projection.
+	out := src.New()
+	src.Range(func(f protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		if f.Number() == stepsField.Number() {
+			return true
+		}
+		out.Set(f, v)
+		return true
+	})
+	if unknown := src.GetUnknown(); len(unknown) > 0 {
+		out.SetUnknown(unknown)
+	}
+	dstSteps := out.Mutable(stepsField).List()
+	for i := 0; i < srcSteps.Len(); i++ {
+		if repl, ok := replacements[i]; ok {
+			dstSteps.Append(repl)
+		} else {
+			dstSteps.Append(srcSteps.Get(i))
+		}
+	}
+	return out.Interface(), nil
 }
 
 var (
