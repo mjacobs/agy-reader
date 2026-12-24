@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"unicode/utf8"
 )
 
 const (
@@ -69,25 +68,8 @@ var (
 		{"aws-access-key", regexp.MustCompile(`\bAKIA[0-9A-Z_]{10,}`)},
 		{"google-api-key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{12,}`)},
 		{"slack-token", regexp.MustCompile(`\bxox[a-zA-Z]-[A-Za-z0-9_-]{8,}`)},
-		{"private-key", regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)},
+		{"private-key", regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)|-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`)},
 		{"jwt", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}`)},
-	}
-	privacyBinaryExts = map[string]bool{
-		".bin":    true,
-		".db":     true,
-		".db-shm": true,
-		".db-wal": true,
-		".gif":    true,
-		".gz":     true,
-		".jpeg":   true,
-		".jpg":    true,
-		".pb":     true,
-		".pdf":    true,
-		".png":    true,
-		".sqlite": true,
-		".tar":    true,
-		".webp":   true,
-		".zip":    true,
 	}
 )
 
@@ -136,16 +118,8 @@ func privacyLoadSyntheticSecretFiles(validationDir string) (map[string]bool, err
 	return allowed, nil
 }
 
-func privacyIsBinary(path string, data []byte) bool {
-	if privacyBinaryExts[strings.ToLower(filepath.Ext(path))] {
-		return true
-	}
-	return bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data)
-}
-
 func privacyScanBytes(path string, data []byte, allowSyntheticSecrets bool) []string {
 	var findings []string
-	binary := privacyIsBinary(path, data)
 	normalized := bytes.ReplaceAll(data, []byte(`\/`), []byte(`/`))
 
 	for _, m := range privacyLinuxHomeRe.FindAllSubmatch(normalized, -1) {
@@ -172,10 +146,6 @@ func privacyScanBytes(path string, data []byte, allowSyntheticSecrets bool) []st
 			}
 			findings = append(findings, fmt.Sprintf("credential pattern (%s): %s", rule.name, preview))
 		}
-	}
-
-	if binary {
-		return findings
 	}
 
 	for _, m := range privacyIPv4Re.FindAllSubmatch(data, -1) {
@@ -280,6 +250,9 @@ func TestPrivacyScannerRules(t *testing.T) {
 		{"synthetic gcp allowed with flag", "a.json", `AIzaFAKE_TEST_0001`, true, false},
 		{"synthetic slack allowed with flag", "a.json", `xoxb-FAKE_TEST_0001`, true, false},
 		{"real home disallowed even with synthetic flag", "a.json", `/home/realperson/file`, true, true},
+		{"private ip in binary", "a.db", "\x00\xffconnect to 192.168.1.20\x00", false, true},
+		{"real email in binary", "a.db", "\x00\xffperson@company.io\x00", false, true},
+		{"orphaned pem end marker", "a.json", "body\n-----END PRIVATE KEY-----", false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
