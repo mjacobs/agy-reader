@@ -1025,3 +1025,67 @@ func TestCaptureInRefusesMismatchedSourceDir(t *testing.T) {
 		t.Fatalf("expected no sidecar in old dir, got err=%v", err)
 	}
 }
+
+// The writer reuses one decoded copy of the payload for every branch below, so
+// the exact bytes of each are pinned here.
+func TestWriteVerifiedOutputBytes(t *testing.T) {
+	const (
+		id       = "11111111-1111-4111-8111-111111111111"
+		payload  = `"cascadeId":"` + id + `","metadata":{"note":"a<b&c>d","big":90071992547409931234567890},"steps":[]}`
+		fresh    = `{` + payload
+		reader   = `"note":"x<y&z>","zeta":90071992547409931234567890`
+		existing = `{"cascadeId":"` + id + `","agyReader":{` + reader + `},"steps":[1]}`
+	)
+	att := &completeness.Attestation{
+		Profile:        "test-profile",
+		SourceDigest:   "src-digest",
+		PayloadDigest:  "pay-digest",
+		Representation: "supported-daemon-projection",
+	}
+	attJSON, err := json.Marshal(att)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indented := func(compact string) string {
+		b, err := json.MarshalIndent(json.RawMessage(compact), "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b) + "\n"
+	}
+	for _, tc := range []struct {
+		name     string
+		existing string
+		att      *completeness.Attestation
+		want     string
+	}{
+		{"new file, no attestation", "", nil, fresh + "\n"},
+		{"new file, attestation", "", att, indented(`{"agyReader":{"completeness":` + string(attJSON) + `},` + payload)},
+		{"existing metadata, no attestation", existing, nil, indented(`{"agyReader":{` + reader + `},` + payload)},
+		{"existing metadata, attestation", existing, att, indented(`{"agyReader":{"completeness":` + string(attJSON) + `,` + reader + `},` + payload)},
+		{"corrupt existing file", existing + "x", nil, fresh + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), id+".trajectory.json")
+			if tc.existing != "" {
+				if err := os.WriteFile(path, []byte(tc.existing), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			traj := &daemon.Trajectory{CascadeID: id, RawJSON: []byte(fresh), Verification: tc.att}
+			if err := cache.WriteVerified(path, traj, time.Unix(1700000000, 0)); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.want {
+				t.Fatalf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+			if string(traj.RawJSON) != fresh {
+				t.Fatal("WriteVerified changed the caller's payload")
+			}
+		})
+	}
+}
