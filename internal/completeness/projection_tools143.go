@@ -39,7 +39,7 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 	offlineApproval := offline && hasPermissions && hasInteractions && argumentsPresented(generic, step) &&
 		(name == "exa.cortex.core.tools.RunCommand" || name == "exa.cortex.core.tools.FileEdit")
 	failedInvoke := name == "exa.cortex.core.tools.InvokeSubagent" && statusName(step) == "CORTEX_STEP_STATUS_ERROR" &&
-		step.Has(f.ByName("error")) && (offline || unavailableSubagent161(step, generic, result, p))
+		step.Has(f.ByName("error")) && (offline || unavailableSubagent161(step, generic, result, p) || failedSubagentStart164(step, generic, result, p))
 	// T3 Code ACP approvals (agy 1.5.16) also admit toolSummary on commands.
 	acpApproval := hasPermissions && hasInteractions && acpModernPermissions1516(step, generic, p, name)
 	desktopApproval := hasPermissions && hasInteractions && desktopPersistedApproval(step, generic, p, name)

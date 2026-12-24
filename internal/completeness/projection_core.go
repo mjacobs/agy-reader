@@ -229,7 +229,7 @@ func projectTrajectoryChecked(source proto.Message, offline, checkTerminal bool)
 
 var (
 	baseOuterFields       = fieldSet("type", "status", "metadata", "generic", "task_details", "error")
-	askOuterFields        = fieldSet("type", "status", "metadata", "generic", "task_details", "error", "completed_interactions")
+	askOuterFields        = fieldSet("type", "status", "metadata", "generic", "task_details", "error", "permissions", "completed_interactions")
 	waitingOuterFields    = fieldSet("type", "status", "metadata", "generic", "requested_interaction")
 	permissionOuterFields = fieldSet("type", "status", "metadata", "generic", "task_details", "error", "permissions", "completed_interactions")
 )
@@ -335,13 +335,16 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 		return native, nil
 	}
 	if !generic.Has(gf.ByName("result")) {
+		if genericToolName(step) == "read_file" && qualifyRejectedOption164(step, generic) {
+			return nil, nil
+		}
 		if genericToolName(step) == "call_mcp_tool" {
 			if err := qualifyDeniedMCP158(step, generic); err != nil {
 				return nil, err
 			}
 			return nil, nil
 		}
-		if genericToolName(step) == "read_file" && failedRead158Candidate(step) {
+		if genericToolName(step) == "read_file" && (failedRead158Candidate(step) || failedMediaWindow164(step, generic)) {
 			if onlyFields(step, fieldSet("type", "status", "metadata", "error", "generic")) {
 				if native, ok := failedReadView163(step, generic); ok {
 					return native, nil
@@ -1324,6 +1327,8 @@ func qualifyResultless(step, generic protoreflect.Message) (proto.Message, error
 			return nil, errors.New("unsupported failed manage_subagents call")
 		}
 		return nil, nil
+	case "invoke_subagent":
+		return projectFailedInvoke164(step, generic)
 	case "generate_image":
 		args = []string{"AspectRatio", "ImageName", "Prompt"}
 	case "view_file":

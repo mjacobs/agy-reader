@@ -121,8 +121,14 @@ func notificationResponseMatchesStep(step, metadata protoreflect.Message) bool {
 	if interactions.Len() != 1 {
 		return false
 	}
-	source := tool143Get(metadata, "source_trajectory_step_info").Message()
-	response := tool143Get(interactions.Get(0).Message(), "response").Message()
+	return interactionMatchesStep(step, interactions.Get(0).Message())
+}
+
+// interactionMatchesStep reports whether a completed request was answered for
+// this step.
+func interactionMatchesStep(step, done protoreflect.Message) bool {
+	source := tool143Get(tool143Get(step, "metadata").Message(), "source_trajectory_step_info").Message()
+	response := tool143Get(done, "response").Message()
 	id := tool143Get(source, "trajectory_id").String()
 	return id != "" && id == tool143Get(response, "trajectory_id").String() &&
 		tool143Get(source, "step_index").Uint() == tool143Get(response, "step_index").Uint()

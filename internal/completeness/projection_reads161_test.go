@@ -77,3 +77,33 @@ func TestSpreadsheetRead161(t *testing.T) {
 		})
 	}
 }
+
+// agy fills in and trims the window of a workbook, and lists every sheet when
+// the call selects none.
+func TestSpreadsheetWindow164(t *testing.T) {
+	plain, whole := spreadsheetPair161(t, false)
+	raw, shown := spreadsheetPair161(t, true)
+	for name, tc := range map[string]struct {
+		raw, shown string
+		change     [][2]string
+	}{
+		"all sheets":      {plain, whole, [][2]string{{`Showing sheet 1 \"Sample\" (A1:B4).`, `Showing all 2 sheets: 1 \"Sample\" (A1:B4), 2 \"two\" (A1:C2).`}}},
+		"high resolution": {plain, whole, [][2]string{{"MEDIA_RESOLUTION_MEDIUM", "MEDIA_RESOLUTION_HIGH"}, {"MediaResolution=medium", "MediaResolution=high"}}},
+		"formulas":        {plain, whole, [][2]string{{`["SPREADSHEET_CONTENT_LAYER_DATA"]`, `["SPREADSHEET_CONTENT_LAYER_DATA","SPREADSHEET_CONTENT_LAYER_FORMULAS"]`}, {"[data]", "[data,formulas]"}}},
+		"trimmed range":   {raw, shown, [][2]string{{`"visibleCells":"A1:B3"`, `"visibleCells":"A1:B2"`}, {"VisibleCells=A1:B3", "VisibleCells=A1:B2"}, {"A1:B3 of A1:B4.", "A1:B2."}}},
+		"whole sheet":     {raw, shown, [][2]string{{`,"visibleCells":"A1:B3"`, ``}, {"VisibleCells=A1:B3, ", ""}, {"A1:B3 of A1:B4.", "(A1:B4)."}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw, shown := tc.raw, tc.shown
+			for _, c := range tc.change {
+				raw, shown = replace1216(t, raw, c[0], c[1]), replace1216(t, shown, c[0], c[1])
+			}
+			s := snapshot1216(t, raw)
+			requireOfflineMatchesRPC(t, s, raw, shown)
+			bad := replace1216(t, raw, "ContentLayers=[", "ContentLayers=[other,")
+			require1216(t, snapshot1216(t, bad), bad, shown, Unknown)
+		})
+	}
+	bad := replace1216(t, raw, `"sheetIndex":0`, `"sheetIndex":1`)
+	require1216(t, snapshot1216(t, bad), bad, shown, Unknown)
+}

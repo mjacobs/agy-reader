@@ -14,15 +14,16 @@ if descriptor_pb2 is not None:
     import generate_reads161
     import generate_config162
     import generate_media163
+    import generate_headless164
 
 
 @unittest.skipIf(descriptor_pb2 is None, "google.protobuf is not installed")
 class Media1524(unittest.TestCase):
     def test_declarations_match_the_release(self):
         # The 1.5.32 overlay also extends Media, so compare against the schema before it.
-        production = generate_sources1532.strip(generate_config160.strip(generate_reads161.strip(generate_config162.strip(generate_media163.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz"))))))
+        production = generate_sources1532.strip(generate_config160.strip(generate_reads161.strip(generate_config162.strip(generate_media163.strip(generate_headless164.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz")))))))
         current = snapshots.schema_model(production)
-        stripped = generator.strip(generate_sources1532.strip(generate_config160.strip(generate_reads161.strip(generate_config162.strip(generate_media163.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz")))))))
+        stripped = generator.strip(generate_sources1532.strip(generate_config160.strip(generate_reads161.strip(generate_config162.strip(generate_media163.strip(generate_headless164.strip(snapshots.load_set(REPO / "internal/completeness/schema.pb.gz"))))))))
         previous = snapshots.schema_model(stripped)
         native = snapshots.schema_model(snapshots.load_set(generator.SNAPSHOT))
 
