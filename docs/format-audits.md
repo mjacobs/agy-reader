@@ -193,7 +193,8 @@ version provenance would mislabel it. `--record` replaces `COMPATIBILITY.md`
 only after the audit passes. It does not commit, install, restart services, or
 update a running reader. Raw corpora and repair backups contain private
 conversation data; keep them outside the repository. Retain a public report of
-coverage, limitations, and fingerprints instead.
+coverage, limitations, and fingerprints instead, and state in it only what you
+[saved output for](../skills/agy-release-update/SKILL.md#save-the-output-behind-each-claim).
 
 The reader unit suite runs automatically. To include the separate agentsview
 consumer suite, set `AGENTSVIEW_DIR=/path/to/agentsview`. Its own dependencies
