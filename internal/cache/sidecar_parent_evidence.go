@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -51,10 +52,63 @@ type ParentEvidence struct {
 	Invocations           []InvocationCandidate
 }
 
+// FileIdentity captures the filesystem identity and change metadata of a
+// regular sidecar file for safe cache invalidation.
+type FileIdentity struct {
+	Device uint64
+	Inode  uint64
+	Size   int64
+	Mtime  int64
+	Ctime  int64
+}
+
+// StatParentEvidence returns the FileIdentity of sidecarPath when it is a
+// regular file and the platform supplies full inode/ctime metadata.
+func StatParentEvidence(sidecarPath string) (FileIdentity, bool, error) {
+	return statParentEvidenceTarget(sidecarTarget{path: sidecarPath})
+}
+
+// StatParentEvidenceIn returns the FileIdentity of name inside dir when it is
+// a regular file and the platform supplies full inode/ctime metadata.
+func StatParentEvidenceIn(dir *os.Root, name string) (FileIdentity, bool, error) {
+	if dir == nil {
+		return FileIdentity{}, false, errors.New("cache: nil root directory")
+	}
+	return statParentEvidenceTarget(sidecarTarget{dir: dir, path: name})
+}
+
+// StatDirIdentity returns the device and inode of dir (or root "." when root
+// is non-nil) when the platform supplies them.
+func StatDirIdentity(root *os.Root, dir string) (uint64, uint64, bool) {
+	var (
+		info os.FileInfo
+		err  error
+	)
+	if root != nil {
+		info, err = root.Stat(".")
+	} else {
+		info, err = os.Stat(dir)
+	}
+	if err != nil {
+		return 0, 0, false
+	}
+	return dirIdentityFromInfo(info)
+}
+
+func statParentEvidenceTarget(src sidecarTarget) (FileIdentity, bool, error) {
+	info, err := src.stat()
+	if err != nil {
+		return FileIdentity{}, false, err
+	}
+	id, ok := fileIdentityFromInfo(info)
+	return id, ok, nil
+}
+
 // ReadParentEvidence decodes sidecarPath as Read does, with the same errors, and
 // returns only its parent-link evidence.
 func ReadParentEvidence(sidecarPath string) (*ParentEvidence, error) {
-	return readParentEvidenceFrom(sidecarTarget{path: sidecarPath})
+	ev, _, _, err := readParentEvidenceFrom(sidecarTarget{path: sidecarPath}, false)
+	return ev, err
 }
 
 // ReadParentEvidenceIn is ReadParentEvidence for name inside the pinned
@@ -63,19 +117,75 @@ func ReadParentEvidenceIn(dir *os.Root, name string) (*ParentEvidence, error) {
 	if dir == nil {
 		return nil, errors.New("cache: nil root directory")
 	}
-	return readParentEvidenceFrom(sidecarTarget{dir: dir, path: name})
+	ev, _, _, err := readParentEvidenceFrom(sidecarTarget{dir: dir, path: name}, false)
+	return ev, err
 }
 
-func readParentEvidenceFrom(src sidecarTarget) (*ParentEvidence, error) {
-	data, err := src.readFile()
-	if err != nil {
-		return nil, err
+// ReadParentEvidenceChecked is ReadParentEvidence that also returns the identity
+// of the file it read. stable is true only when that identity was the same
+// before the read, after it, and at the path once the file was closed.
+func ReadParentEvidenceChecked(sidecarPath string) (ev *ParentEvidence, id FileIdentity, stable bool, err error) {
+	return readParentEvidenceFrom(sidecarTarget{path: sidecarPath}, true)
+}
+
+// ReadParentEvidenceCheckedIn is ReadParentEvidenceChecked inside dir.
+func ReadParentEvidenceCheckedIn(dir *os.Root, name string) (ev *ParentEvidence, id FileIdentity, stable bool, err error) {
+	if dir == nil {
+		return nil, FileIdentity{}, false, errors.New("cache: nil root directory")
 	}
-	t, err := decodeSidecar(data)
-	if err != nil {
-		return nil, err
+	return readParentEvidenceFrom(sidecarTarget{dir: dir, path: name}, true)
+}
+
+func (s sidecarTarget) openFile() (*os.File, error) {
+	if s.dir != nil {
+		return s.dir.Open(s.path)
 	}
-	return parentEvidenceFrom(t), nil
+	return os.Open(s.path)
+}
+
+func readParentEvidenceFrom(src sidecarTarget, checkIdentity bool) (*ParentEvidence, FileIdentity, bool, error) {
+	f, err := src.openFile()
+	if err != nil {
+		return nil, FileIdentity{}, false, err
+	}
+	var (
+		data     bytes.Buffer
+		beforeID FileIdentity
+		okBefore bool
+	)
+	if info, statErr := f.Stat(); statErr == nil {
+		beforeID, okBefore = fileIdentityFromInfo(info)
+		if size := info.Size(); info.Mode().IsRegular() && size > 0 && size < 1<<30 {
+			data.Grow(int(size) + bytes.MinRead)
+		}
+	}
+	_, readErr := data.ReadFrom(f)
+	var (
+		afterID FileIdentity
+		okAfter bool
+	)
+	if readErr == nil && checkIdentity && okBefore {
+		if info, statErr := f.Stat(); statErr == nil {
+			afterID, okAfter = fileIdentityFromInfo(info)
+		}
+	}
+	_ = f.Close()
+	if readErr != nil {
+		return nil, FileIdentity{}, false, readErr
+	}
+	t, err := decodeSidecar(data.Bytes())
+	if err != nil {
+		return nil, FileIdentity{}, false, err
+	}
+	ev := parentEvidenceFrom(t)
+	if !okAfter || beforeID != afterID {
+		return ev, FileIdentity{}, false, nil
+	}
+	pathID, okPath, pathErr := statParentEvidenceTarget(src)
+	if pathErr != nil || !okPath || pathID != afterID {
+		return ev, FileIdentity{}, false, nil
+	}
+	return ev, afterID, true, nil
 }
 
 func parentEvidenceFrom(t *daemon.Trajectory) *ParentEvidence {

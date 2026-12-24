@@ -2440,7 +2440,7 @@ func FetchContactedDaemon(err error, proxied bool) bool {
 }
 
 func ReconcileParentLinks(dir string, logw io.Writer) (subagent.BackfillReport, error) {
-	report, err := subagent.Backfill(dir, logw)
+	report, err := subagent.BackfillWithCache(dir, logw, parentEvidenceCache)
 	if err != nil {
 		return report, fmt.Errorf("resolve parent links in %s: %w", dir, err)
 	}
@@ -2450,7 +2450,7 @@ func ReconcileParentLinks(dir string, logw io.Writer) (subagent.BackfillReport, 
 // ReconcileParentLinksIn resolves and stamps parent links strictly inside the
 // pinned directory dir, using displayDir for reported paths and diagnostics.
 func ReconcileParentLinksIn(dir *os.Root, displayDir string, logw io.Writer) (subagent.BackfillReport, error) {
-	report, err := subagent.BackfillIn(dir, displayDir, logw)
+	report, err := subagent.BackfillInWithCache(dir, displayDir, logw, parentEvidenceCache)
 	if err != nil {
 		return report, fmt.Errorf("resolve parent links in %s: %w", displayDir, err)
 	}

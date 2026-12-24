@@ -110,16 +110,16 @@ func BackfillIn(root *os.Root, displayDir string, logw io.Writer) (BackfillRepor
 	if root == nil {
 		return BackfillReport{}, errors.New("subagent: nil root directory")
 	}
-	return backfill(root, displayDir, logw, BackfillOptions{})
+	return backfill(root, displayDir, logw, BackfillOptions{}, nil)
 }
 
 // BackfillWithOptions also supports recomputing previously stamped links.
 // Default operation diagnoses stale stamps without overwriting them.
 func BackfillWithOptions(dir string, logw io.Writer, opts BackfillOptions) (BackfillReport, error) {
-	return backfill(nil, dir, logw, opts)
+	return backfill(nil, dir, logw, opts, nil)
 }
 
-func backfill(root *os.Root, dir string, logw io.Writer, opts BackfillOptions) (BackfillReport, error) {
+func backfill(root *os.Root, dir string, logw io.Writer, opts BackfillOptions, evCache *EvidenceCache) (BackfillReport, error) {
 	var (
 		names []string
 		paths []string
@@ -139,6 +139,14 @@ func backfill(root *os.Root, dir string, logw io.Writer, opts BackfillOptions) (
 	if err != nil {
 		return BackfillReport{}, err
 	}
+	var (
+		dirDev   uint64
+		dirIno   uint64
+		hasDirID bool
+	)
+	if evCache != nil {
+		dirDev, dirIno, hasDirID = cache.StatDirIdentity(root, dir)
+	}
 	report := BackfillReport{Scanned: len(paths)}
 	entries := map[string]*corpusEntry{}
 	for i, path := range paths {
@@ -148,10 +156,8 @@ func backfill(root *os.Root, dir string, logw io.Writer, opts BackfillOptions) (
 		)
 		if root != nil {
 			name = names[i]
-			ev, err = cache.ReadParentEvidenceIn(root, name)
-		} else {
-			ev, err = cache.ReadParentEvidence(path)
 		}
+		ev, err = evCache.read(root, dirDev, dirIno, hasDirID, path, name)
 		if err != nil {
 			report.Diagnostics = append(report.Diagnostics, Diagnostic{
 				CascadeID: cascadeFromPath(path), Kind: DiagnosticUnreadable,
@@ -264,6 +270,7 @@ func backfill(root *os.Root, dir string, logw io.Writer, opts BackfillOptions) (
 						CascadeID: child, Kind: DiagnosticUnreadable, Message: fmt.Sprintf("cannot clear parent: %v", err),
 					})
 				} else if changed {
+					evCache.evict(dirDev, dirIno, hasDirID, entry.path)
 					report.Cleared++
 				}
 			}
@@ -287,6 +294,7 @@ func backfill(root *os.Root, dir string, logw io.Writer, opts BackfillOptions) (
 			continue
 		}
 		if changed {
+			evCache.evict(dirDev, dirIno, hasDirID, entry.path)
 			report.Stamped++
 			report.StampedPaths = append(report.StampedPaths, entry.path)
 		} else {
