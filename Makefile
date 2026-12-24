@@ -23,7 +23,7 @@ $(error VERSION must not contain a dollar sign)
 endif
 endif
 
-.PHONY: fmt vet lint test maintenance-test verify-snapshots race build dist shim check clean install install-skills
+.PHONY: fmt vet lint test validate maintenance-test verify-snapshots race build dist shim check clean install install-skills
 
 fmt:
 	gofmt -w $(GOFILES)
@@ -36,6 +36,18 @@ lint:
 
 test:
 	go test $(PKGS)
+
+validate:
+	@cache=$$(mktemp -d); \
+	trap 'rm -rf "$${cache:?}"' EXIT; \
+	gocache=$$(go env GOCACHE); \
+	gomodcache=$$(go env GOMODCACHE); \
+	gopath=$$(go env GOPATH); \
+	HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_CACHE_HOME="$$cache" \
+		ANTIGRAVITY_DAEMON_URL= ANTIGRAVITY_CSRF_TOKEN= ANTIGRAVITY_CLI_ROOT= \
+		GOCACHE="$$gocache" GOMODCACHE="$$gomodcache" GOPATH="$$gopath" \
+		go test -race -count=1 ./internal/validation/... ./cmd/agy-reader-mcp/...
+	$(PYTHON) -B -m unittest scripts/test_capture_public_corpus.py -v
 
 maintenance-test:
 	@$(PYTHON) -B -c 'from google.protobuf import descriptor_pb2' || { \
@@ -103,7 +115,7 @@ install: build
 	install -m 755 "$(BIN)" "$(PREFIX)/bin/agy-reader"
 	install -m 755 "$(MCP_BIN)" "$(PREFIX)/bin/agy-reader-mcp"
 
-check: fmt vet lint test maintenance-test build
+check: fmt vet lint test validate maintenance-test build
 
 clean:
 	rm -rf bin dist

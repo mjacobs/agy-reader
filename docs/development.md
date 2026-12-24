@@ -3,14 +3,18 @@
 ## Testing
 
 The Linux audit-script tests also need Bash and Python 3. `make check` runs
-formatting, Go vet/tests, the Python maintenance tests, and a build.
-Use `make test` to test the reader's Go packages when the checkout contains
-scratch programs under `tmp/`.
+formatting, Go vet/tests, the public validation suite, the Python maintenance
+tests, and a build. Use `make test` to test the reader's Go packages when the
+checkout contains scratch programs under `tmp/`.
 
 ```bash
 make test
+make validate         # hostile-env public validation suite + corpus capture tests
 make maintenance-test # Python maintenance tests, including exact schema gzip verification
 ```
+
+See [Validation](validation.md) for the two-tier trust model, the five gates
+covered by `make validate`, and how to add new release fixtures.
 
 The maintenance tests require a Python environment with protobuf and a zlib
 build that reproduces the pinned schema. See the [schema maintenance

@@ -45,6 +45,9 @@ func TestDetectSurface(t *testing.T) {
 }
 
 func TestDetectSurfaceDefaultIDERoot(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skip("UserHomeDir not available:", err)

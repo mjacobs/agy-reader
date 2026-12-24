@@ -303,6 +303,9 @@ func TestDiscoverDaemonURLHTTPSOnlyIsNoMatch(t *testing.T) {
 }
 
 func TestRootDefaultFallback(t *testing.T) {
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
 	home, err := os.UserHomeDir()
 	if err != nil {
