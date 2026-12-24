@@ -571,6 +571,70 @@ func TestSearchHitComesFromOneRead(t *testing.T) {
 	}
 }
 
+func attachment(t *testing.T, media map[string]string) string {
+	t.Helper()
+	raw, err := json.Marshal(media)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return step("USER_INPUT", stamp(1), `"userInput":{"userResponse":"See attached","media":[`+string(raw)+`]}`)
+}
+
+// An attachment can be searched by the name its link shows.
+func TestSearchFindsAttachmentNames(t *testing.T) {
+	for _, name := range []string{
+		"draft_v2(final).pdf", "résumé_final.pdf", "report_final (1).pdf", "scan[1].png", "a*b.png",
+		"~old~ notes.txt", "a`b.txt", "<b>.png", "x&amp;y.txt", "_x_ (2).md",
+	} {
+		root, dir := emptyRoot(t)
+		media := attachment(t, map[string]string{"uri": "/fixture/" + name})
+		write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", media), day(1))
+		var found searchOutput
+		connect(t, root).decode("search_sessions", map[string]any{"query": `"` + name + `"`}, &found)
+		if len(found.Sessions) != 1 || !strings.Contains(found.Sessions[0].Matches[0].Snippet, "["+name+"](") {
+			t.Errorf("%q: %+v", name, found)
+		}
+	}
+}
+
+// Every name of up to three of these pieces reads back from either link line.
+func TestShownNamesReadsBackEveryName(t *testing.T) {
+	pieces := []string{"a", "_", "*", "~", "`", "\\", "[", "]", "<", ">", "&", "amp;", "#91;", "(", ")", " ", "é", "lt;"}
+	var names []string
+	for _, a := range pieces {
+		for _, b := range pieces {
+			for _, c := range pieces {
+				names = append(names, "n"+a+b+c+".x")
+			}
+		}
+	}
+	for _, field := range []string{"uri", "sourceUri"} {
+		for _, name := range names {
+			media := attachment(t, map[string]string{field: "/fixture/" + name})
+			tr := transcript{steps: []json.RawMessage{json.RawMessage(media)}}
+			if text := shownNames(tr.rawMarkdown(0)); !strings.Contains(text, "** ["+name+"](") {
+				t.Fatalf("%s %q:\n%s", field, name, text)
+			}
+		}
+	}
+}
+
+// A name that reads as a token only once its escapes are gone stays hidden.
+func TestSearchDoesNotConfirmSecretAttachmentNames(t *testing.T) {
+	root, dir := emptyRoot(t)
+	// A location that encodes the underscore passes the redaction of the step.
+	media := attachment(t, map[string]string{"sourceUri": "file:///fixture/" + strings.Replace(fakeGH, "_", "%5F", 1)})
+	write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", media), day(1))
+	c := connect(t, root)
+	for _, query := range []string{fakeGH, fakeGH[:12]} {
+		var found searchOutput
+		c.decode("search_sessions", map[string]any{"query": query}, &found)
+		if len(found.Sessions) != 0 {
+			t.Errorf("%q: %+v", query, found)
+		}
+	}
+}
+
 // A copied or restored file is newer than the session in it.
 func TestSearchOrdersByActivity(t *testing.T) {
 	root, dir := emptyRoot(t)
