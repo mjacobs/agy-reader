@@ -472,7 +472,7 @@ def _fetch_trajectory(
         total_key = {
             "steps": "numTotalSteps",
             "generatorMetadata": "numTotalGeneratorMetadata",
-            "executorMetadatas": "numTotalExecutorMetadatas",
+            "executorMetadatas": "numTotalExecutorMetadata",
         }[field]
         total = int(resp.get(total_key, 0) or 0)
         items = list(traj.get(field) or [])
@@ -534,6 +534,19 @@ def _discover_cleanroom_cascades(temp_home: Path) -> list[str]:
     return sorted(p.stem for p in conv_dir.glob("*.db") if p.is_file())
 
 
+def _write_private_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fd = -1
+            fh.write(text)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
 def run_live_capture(
     out_dir: Path,
     *,
@@ -541,6 +554,7 @@ def run_live_capture(
     exercises: tuple[Exercise, ...] = DEFAULT_EXERCISES,
     agy_bin: str | None = None,
     timeout_override: int | None = None,
+    id_start: int = 1,
 ) -> dict[str, Any]:
     """Run scripted clean-room agy exercises and capture scrubbed full/default pairs."""
     agy = agy_bin or shutil.which("agy")
@@ -552,7 +566,8 @@ def run_live_capture(
         temp_home = root / "home"
         workspace = root / "workspace"
         raw_dir = keep_raw if keep_raw is not None else (root / "raw")
-        raw_dir.mkdir(parents=True, exist_ok=True)
+        raw_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(raw_dir, 0o700)
         create_synthetic_workspace(workspace)
 
         if not setup_cleanroom_home(temp_home, symlink_oauth=True):
@@ -629,15 +644,18 @@ def run_live_capture(
                 temp_home, [srv_log, default_log], srv_proc, timeout_s=25.0
             )
             base_url = f"http://127.0.0.1:{port}"
+            captured_slugs: set[str] = set()
             for cid in all_ids:
                 _post_json(base_url, "LoadTrajectory", {"cascadeId": cid}, csrf_token=csrf_token)
                 full = _fetch_trajectory(base_url, cid, full=True, csrf_token=csrf_token)
                 default = _fetch_trajectory(base_url, cid, full=False, csrf_token=csrf_token)
                 slug = id_to_slug.get(cid, f"live-{cid[:8]}")
+                captured_slugs.add(slug)
                 cdir = raw_dir / slug
-                cdir.mkdir(parents=True, exist_ok=True)
-                (cdir / "full.json").write_text(json.dumps(full, indent=1) + "\n", encoding="utf-8")
-                (cdir / "default.json").write_text(json.dumps(default, indent=1) + "\n", encoding="utf-8")
+                cdir.mkdir(parents=True, exist_ok=True, mode=0o700)
+                os.chmod(cdir, 0o700)
+                _write_private_text(cdir / "full.json", json.dumps(full, indent=1) + "\n")
+                _write_private_text(cdir / "default.json", json.dumps(default, indent=1) + "\n")
         finally:
             srv_proc.terminate()
             try:
@@ -649,8 +667,10 @@ def run_live_capture(
         scrub_summary = scrub_directory(
             raw_dir,
             out_dir,
+            id_start=id_start,
             workspace_paths=[str(workspace)],
             home_paths=[str(temp_home), str(root)],
+            only_slugs=captured_slugs,
         )
         return {
             "captured": len(all_ids),
@@ -874,7 +894,9 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
     manifest_path = corpus_dir / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     issues: list[str] = []
+    checked_files: set[Path] = set()
     issues.extend(check_privacy_json(manifest, label="manifest.json"))
+    checked_files.add(manifest_path.resolve())
     for case in manifest.get("cases", []):
         allow_syn = bool(case.get("syntheticSecrets"))
         slug = case.get("slug", "<unknown>")
@@ -886,6 +908,7 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
             if not rel:
                 continue
             fpath = corpus_dir / rel
+            checked_files.add(fpath.resolve())
             raw = fpath.read_text(encoding="utf-8")
             obj = json.loads(raw)
             issues.extend(
@@ -898,7 +921,9 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
                     )
         bin_rel = case.get("binaryFile")
         if bin_rel:
-            bin_text = (corpus_dir / bin_rel).read_bytes().decode("utf-8", errors="ignore")
+            bpath = corpus_dir / bin_rel
+            checked_files.add(bpath.resolve())
+            bin_text = bpath.read_bytes().decode("utf-8", errors="ignore")
             issues.extend(
                 check_privacy_text(
                     bin_text,
@@ -906,6 +931,13 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
                     label=bin_rel,
                 )
             )
+    # Also scan every unregistered file present under corpus_dir.
+    for extra in sorted(corpus_dir.rglob("*")):
+        if not extra.is_file() or extra.resolve() in checked_files:
+            continue
+        rel = extra.relative_to(corpus_dir).as_posix()
+        text = extra.read_bytes().decode("utf-8", errors="ignore")
+        issues.extend(check_privacy_text(text, allow_synthetic_secrets=False, label=rel))
     return issues
 
 
@@ -917,6 +949,7 @@ def scrub_directory(
     workspace_paths: list[str] | None = None,
     home_paths: list[str] | None = None,
     allow_synthetic_secrets: bool = False,
+    only_slugs: set[str] | None = None,
 ) -> dict[str, Any]:
     """Scrub all {full,default}.json pairs (or audit-sweep --save-full layout) into out_dir."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -946,6 +979,8 @@ def scrub_directory(
         for child in sorted(input_dir.iterdir()):
             if child.is_dir() and (child / "full.json").is_file() and (child / "default.json").is_file():
                 pairs.append((child.name, child / "full.json", child / "default.json"))
+    if only_slugs is not None:
+        pairs = [p for p in pairs if p[0] in only_slugs]
     if not pairs:
         raise RuntimeError(f"no full/default fixture pairs found under {input_dir}")
     scrubber = Scrubber(
@@ -959,18 +994,21 @@ def scrub_directory(
         full_obj = json.loads(full_p.read_text(encoding="utf-8"))
         def_obj = json.loads(def_p.read_text(encoding="utf-8"))
         s_full, s_def = scrubber.scrub_pair(full_obj, def_obj)
+        out_slug = scrubber.scrub_string(slug)
+        if UUID_RE.fullmatch(slug):
+            out_slug = scrubber.map_uuid(slug)
         issues = check_privacy_json(
-            s_full, allow_synthetic_secrets=allow_synthetic_secrets, label=f"{slug}/full.json"
+            s_full, allow_synthetic_secrets=allow_synthetic_secrets, label=f"{out_slug}/full.json"
         ) + check_privacy_json(
-            s_def, allow_synthetic_secrets=allow_synthetic_secrets, label=f"{slug}/default.json"
+            s_def, allow_synthetic_secrets=allow_synthetic_secrets, label=f"{out_slug}/default.json"
         )
         if issues:
-            raise RuntimeError(f"privacy gate refused scrubbed case {slug}:\n" + "\n".join(issues[:20]))
-        dst = out_dir / slug
+            raise RuntimeError(f"privacy gate refused scrubbed case {out_slug}:\n" + "\n".join(issues[:20]))
+        dst = out_dir / out_slug
         dst.mkdir(parents=True, exist_ok=True)
         (dst / "full.json").write_text(json.dumps(s_full, indent=1) + "\n", encoding="utf-8")
         (dst / "default.json").write_text(json.dumps(s_def, indent=1) + "\n", encoding="utf-8")
-        results.append({"slug": slug, "id": s_full.get("cascadeId", "")})
+        results.append({"slug": out_slug, "id": s_full.get("cascadeId", "")})
     return {"cases": results, "uuidCount": len(scrubber.uuid_map)}
 
 
@@ -1023,9 +1061,10 @@ def main(argv: list[str] | None = None) -> int:
         keep_raw=args.keep_raw,
         exercises=selected,
         timeout_override=args.timeout,
+        id_start=args.id_start,
     )
     print(json.dumps(summary, indent=2))
-    return 0
+    return 0 if summary.get("captured", 0) > 0 else 1
 
 
 if __name__ == "__main__":

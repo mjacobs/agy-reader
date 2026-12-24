@@ -67,6 +67,8 @@ var (
 		{"sk-token", regexp.MustCompile(`\bsk-(?:ant-)?[A-Za-z0-9_-]{8,}`)},
 		{"aws-access-key", regexp.MustCompile(`\bAKIA[0-9A-Z_]{10,}`)},
 		{"google-api-key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{12,}`)},
+		{"google-oauth-token", regexp.MustCompile(`\bya29\.[A-Za-z0-9_-]{16,}`)},
+		{"google-client-secret", regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{16,}`)},
 		{"slack-token", regexp.MustCompile(`\bxox[a-zA-Z]-[A-Za-z0-9_-]{8,}`)},
 		{"private-key", regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)|-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`)},
 		{"jwt", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}`)},
@@ -253,6 +255,8 @@ func TestPrivacyScannerRules(t *testing.T) {
 		{"private ip in binary", "a.db", "\x00\xffconnect to 192.168.1.20\x00", false, true},
 		{"real email in binary", "a.db", "\x00\xffperson@company.io\x00", false, true},
 		{"orphaned pem end marker", "a.json", "body\n-----END PRIVATE KEY-----", false, true},
+		{"google oauth token", "a.json", `{"t":"ya29.` + strings.Repeat("a", 24) + `"}`, true, true},
+		{"google client secret", "a.json", `{"t":"GOCSPX-` + strings.Repeat("b", 20) + `"}`, true, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
