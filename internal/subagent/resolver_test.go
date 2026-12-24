@@ -115,6 +115,33 @@ func TestResolverSkipsUnparseableSidecar(t *testing.T) {
 	}
 }
 
+// A sidecar that does not decode in full is reported and left alone, even when
+// the damaged field has nothing to do with parent links.
+func TestBackfillLeavesUnreadableChildUntouched(t *testing.T) {
+	dir := t.TempDir()
+	writeSidecar(t, dir, rootID, "", "", "2026-01-01T00:00:00Z")
+	path := filepath.Join(dir, childID+".trajectory.json")
+	body := `{"cascadeId":"` + childID + `","metadata":{"parentConversationId":"` + rootID +
+		`"},"steps":[{"type":"CORTEX_STEP_TYPE_RUN_COMMAND","runCommand":{"exitCode":"0"}}]}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := subagent.Backfill(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Stamped != 0 || !hasDiagnostic(report, childID, subagent.DiagnosticUnreadable) {
+		t.Fatalf("report = %+v, want the child reported unreadable and unstamped", report)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != body {
+		t.Fatalf("unreadable sidecar was rewritten:\n%s", after)
+	}
+}
+
 func TestResolverNilSafe(t *testing.T) {
 	var r *subagent.Resolver
 	if got := r.Children(rootID); got != nil {

@@ -11,13 +11,12 @@
 package subagent
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -64,8 +63,6 @@ const (
 	sourceWorkflow   = "sourceMetadata.tool"
 )
 
-var uuidInTextRe = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
-
 // Diagnostic is one deterministic, non-fatal relationship finding.
 type Diagnostic struct {
 	CascadeID string
@@ -88,7 +85,7 @@ type BackfillReport struct {
 type corpusEntry struct {
 	path string
 	name string
-	traj *daemon.Trajectory
+	ev   *cache.ParentEvidence
 }
 
 // BackfillOptions controls the explicit historical repair operation.
@@ -146,14 +143,14 @@ func backfill(root *os.Root, dir string, logw io.Writer, opts BackfillOptions) (
 	entries := map[string]*corpusEntry{}
 	for i, path := range paths {
 		var (
-			traj *daemon.Trajectory
+			ev   *cache.ParentEvidence
 			name string
 		)
 		if root != nil {
 			name = names[i]
-			traj, err = cache.ReadIn(root, name)
+			ev, err = cache.ReadParentEvidenceIn(root, name)
 		} else {
-			traj, err = cache.Read(path)
+			ev, err = cache.ReadParentEvidence(path)
 		}
 		if err != nil {
 			report.Diagnostics = append(report.Diagnostics, Diagnostic{
@@ -162,11 +159,11 @@ func backfill(root *os.Root, dir string, logw io.Writer, opts BackfillOptions) (
 			})
 			continue
 		}
-		cascadeID := daemon.CanonicalCascadeID(traj.CascadeID)
+		cascadeID := ev.CascadeID
 		if cascadeID == "" {
 			report.Diagnostics = append(report.Diagnostics, Diagnostic{
-				CascadeID: traj.CascadeID, Kind: DiagnosticInvalidCascade,
-				Message: fmt.Sprintf("sidecar %s has invalid cascadeId %q", path, traj.CascadeID),
+				CascadeID: ev.RawCascadeID, Kind: DiagnosticInvalidCascade,
+				Message: fmt.Sprintf("sidecar %s has invalid cascadeId %q", path, ev.RawCascadeID),
 			})
 			continue
 		}
@@ -177,19 +174,19 @@ func backfill(root *os.Root, dir string, logw io.Writer, opts BackfillOptions) (
 			})
 			continue
 		}
-		entries[cascadeID] = &corpusEntry{path: path, name: name, traj: traj}
+		entries[cascadeID] = &corpusEntry{path: path, name: name, ev: ev}
 	}
 
 	// child -> source -> candidate parent set
 	evidence := map[string]map[string]map[string]bool{}
 	for child, entry := range entries {
-		if entry.traj.AgyReader != nil && entry.traj.AgyReader.ParentCascadeID != "" && entry.traj.StampedParentCascadeID() == "" {
+		if entry.ev.RawParentStamp != "" && entry.ev.StampedParent == "" {
 			report.Diagnostics = append(report.Diagnostics, Diagnostic{
 				CascadeID: child, Kind: DiagnosticInvalidStamp,
-				Message: fmt.Sprintf("invalid agyReader.parentCascadeId %q", entry.traj.AgyReader.ParentCascadeID),
+				Message: fmt.Sprintf("invalid agyReader.parentCascadeId %q", entry.ev.RawParentStamp),
 			})
 		}
-		for _, parent := range entry.traj.AgentPathParentCascadeIDs() {
+		for _, parent := range entry.ev.AgentPathParents {
 			addEvidence(evidence, child, sourceAgentPath, parent)
 		}
 	}
@@ -212,7 +209,7 @@ func backfill(root *os.Root, dir string, logw io.Writer, opts BackfillOptions) (
 	parents := map[string]string{}
 	for _, child := range ids {
 		entry := entries[child]
-		stamped := entry.traj.StampedParentCascadeID()
+		stamped := entry.ev.StampedParent
 		candidates := allCandidates(evidence[child])
 		if stamped != "" && !opts.Repair {
 			parents[child] = stamped
@@ -234,7 +231,7 @@ func backfill(root *os.Root, dir string, logw io.Writer, opts BackfillOptions) (
 	cycles := cyclicNodes(parents)
 	for _, child := range ids {
 		entry := entries[child]
-		stamped := entry.traj.StampedParentCascadeID()
+		stamped := entry.ev.StampedParent
 		parent := parents[child]
 		if cycles[child] {
 			report.Diagnostics = append(report.Diagnostics, Diagnostic{
@@ -420,105 +417,48 @@ func formatEvidence(bySource map[string]map[string]bool) string {
 // matching unrelated cascades later in the session.
 func collectInvocationEvidence(entries map[string]*corpusEntry, evidence map[string]map[string]map[string]bool) {
 	for parent, entry := range entries {
-		pendingPrompts := map[string]bool{}
-		for _, step := range entry.traj.Steps {
-			if step.PlannerResponse == nil {
-				continue
-			}
-
-			resultText := step.PlannerResponse.ReplyText()
-			for _, child := range uuidInTextRe.FindAllString(resultText, -1) {
-				child = daemon.CanonicalCascadeID(child)
-				childEntry := entries[child]
-				if childEntry == nil || child == parent {
+		for _, inv := range entry.ev.Invocations {
+			for _, child := range inv.ChildIDs {
+				if child == parent {
 					continue
 				}
-				prompt := firstUserPrompt(childEntry.traj)
-				if prompt != "" && pendingPrompts[prompt] {
+				childEntry := entries[child]
+				if childEntry == nil || childEntry.ev.FirstUserPrompt == "" {
+					continue
+				}
+				if slices.Contains(inv.Prompts, childEntry.ev.FirstUserPrompt) {
 					addEvidence(evidence, child, sourceInvocation, parent)
 				}
 			}
-
-			clear(pendingPrompts)
-			for _, call := range step.PlannerResponse.ToolCalls {
-				if !isInvokeTool(call.Name) {
-					continue
-				}
-				for _, prompt := range invocationPrompts(call.ArgumentsJSON) {
-					pendingPrompts[prompt] = true
-				}
-			}
 		}
 	}
-}
-
-func isInvokeTool(name string) bool {
-	normalized := strings.ToLower(strings.TrimSpace(name))
-	return normalized == "invoke_subagent" || normalized == "spawnagents" || normalized == "spawn_agents"
-}
-
-func invocationPrompts(argumentsJSON string) []string {
-	var args struct {
-		Subagents []struct {
-			Prompt string `json:"prompt"`
-		} `json:"subagents"`
-	}
-	if json.Unmarshal([]byte(argumentsJSON), &args) != nil {
-		return nil
-	}
-	out := make([]string, 0, len(args.Subagents))
-	for _, child := range args.Subagents {
-		if prompt := strings.TrimSpace(child.Prompt); prompt != "" {
-			out = append(out, prompt)
-		}
-	}
-	return out
-}
-
-func firstUserPrompt(t *daemon.Trajectory) string {
-	if t == nil {
-		return ""
-	}
-	for _, step := range t.Steps {
-		if step.UserInput != nil {
-			if prompt := strings.TrimSpace(step.UserInput.UserResponse); prompt != "" {
-				return prompt
-			}
-		}
-	}
-	return ""
 }
 
 // collectNativeEvidence reads daemon-owned directional relationships. Message
 // delivery proves communication, never ancestry, and is deliberately ignored.
 func collectNativeEvidence(entries map[string]*corpusEntry, evidence map[string]map[string]map[string]bool) {
 	for id, entry := range entries {
-		if parent := entries[entry.traj.WorkflowParentCascadeID()]; parent != nil {
-			if _, ok := entry.traj.WorkflowStep(parent.traj); ok {
-				addEvidence(evidence, id, sourceWorkflow, parent.traj.CascadeID)
+		if origin := entry.ev.WorkflowOrigin; origin != nil {
+			if parent := entries[origin.ParentCascadeID]; parent != nil && hasMatchingWorkflowStep(parent.ev.WorkflowSteps, origin) {
+				addEvidence(evidence, id, sourceWorkflow, parent.ev.CascadeID)
 			}
 		}
-		var parent string
-		if json.Unmarshal(entry.traj.Metadata.ParentConversationID, &parent) == nil {
-			addEvidence(evidence, id, sourceParent, parent)
+		if entry.ev.NativeParent != "" {
+			addEvidence(evidence, id, sourceParent, entry.ev.NativeParent)
 		}
-		for _, step := range entry.traj.Steps {
-			if step.Type != "CORTEX_STEP_TYPE_INVOKE_SUBAGENT" {
-				continue
-			}
-			var invocation struct {
-				Results []struct {
-					ConversationID string `json:"conversationId"`
-				} `json:"results"`
-			}
-			if json.Unmarshal(step.InvokeSubagent, &invocation) != nil {
-				continue
-			}
-			for _, result := range invocation.Results {
-				addEvidence(evidence, result.ConversationID, sourceResults, id)
-			}
+		for _, childID := range entry.ev.InvokeSubagentResults {
+			addEvidence(evidence, childID, sourceResults, id)
 		}
 	}
+}
+
+func hasMatchingWorkflowStep(steps []cache.WorkflowStep, origin *cache.WorkflowOrigin) bool {
+	for _, ws := range steps {
+		if ws.StepIndex == origin.StepIndex && ws.ToolCall == origin.ToolCall {
+			return true
+		}
+	}
+	return false
 }
 
 // cyclicNodes finds cycle members in a child->parent graph in linear time.

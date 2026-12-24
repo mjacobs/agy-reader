@@ -524,6 +524,16 @@ func readFrom(src sidecarTarget) (*daemon.Trajectory, error) {
 	if err != nil {
 		return nil, err
 	}
+	t, err := decodeSidecar(data)
+	if err != nil {
+		return nil, err
+	}
+	t.RawJSON = append(json.RawMessage(nil), data...)
+	t.FromCache = true
+	return t, nil
+}
+
+func decodeSidecar(data []byte) (*daemon.Trajectory, error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, fmt.Errorf("unmarshal sidecar: expected JSON object")
@@ -532,8 +542,6 @@ func readFrom(src sidecarTarget) (*daemon.Trajectory, error) {
 	if err := json.Unmarshal(data, &t); err != nil {
 		return nil, fmt.Errorf("unmarshal sidecar: %w", err)
 	}
-	t.RawJSON = append(json.RawMessage(nil), data...)
-	t.FromCache = true
 	return &t, nil
 }
 
