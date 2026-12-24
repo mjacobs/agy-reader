@@ -81,12 +81,12 @@ CLI, or agent-harness dependency.
 **Download a binary.** Each
 [release](https://github.com/mjacobs/agy-reader/releases/latest) has archives
 for Linux and macOS on x86-64 and ARM64, with a `checksums.txt`. An archive
-holds the binary, the license and the notices of the libraries built into it,
-and after v0.1.0 also the optional [MCP server](#mcp-server); the documentation
-stays in this repository:
+holds the binary, the optional [MCP server](#mcp-server), the license and the
+notices of the libraries built into them; the documentation stays in this
+repository:
 
 ```bash
-tar -xzf agy-reader_v0.1.0_linux_amd64.tar.gz agy-reader
+tar -xzf agy-reader_v0.2.0_linux_amd64.tar.gz agy-reader
 mkdir -p ~/.local/bin
 install -m 755 agy-reader ~/.local/bin/
 ~/.local/bin/agy-reader --version
@@ -238,7 +238,7 @@ the watcher to keep them current. Details: [Token usage](docs/usage.md).
 
 `agy-reader-mcp` lets Claude Code, opencode and other MCP clients search and
 read your saved sessions. It is a separate binary that talks over stdin and
-stdout. Release archives after v0.1.0 hold it next to `agy-reader`. Extract and
+stdout. Release archives from v0.2.0 on hold it next to `agy-reader`. Extract and
 install it the same way, with `~/.local/bin` on your `PATH`:
 
 ```bash
@@ -247,8 +247,8 @@ install -m 755 agy-reader-mcp ~/.local/bin/
 ```
 
 The macOS quarantine note under [Install](#install) applies to it too. In a
-checkout, `make install` installs both programs. With Go, a release after
-v0.1.0 also installs with
+checkout, `make install` installs both programs. With Go, it also
+installs with
 `go install github.com/mjacobs/agy-reader/cmd/agy-reader-mcp@latest`.
 
 Add it to Claude Code for all your projects:
