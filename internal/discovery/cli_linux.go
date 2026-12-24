@@ -96,7 +96,8 @@ func cliEndpointsFromProc(proc, root, wantedURL string) []Connection {
 			continue
 		}
 		acp := acpServerProcess(cmdline)
-		if !acp && filepath.Base(strings.SplitN(string(cmdline), "\x00", 2)[0]) != "agy" {
+		agy := filepath.Base(strings.SplitN(string(cmdline), "\x00", 2)[0]) == "agy"
+		if !acp && !agy {
 			continue
 		}
 		fds, err := os.ReadDir(filepath.Join(dir, "fd"))
@@ -113,10 +114,10 @@ func cliEndpointsFromProc(proc, root, wantedURL string) []Connection {
 			if strings.HasPrefix(target, "socket:[") {
 				sockets[strings.TrimSuffix(strings.TrimPrefix(target, "socket:["), "]")] = true
 			}
-			if acp {
-				if isACPServerLog(root, target) {
-					logPath = target
-				}
+			if acp && isACPServerLog(root, target) {
+				logPath = target
+			} else if !agy {
+				continue
 			} else if target == filepath.Join(root, "cli.log") ||
 				(filepath.Dir(target) == filepath.Join(root, "log") && strings.HasPrefix(filepath.Base(target), "cli-") && strings.HasSuffix(target, ".log")) {
 				logPath = target

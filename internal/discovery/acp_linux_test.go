@@ -115,6 +115,25 @@ func TestACPEndpointFindsServerLaunchedAsAgy(t *testing.T) {
 	}
 }
 
+// --log-file can give an `agy acp` server a regular CLI log name.
+func TestACPEndpointFindsAgyServerWithCLILogName(t *testing.T) {
+	proc, root := acpProcFixture(t)
+	logPath := filepath.Join(root, "log/cli-acp.log")
+	if err := os.Rename(filepath.Join(root, "log/acp-server-20260102_000000-300.log"), logPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(proc, "300/fd/2")); err != nil {
+		t.Fatal(err)
+	}
+	procLink(t, filepath.Join(proc, "300/fd/2"), logPath)
+	procFile(t, filepath.Join(proc, "300/cmdline"), "/opt/fixture/agy\x00acp\x00--log-file\x00"+logPath+"\x00")
+	procLink(t, filepath.Join(proc, "301/ns/net"), "net:[42]")
+	procFile(t, filepath.Join(proc, "301/environ"), "ANTIGRAVITY_LS_ADDRESS=localhost:41111\x00ANTIGRAVITY_CSRF_TOKEN=fixture-token\x00ANTIGRAVITY_LS_VERSION=cli-1.6.4\x00")
+	if base, token := cliEndpointFromProc(proc, root, ""); base != "http://127.0.0.1:41111" || token != "fixture-token" {
+		t.Fatalf("got %q with token %v, want the HTTP listener with the tool's token", base, token != "")
+	}
+}
+
 // An agy that is not an ACP server is never matched through an ACP server log,
 // so the CLI and ACP ownership rules stay separate.
 func TestAgyProcessIgnoresACPServerLog(t *testing.T) {
