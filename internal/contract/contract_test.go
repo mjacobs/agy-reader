@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/mjacobs/agy-reader/internal/contract"
@@ -193,5 +194,33 @@ func TestValidateFiles(t *testing.T) {
 func TestEmptyDaemonSessionOmitsSteps(t *testing.T) {
 	if err := contract.ValidateBytes([]byte(`{"cascadeId":"22222222-2222-2222-2222-222222222222"}`)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestValidateBytesConcurrent(t *testing.T) {
+	valid := []byte(`{"cascadeId":"22222222-2222-2222-2222-222222222222","steps":[]}`)
+	invalid := []byte(`{"cascadeId":"not-a-uuid","steps":[]}`)
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 32)
+	for i := range 16 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if i%2 == 0 {
+				if err := contract.ValidateBytes(valid); err != nil {
+					errs <- err
+				}
+				return
+			}
+			if err := contract.ValidateBytes(invalid); err == nil {
+				errs <- os.ErrInvalid
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent ValidateBytes failure: %v", err)
 	}
 }
