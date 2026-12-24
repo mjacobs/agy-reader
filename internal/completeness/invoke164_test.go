@@ -76,8 +76,12 @@ func TestRejectedReadOption164(t *testing.T) {
 	step["error"] = map[string]string{"shortError": msg, "fullError": msg}
 	text := desktopTrajectory236(t, step)
 	requireOfflineMatchesRPC(t, snapshot1216(t, text), text, text)
-	ran := replace1216(t, text, `"status":"CORTEX_STEP_STATUS_INVALID"`, `"status":"CORTEX_STEP_STATUS_ERROR"`)
-	require1216(t, snapshot1216(t, ran), ran, ran, Unknown)
+	// A read that ran and failed keeps the type check.
+	step, _ = desktopTool236(t, "read_file", "ERROR", map[string]any{"Path": "/fixture/a.mp4", "VideoOptions": "first second"}, "PENDING", "RUNNING", "ERROR")
+	step["error"] = map[string]string{"shortError": msg, "fullError": msg}
+	ran := desktopTrajectory236(t, step)
+	view := desktopPresentation236(t, step, "VIEW_FILE", "viewFile", map[string]any{"absolutePathUri": "file:///fixture/a.mp4"})
+	require1216(t, snapshot1216(t, ran), ran, view, Unknown)
 	for _, change := range [][2]string{
 		{`"shortError":"invalid arguments:\n- additional properties 'VideoOptions'`, `"shortError":"invalid arguments:\n- additional properties 'AudioOptions'`},
 		{`"VideoOptions":"{`, `"AudioOptions":"{`},
