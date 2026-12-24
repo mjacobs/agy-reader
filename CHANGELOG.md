@@ -12,6 +12,15 @@
   writes to a terminal. Piped output keeps its format; `--titles` adds the two
   columns there, and `--titles=false` turns them off.
 
+### Changed
+
+- Watch mode needs far less memory. After each sync it checks which conversation
+  started which, and it used to hold every transcript in the store in memory to
+  do so. It now reads them one at a time, and on Linux and macOS it skips those
+  that have not changed. Checking a saved conversation against its database also
+  takes about half the CPU time, and finding a conversation by id no longer opens
+  every other database.
+
 ### Fixed
 
 - T3 Code conversations sync again with agy 1.6.0 and later on Linux. That agy
