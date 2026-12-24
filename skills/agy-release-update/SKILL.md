@@ -175,8 +175,8 @@ every other conversation, give counts, tool names and reasons, never its text,
 ID or path. Read each file before attaching it. Then list them for the review:
 
 ```sh
-python3 scripts/review_evidence.py manifest "$evidence"
-wu review branch --writer <author family> --evidence-manifest "$evidence/manifest.json"
+python3 scripts/review_evidence.py manifest "$evidence" &&
+  wu review branch --writer <author family> --evidence-manifest "$evidence/manifest.json"
 ```
 
 The first command refuses files that name this home folder or a conversation ID,

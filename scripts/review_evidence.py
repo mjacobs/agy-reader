@@ -34,8 +34,11 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,94}\.(?:json|md|txt|csv)")
 
 
 def home_pattern():
-    parts = (re.escape(part) for part in str(pathlib.Path.home()).split("/"))
-    return re.compile("(?:/|%2[Ff])".join(parts))
+    """Match the home folder with any of its characters percent-encoded."""
+    def either(char):
+        encoded = "".join(f"%{byte:02x}" for byte in char.encode())
+        return f"(?:{re.escape(char)}|(?i:{encoded}))"
+    return re.compile("".join(map(either, str(pathlib.Path.home()))))
 
 
 def shown_input(step):
@@ -65,7 +68,7 @@ def calls(paths):
         lines.append(f"conversation {number}: {len(steps)} steps")
         for index, step in enumerate(steps):
             row = [str(index), step["type"].removeprefix("CORTEX_STEP_TYPE_"),
-                   step["status"].removeprefix("CORTEX_STEP_STATUS_")]
+                   step.get("status", "no saved status").removeprefix("CORTEX_STEP_STATUS_")]
             call = (step.get("metadata") or {}).get("toolCall")
             if call:
                 row += [call["name"], call.get("argumentsJson", "")]
@@ -76,6 +79,9 @@ def calls(paths):
                 for asked in (step.get("plannerResponse") or {}).get("toolCalls", []):
                     if not asked.get("id") or asked["id"] not in ran:
                         row += ["asked for", asked["name"], asked.get("argumentsJson", "")]
+            inner = (step.get("mcpTool") or {}).get("toolCall")
+            if inner:
+                row += [step["mcpTool"].get("serverName", ""), inner.get("name", ""), inner.get("argumentsJson", "")]
             if "userInput" in step:
                 row.append(json.dumps(step["userInput"].get("userResponse", ""), ensure_ascii=False))
             lines.append("  " + clean(" | ".join(row), ids).replace("\n", " "))
@@ -99,6 +105,8 @@ def manifest(directory):
         if UUID.search(text):
             raise ValueError(f"{path.name}: holds a conversation ID")
         files.append({"name": path.name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+    if len({file["name"].lower() for file in files}) != len(files):
+        raise ValueError("two files whose names differ only in capital letters")
     if not files:
         raise ValueError("no evidence files")
     listing = json.dumps({"format": FORMAT, "files": files}, indent=1) + "\n"
