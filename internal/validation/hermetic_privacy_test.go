@@ -142,11 +142,7 @@ func privacyScanBytes(path string, data []byte, allowSyntheticSecrets bool) []st
 			if allowSyntheticSecrets && bytes.Contains(m, []byte(privacySyntheticMarker)) {
 				continue
 			}
-			preview := string(m)
-			if len(preview) > 48 {
-				preview = preview[:48] + "..."
-			}
-			findings = append(findings, fmt.Sprintf("credential pattern (%s): %s", rule.name, preview))
+			findings = append(findings, fmt.Sprintf("credential pattern (%s) matched (%d bytes)", rule.name, len(m)))
 		}
 	}
 
@@ -266,6 +262,13 @@ func TestPrivacyScannerRules(t *testing.T) {
 			}
 			if !tc.wantHit && len(got) > 0 {
 				t.Fatalf("unexpected finding(s) for %q: %v", tc.data, got)
+			}
+			if tc.wantHit && (strings.Contains(tc.name, "google ") || strings.Contains(tc.name, "real token")) {
+				for _, f := range got {
+					if strings.Contains(f, "ya29.") || strings.Contains(f, "GOCSPX-") || strings.Contains(f, "ghp_") {
+						t.Fatalf("credential finding leaked matched secret value: %q", f)
+					}
+				}
 			}
 		})
 	}

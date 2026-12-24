@@ -158,6 +158,32 @@ class TestScrubber(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 cpc.scrub_directory(empty, Path(td) / "empty-out")
 
+            # Colliding scrubbed folder names must keep both cases without overwriting.
+            coll = Path(td) / "coll"
+            for ip, cid_i in (("10.0.0.1", "11111111-2222-4333-8444-555555555555"), ("10.0.0.2", "22222222-3333-4444-8555-666666666666")):
+                d = coll / f"case-{ip}"
+                d.mkdir(parents=True)
+                obj = json.dumps({"cascadeId": cid_i})
+                (d / "full.json").write_text(obj, encoding="utf-8")
+                (d / "default.json").write_text(obj, encoding="utf-8")
+            coll_out = Path(td) / "coll-out"
+            coll_sum = cpc.scrub_directory(coll, coll_out, id_start=0x30)
+            slugs = [c["slug"] for c in coll_sum["cases"]]
+            self.assertEqual(slugs, ["case-192.0.2.1", "case-192.0.2.1-2"])
+            id1 = json.loads((coll_out / slugs[0] / "full.json").read_text(encoding="utf-8"))["cascadeId"]
+            id2 = json.loads((coll_out / slugs[1] / "full.json").read_text(encoding="utf-8"))["cascadeId"]
+            self.assertNotEqual(id1, id2)
+
+    def test_live_capture_preserves_existing_keep_raw_mode_on_missing_token(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            shared = Path(td) / "shared"
+            shared.mkdir(mode=0o750)
+            os.chmod(shared, 0o750)
+            with mock.patch.object(cpc, "setup_cleanroom_home", return_value=False):
+                with self.assertRaises(RuntimeError):
+                    cpc.run_live_capture(Path(td) / "out", keep_raw=shared, agy_bin="/bin/true")
+            self.assertEqual(shared.stat().st_mode & 0o777, 0o750)
+
     def test_scrub_removes_entire_multiline_pem_block(self) -> None:
         pem = (
             "prefix\n"
