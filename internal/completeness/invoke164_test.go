@@ -76,6 +76,8 @@ func TestRejectedReadOption164(t *testing.T) {
 	step["error"] = map[string]string{"shortError": msg, "fullError": msg}
 	text := desktopTrajectory236(t, step)
 	requireOfflineMatchesRPC(t, snapshot1216(t, text), text, text)
+	ran := replace1216(t, text, `"status":"CORTEX_STEP_STATUS_INVALID"`, `"status":"CORTEX_STEP_STATUS_ERROR"`)
+	require1216(t, snapshot1216(t, ran), ran, ran, Unknown)
 	for _, change := range [][2]string{
 		{`"shortError":"invalid arguments:\n- additional properties 'VideoOptions'`, `"shortError":"invalid arguments:\n- additional properties 'AudioOptions'`},
 		{`"VideoOptions":"{`, `"AudioOptions":"{`},
@@ -88,8 +90,8 @@ func TestRejectedReadOption164(t *testing.T) {
 	}
 }
 
-// agy 1.6.4 rejects a window that starts past the end of a clip or after its own
-// end. The second check runs before the read starts, so it saves no result.
+// agy 1.6.4 refuses a window that starts past the end of a clip, which saves
+// render information, or after its own end, which saves no result.
 func TestFailedMediaWindow164(t *testing.T) {
 	const path = "/fixture/a.wav"
 	for name, tc := range map[string]struct {

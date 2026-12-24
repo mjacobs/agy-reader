@@ -1065,7 +1065,9 @@ func retainedCallTyped(step protoreflect.Message) error {
 		}
 		// A call rejected because the tool has no such option keeps whatever
 		// the model sent, and nothing used it (qualifyRejectedOption164).
-		if !typed && !errorStartsWith(step, "invalid arguments:\n- additional properties '"+name+"' not allowed") {
+		rejected := statusName(step) == "CORTEX_STEP_STATUS_INVALID" && strings.HasSuffix(name, "Options") &&
+			errorStartsWith(step, "invalid arguments:\n- additional properties '"+name+"' not allowed")
+		if !typed && !rejected {
 			return errRetainedArgumentType
 		}
 	}
