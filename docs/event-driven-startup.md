@@ -137,6 +137,9 @@ journalctl --user -u agy-reader.service -f      # spins up, discovers daemon(s),
 
 ```bash
 systemctl --user disable --now agy-reader.path
+# If you enabled triggers for other stores, turn those off too:
+systemctl --user stop "agy-reader-store@*.path"
+systemctl --user disable agy-reader-store@.path      # disables every instance
 # Drop --watch-idle-timeout from the ExecStart (or set it to 0), re-add
 # [Install] WantedBy=default.target, then:
 systemctl --user daemon-reload
@@ -162,8 +165,11 @@ for store in ~/.t3/userdata/providers/antigravity/*/antigravity-acp; do
 done
 ```
 
-Run the loop again after adding another Antigravity account in T3 Code, which
-creates another store. The trigger only starts the service. The watcher still
+Adding another Antigravity account in T3 Code creates another store. Run the loop
+again, then `systemctl --user try-restart agy-reader.service`: a watcher that is
+already running looks for stores only when it starts.
+
+The trigger only starts the service. The watcher still
 decides which stores to sync, and without `--root` those are the CLI, IDE and T3
 Code stores. For a store anywhere else, add `--root` for it, and for each default
 store you want to keep, to the service's `ExecStart`.
