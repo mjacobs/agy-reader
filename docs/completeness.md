@@ -2688,10 +2688,19 @@ foreground command with a `NotificationTimeoutSeconds` may carry `IsDaemon` fals
 complete skill read without line numbers may end its header with
 `disable-slash-command: true`, as timestamped reads already could.
 
-`skillfrontmatter164` extends `SKILL.md` frontmatter metadata derivation to
-bounded Agent Skills headers carrying optional standard fields (`allowed-tools`,
-`version`, `author`, `license`, `compatibility`, `disable-slash-command: true`,
-and nested `metadata:` blocks), single- or multi-line folded `>-` and `>`
-descriptions, and complete frontmatter blocks within partial reads. Only `name`
-and `description` populate `viewFile.skillMetadata`; unrecognized keys stay
-unqualified.
+`skillfrontmatter164` derives the skill name and description from more `SKILL.md`
+headers, in complete and cut reads, with or without line numbers. The name must be
+plain and come before the description.
+
+- Other keys may be present: `allowed-tools`, `version`, `author`, `license` and
+  `compatibility` with a single-line value, `disable-slash-command: true`, and a
+  `metadata:` mapping indented by two spaces per level.
+- A `>-` or `>` description may have one line or more. A cut read may also have a plain
+  description.
+- A `>` or `|` description keeps its final line break when another key follows it, and
+  loses it when it is the last key.
+
+The other keys stay in the read's text only. An isolated `agy` 1.6.4 given synthetic reads
+showed these values. It showed no metadata for a header that is not valid YAML, repeats a
+key, or has a `metadata:` value other than a mapping, and the reader derives none either.
+`agy` also accepts unknown keys, which the reader still refuses.

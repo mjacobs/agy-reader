@@ -336,9 +336,14 @@ func TestSkillSlashFlag164(t *testing.T) {
 		shown := replace1216(t, old, `"isSkillFile":true,`, `"isSkillFile":true,"skillMetadata":`+string(meta)+`,`)
 		require1216(t, snapshot1216(t, raw), raw, shown, Incomplete)
 	}
-	// Numbered lines came from older versions, which were not seen showing it.
-	if _, ok := skillFrontmatter150("Showing lines 1-7 of 7\n1: ---\n2: name: sample\n3: description: >-\n4:   First line.\n5:   Second line.\n6: disable-slash-command: true\n7: ---"); ok {
-		t.Fatal("accepted the flag in a numbered read")
+	// agy 1.6.4 shows it for a numbered read too, which only the later
+	// skillfrontmatter164 rule accepts.
+	numbered := "Showing lines 1-7 of 7\n1: ---\n2: name: sample\n3: description: >-\n4:   First line.\n5:   Second line.\n6: disable-slash-command: true\n7: ---"
+	if _, used, ok := skillFrontmatter(numbered, skillNewest); !ok || used != skillFrontmatter164 {
+		t.Fatal("numbered read with the flag", ok, used)
+	}
+	if _, _, ok := skillFrontmatter(numbered, skillSlashFlag164); ok {
+		t.Fatal("the unnumbered rule accepted the flag in a numbered read")
 	}
 	if _, used, ok := skillFrontmatter(content, skillUnnumbered161); ok {
 		t.Fatal("an earlier rule accepted the flag", used)

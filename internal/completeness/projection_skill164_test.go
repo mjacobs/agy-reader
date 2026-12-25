@@ -47,6 +47,18 @@ func TestAgentSkillsFrontmatter164(t *testing.T) {
 			partial + "\n1: ---\n2: name: sample\n3: description: Short text.\n4: version: 1.2.3\n5: license: MIT\n6: compatibility: Any AI coding assistant\n7: metadata:\n8:   author: Alice\n9:   spec: \"1.0\"\n10: ---\n11: # Sample",
 			"Short text.",
 		},
+		"folded clip before another key": {
+			"Showing lines 1-9 of 10\n---\nname: sample\ndescription: >\n  First line\n  second line.\nlicense: MIT\n---\n# Sample",
+			"First line second line.\n",
+		},
+		"literal before another key": {
+			"Showing lines 1-9 of 10\n---\nname: sample\ndescription: |\n  First line\n  second line.\nlicense: MIT\n---\n# Sample",
+			"First line\nsecond line.\n",
+		},
+		"literal last": {
+			"Showing lines 1-9 of 10\n---\nname: sample\nlicense: MIT\ndescription: |\n  First line\n  second line.\n---\n# Sample",
+			"First line\nsecond line.",
+		},
 		"folded clip block": {
 			ts + "Showing lines 1-7 of 10\n1: ---\n2: name: sample\n3: description: >\n4:   First line\n5:   second line.\n6: ---\n7: # Sample",
 			"First line second line.",
@@ -69,6 +81,24 @@ func TestAgentSkillsFrontmatter164(t *testing.T) {
 				t.Fatal("accepted previous profile")
 			}
 		})
+	}
+
+	// agy 1.6.4 showed no metadata for a metadata block that is not a valid
+	// mapping, or for a repeated key.
+	for name, block := range map[string]string{
+		"second colon": "  a: b: c", "trailing colon": "  a: b:", "open list": "  a: [one",
+		"uneven indentation": "    a: b\n  c: d", "text": "  just words", "repeated key": "  a: b\n  a: c",
+		"list": "  - one", "nested under a value": "  a: b\n    c: d", "mapping in a list": "  a: [b: c]",
+	} {
+		t.Run("reject/metadata "+name, func(t *testing.T) {
+			if _, ok := skillFrontmatter150("Showing lines 1-8 of 8\n---\nname: sample\ndescription: text\nmetadata:\n" + block + "\n---\n# Sample"); ok {
+				t.Error("accepted")
+			}
+		})
+	}
+	const flag = "disable-slash-command: true\n"
+	if _, ok := skillFrontmatter150("Showing lines 1-9 of 9\n---\nname: sample\ndescription: >-\n  First.\n  Second.\n" + flag + flag + "---\n"); ok {
+		t.Error("accepted a repeated slash command flag")
 	}
 
 	for name, content := range map[string]string{

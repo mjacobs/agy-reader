@@ -174,6 +174,7 @@ func skillFrontmatter(content string, rules skillRules) (map[string]string, skil
 			return nil, used, false
 		}
 	}
+	header := body
 	// The captured swarm monitor skill adds this flag after its folded
 	// description. It stays in the saved content, outside the displayed name
 	// and description. Other extra frontmatter remains unqualified. agy 1.6.4
@@ -215,7 +216,7 @@ func skillFrontmatter(content string, rules skillRules) (map[string]string, skil
 		}
 	}
 	if !hinted && rules >= skillFrontmatter164 {
-		if values, ok := agentSkillFrontmatter164(body, partial); ok {
+		if values, ok := agentSkillFrontmatter164(header, partial); ok {
 			return values, max(used, skillFrontmatter164), true
 		}
 	}
@@ -266,10 +267,15 @@ func legacyBlockOrFlowSkill(body []string, partial, timestamped bool, rules skil
 // license, compatibility, disable-slash-command, and nested metadata blocks),
 // single- or multi-line folded description blocks (>- and >), and literal
 // description blocks (|). Only name and description contribute to skillMetadata.
+//
+// agy 1.6.4 parses the header as YAML without its final line break: a ">" or
+// "|" description keeps its own final line break only when another key follows.
+// A header that is not valid YAML, repeats a key or has metadata other than a
+// mapping shows no metadata at all.
 func agentSkillFrontmatter164(body []string, partial bool) (map[string]string, bool) {
 	seen := make(map[string]bool, len(body))
 	var name, description string
-	descKind := ""
+	descKind, descLast := "", false
 	for i := 0; i < len(body); {
 		line := body[i]
 		if line == "" || line[0] == ' ' || line[0] == '\t' {
@@ -309,7 +315,7 @@ func agentSkillFrontmatter164(body []string, partial bool) (map[string]string, b
 				if !ok {
 					return nil, false
 				}
-				description, descKind = parsed, val
+				description, descKind, descLast = parsed, val, i == len(body)
 			case "|":
 				if partial {
 					return nil, false
@@ -326,10 +332,10 @@ func agentSkillFrontmatter164(body []string, partial bool) (map[string]string, b
 				if !ok {
 					return nil, false
 				}
-				description, descKind = parsed, "|"
+				description, descKind, descLast = parsed, "|", i == len(body)
 			default:
 				if partial {
-					if !plainSkillScalar150(val) {
+					if !plainSkillScalar150(val) || strings.HasSuffix(val, ":") {
 						return nil, false
 					}
 					description, descKind = val, "plain"
@@ -359,12 +365,9 @@ func agentSkillFrontmatter164(body []string, partial bool) (map[string]string, b
 			}
 			start := i
 			for i < len(body) && strings.HasPrefix(body[i], "  ") {
-				if strings.TrimSpace(body[i]) == "" || strings.ContainsAny(body[i], "\r\t") {
-					return nil, false
-				}
 				i++
 			}
-			if i == start {
+			if !skillMetadataBlock164(body[start:i], "  ") {
 				return nil, false
 			}
 		default:
@@ -377,11 +380,66 @@ func agentSkillFrontmatter164(body []string, partial bool) (map[string]string, b
 	if seen["disable-slash-command"] && descKind == "|" {
 		return nil, false
 	}
+	if !descLast && (descKind == ">" || descKind == "|") {
+		description += "\n"
+	}
 	return map[string]string{"name": name, "description": description}, true
 }
 
+// skillMetadataBlock164 reports whether block is a mapping at the given indent,
+// each level two spaces deeper than its parent, without repeated keys. A value
+// is a single-line scalar, a one-line list of plain scalars or another mapping.
+func skillMetadataBlock164(block []string, indent string) bool {
+	seen := make(map[string]bool)
+	for i := 0; i < len(block); {
+		line, ok := strings.CutPrefix(block[i], indent)
+		if !ok {
+			return false
+		}
+		key, rest, ok := strings.Cut(line, ":")
+		if !ok || !plainSkillScalar150(key) || strings.ContainsAny(key, " \"'[]{},#") || seen[key] {
+			return false
+		}
+		seen[key] = true
+		i++
+		if rest == "" {
+			start := i
+			for i < len(block) && strings.HasPrefix(block[i], indent+"  ") {
+				i++
+			}
+			if i == start || !skillMetadataBlock164(block[start:i], indent+"  ") {
+				return false
+			}
+			continue
+		}
+		val, ok := strings.CutPrefix(rest, " ")
+		if !ok {
+			return false
+		}
+		if _, ok := singleLineSkillScalar164(val); !ok && !plainSkillList164(val) {
+			return false
+		}
+	}
+	return len(block) > 0
+}
+
+// plainSkillList164 reports whether s is a list such as "[one, two]".
+func plainSkillList164(s string) bool {
+	if len(s) < 2 || s[0] != '[' || s[len(s)-1] != ']' {
+		return false
+	}
+	for _, item := range strings.Split(s[1:len(s)-1], ", ") {
+		if !plainSkillScalar150(item) || strings.ContainsAny(item, "[]{},:") {
+			return false
+		}
+	}
+	return true
+}
+
+// singleLineSkillScalar164 also accepts single quotes, and refuses a plain
+// value that ends with a colon, which YAML reads as a key.
 func singleLineSkillScalar164(s string) (string, bool) {
-	if val, ok := flowSkillScalar150(s); ok {
+	if val, ok := flowSkillScalar150(s); ok && !strings.HasSuffix(s, ":") {
 		return val, true
 	}
 	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
