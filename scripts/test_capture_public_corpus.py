@@ -467,6 +467,24 @@ class TestCleanroomHelpers(unittest.TestCase):
                 linked = {p.name for p in (temp / ".gemini" / "antigravity-cli").iterdir()}
                 self.assertEqual(linked, present)
 
+    def test_live_capture_marks_an_ssh_session_only_for_the_unified_sign_in(self) -> None:
+        for name, marked in (("antigravity-oauth-token", False), ("antigravity-oauth-token-unified", True)):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as td:
+                store = Path(td) / "real" / ".gemini" / "antigravity-cli"
+                store.mkdir(parents=True)
+                (store / name).write_text("x", encoding="utf-8")
+                done = mock.Mock(returncode=1, stderr="")
+                with mock.patch.object(cpc.Path, "home", return_value=Path(td) / "real"), mock.patch.object(
+                    cpc.subprocess, "run", return_value=done
+                ) as run:
+                    cpc.run_live_capture(
+                        Path(td) / "out", exercises=cpc.DEFAULT_EXERCISES[:1], agy_bin="/bin/true"
+                    )
+                self.assertEqual("SSH_CONNECTION" in run.call_args.kwargs["env"], marked)
+
+    def test_scrub_replaces_session_number(self) -> None:
+        self.assertEqual(cpc.Scrubber().scrub_value({"sessionID": "-635560606"}), {"sessionID": "0"})
+
 
 if __name__ == "__main__":
     unittest.main()

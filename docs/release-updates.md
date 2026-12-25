@@ -120,14 +120,14 @@ If several are running, use `doctor` to confirm which one the reader found, or
 runs the old version.
 
 ```sh
-root="$HOME/.gemini/antigravity-cli"
+root="$HOME/.gemini/antigravity-cli"   # desktop app: "$HOME/.gemini/antigravity"
 "$work/baseline" --root "$root" doctor
 "$work/baseline" audit-sweep --root "$root" --out "$work/sweep-baseline"
 "$work/baseline" audit-qualify --root "$root" \
   --manifest "$work/sweep-baseline/manifest.json" ID...
 ```
 
-`doctor` warns that agy is newer than the reader, lists conversations as missing or
+`doctor` may warn that agy is newer than the reader. It lists conversations as missing or
 stale, and exits with 1 before their first sync. That is expected. The sweep
 reads every conversation in that store, so it can take a while with a long history.
 It writes no transcripts to the store, though agy can update the store as it loads
@@ -149,7 +149,8 @@ Then run the [format audit](format-audits.md#compare-and-record) without
 `--record`, with the same IDs separated by spaces:
 
 ```sh
-AGY_QUALIFY_SESSIONS="ID..." AGY_SIDECAR_CORPUS="$work/sweep-baseline/corpus" \
+ANTIGRAVITY_CLI_ROOT="$root" AGY_QUALIFY_SESSIONS="ID..." \
+  AGY_SIDECAR_CORPUS="$work/sweep-baseline/corpus" \
   skills/agy-format-audit/scripts/audit_format.sh --corpus-swept
 ```
 
