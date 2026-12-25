@@ -43,7 +43,8 @@ Install these first:
   If your shell cannot find `agy` afterwards, add `~/.local/bin` to your `PATH`.
 
 Start `agy` once and sign in. Over SSH it prints a link to open in a browser on
-another computer.
+another computer. A new sign-in also shows Google's terms and asks whether it may
+collect your interactions. Read that before you decide; the reader does not need it.
 
 Read the last qualified version in [`COMPATIBILITY.md`](../COMPATIBILITY.md) and
 its report in [`docs/compatibility/`](compatibility/). Then read every newer
@@ -88,6 +89,14 @@ Add a follow-up turn, a subagent, or an interactive action such as `/compact` wh
 the change needs one. Some data is saved only then: in agy 1.5.18, a subagent that
 had already finished gained new fields after compaction.
 
+You can also give the prompt with `agy -p "PROMPT"`, which saves a conversation
+and exits. It cannot ask for permission, so it refuses commands that you have not
+allowed. Allow only the ones you need, for that run only:
+
+```sh
+agy --settings '{"permissions":{"allow":["command(agy changelog)"]}}' -p "PROMPT"
+```
+
 Note each conversation's ID, including subagents. Agy's own summary is a lead, not
 proof. The saved conversation and the reader's output decide what happened.
 
@@ -98,9 +107,17 @@ the app and use its store, `~/.gemini/antigravity`, in the next step.
 
 ## 3. Check the conversations
 
-Keep the new agy running. If several are open, use `doctor` to confirm which one
-the reader found, or [select one](format-audits.md#prerequisites). A session
-started before the update still runs the old version.
+The reader needs a running agy that it can sign in to. An idle `agy` that you
+opened normally usually does not qualify. Use the pair from step 2, or start agy's
+background server, which works after `agy -p` too:
+
+```sh
+AGY_ENABLE_SHARED_SERVER=1 agy server start
+```
+
+If several are running, use `doctor` to confirm which one the reader found, or
+[select one](format-audits.md#prerequisites). One started before the update still
+runs the old version.
 
 ```sh
 root="$HOME/.gemini/antigravity-cli"
@@ -110,7 +127,8 @@ root="$HOME/.gemini/antigravity-cli"
   --manifest "$work/sweep-baseline/manifest.json" ID...
 ```
 
-`doctor` warns that agy is newer than the reader. That is expected. The sweep
+`doctor` warns that agy is newer than the reader, lists conversations as missing or
+stale, and exits with 1 before their first sync. That is expected. The sweep
 reads every conversation in that store, so it can take a while with a long history.
 It writes no transcripts to the store, though agy can update the store as it loads
 conversations. `failures=0` in its summary means that they were fetched and
@@ -128,8 +146,17 @@ the marker and the tool results you expect:
 ```
 
 Then run the [format audit](format-audits.md#compare-and-record) without
-`--record`. It compares the database and transcript structure with the last
-release and prints a record that you can quote.
+`--record`, with the same IDs separated by spaces:
+
+```sh
+AGY_QUALIFY_SESSIONS="ID..." AGY_SIDECAR_CORPUS="$work/sweep-baseline/corpus" \
+  skills/agy-format-audit/scripts/audit_format.sh --corpus-swept
+```
+
+It compares the database and transcript structure with the last release and prints
+a record that you can quote. `DRIFT` in the sidecar shape is normal for a small
+store, because the recorded shape comes from many more conversations. A changed
+schema is worth reporting.
 
 If everything verifies, there may be nothing to fix. A snapshot, a fixture and the
 results are still a useful pull request.
@@ -180,9 +207,8 @@ Before you run it, note that:
 - it uses your agy sign-in and your quota;
 - it skips agy's permission prompts, so tools run as you without asking. The
   temporary folders do not confine them, so use only harmless prompts;
-- it needs the sign-in file
-  `~/.gemini/antigravity-cli/antigravity-oauth-token`, and stops if there is none, as
-  when agy keeps your sign-in in the macOS keychain;
+- it needs agy's sign-in file in `~/.gemini/antigravity-cli/`, and stops if there is
+  none, as when agy keeps your sign-in in the macOS keychain;
 - it covers the CLI's `agy -p` mode only, not the desktop app or interactive
   actions such as `/compact`.
 
