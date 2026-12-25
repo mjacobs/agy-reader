@@ -1299,11 +1299,15 @@ func outerErrorRepeated(step, native protoreflect.Message) bool {
 // pre-tool hook denied or that supplied a bare filename is presented as
 // VIEW_FILE. A failed manage_task, denied by a hook or
 // killing a task that had already finished, unchanged
-// (qualifyFailedManageTask1412).
+// (qualifyFailedManageTask1412). One refused read_board call is presented
+// unchanged too (unknownBoardRead164).
 func qualifyResultless(step, generic protoreflect.Message) (proto.Message, error) {
 	f := step.Descriptor().Fields()
 	if !onlyFields(step, fieldSet("type", "status", "metadata", "generic", "error")) {
 		return nil, errors.New("unsupported generic wrapper")
+	}
+	if unknownBoardRead164(step, generic) {
+		return nil, nil
 	}
 	tool, status := genericToolName(step), statusName(step)
 	switch tool {
