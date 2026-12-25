@@ -38,6 +38,10 @@
   picks the token up while the agent runs a command, then also catches up on
   older conversations. See
   [T3 Code sessions](docs/surfaces.md#t3-code-antigravity-acp-sessions).
+- On macOS, the reader finds the token of an agy started with
+  `agy --csrf_token=...`, even while agy is idle. Before, it ignored that token
+  and waited for agy to run a command. It also finds an agy whose program file is
+  named `antigravity`. See [Watch mode](docs/watch-mode.md).
 - Watch mode on Linux could use a full CPU core when many conversations could not
   be verified. agy opening and closing their databases reset the growing wait
   between retries to 30 seconds. Reported and fixed by @nabil-boutaleb-sf.
@@ -45,6 +49,10 @@
   `allowed-tools`, `version`, `license` or `metadata`, or with a `>` or one-line
   description. The reader refused them. Contributed by @nabil-boutaleb-sf. See
   [`skillfrontmatter164`](docs/completeness.md#supported-representation).
+- Sync a conversation while a command runs in agy 1.6.4. The reader refused it until
+  agy moved the command to the background, often 5 or 10 seconds, and until the
+  command finished if a PreToolUse hook had allowed it. See
+  [`running164`](docs/completeness.md#supported-representation).
 
 ## v0.2.0 (2026-12-24)
 

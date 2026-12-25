@@ -7,9 +7,9 @@ import (
 )
 
 func TestAgentSkillsFrontmatter164(t *testing.T) {
-	previous, ok := strings.CutSuffix(Profile, "-skillfrontmatter164")
+	previous, ok := strings.CutSuffix(Profile, "-skillfrontmatter164-running164")
 	if !ok {
-		t.Fatal("Profile missing -skillfrontmatter164 suffix")
+		t.Fatal("Profile missing -skillfrontmatter164-running164 suffix")
 	}
 	const partial = "Partial read (lines 1-800 of 805). Showing bytes 0-46080 of 95731 in this line range."
 	const ts = "Created At: 2026-01-01T00:00:00Z\nCompleted At: 2026-01-01T00:00:01Z\n"

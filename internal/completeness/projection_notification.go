@@ -103,11 +103,12 @@ func notificationCommandWait(step, generic protoreflect.Message, approved bool) 
 	return args.wait, true
 }
 
-// allowedByHook164 reports whether a finished command's one PreToolUse hook only
-// allowed it. The ordinary response repeats that answer in the step's metadata.
+// allowedByHook164 reports whether a finished or running command's one
+// PreToolUse hook only allowed it. The ordinary response repeats that answer in the step's metadata.
 func allowedByHook164(step protoreflect.Message) bool {
 	hook, ok := onlyHookResult(step)
-	return ok && statusName(step) == "CORTEX_STEP_STATUS_DONE" &&
+	status := statusName(step)
+	return ok && (status == "CORTEX_STEP_STATUS_DONE" || status == "CORTEX_STEP_STATUS_RUNNING") &&
 		onlyFields(hook, fieldSet("decision")) && tool143Get(hook, "decision").String() == "allow"
 }
 

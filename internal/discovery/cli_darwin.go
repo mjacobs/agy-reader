@@ -48,7 +48,7 @@ func darwinCLIConnections(root, wantedURL string) []Connection {
 			continue
 		}
 		children[p.Eproc.Ppid] = append(children[p.Eproc.Ppid], p)
-		if unix.ByteSliceToString(p.Proc.P_comm[:]) == "agy" {
+		if darwinCLIName(unix.ByteSliceToString(p.Proc.P_comm[:])) {
 			cli = append(cli, p)
 		}
 	}
@@ -59,12 +59,21 @@ func darwinCLIConnections(root, wantedURL string) []Connection {
 	var authenticated, pending []Connection
 	for _, p := range cli {
 		listeners := darwinCLIListeners(root, p.Proc.P_pid)
+		launchToken := ""
+		if len(listeners) != 0 {
+			launchToken = darwinCLILaunchToken(p.Proc.P_pid)
+		}
 		for _, address := range listeners {
 			base := "http://" + address
 			if wantedURL != "" && !sameLocalEndpoint(wantedURL, base) {
 				continue
 			}
-			token := darwinCLIToolToken(p.Proc.P_pid, children, address)
+			// darwinCLIListeners returns only the HTTP port from agy's own open
+			// log, so a launch token is never paired with its gRPC listener.
+			token := launchToken
+			if token == "" {
+				token = darwinCLIToolToken(p.Proc.P_pid, children, address)
+			}
 			if !sameDarwinProcess(p) {
 				break
 			}
@@ -77,6 +86,26 @@ func darwinCLIConnections(root, wantedURL string) []Connection {
 		}
 	}
 	return append(authenticated, pending...)
+}
+
+// The kernel names a process after the file it runs, not the symlink used to
+// start it. Some installers keep the binary as antigravity and link agy to it.
+// The name only selects candidates: darwinCLIListeners still requires an open
+// CLI log in the requested store.
+func darwinCLIName(comm string) bool { return comm == "agy" || comm == "antigravity" }
+
+// An explicit --csrf_token stays readable while agy is idle, unlike the token
+// agy generates, which only its tool processes carry.
+func darwinCLILaunchToken(pid int32) string {
+	data, err := unix.SysctlRaw("kern.procargs2", int(pid))
+	if err != nil {
+		return ""
+	}
+	args, _, ok := splitDarwinProcArgs(data)
+	if !ok {
+		return ""
+	}
+	return cliLaunchToken(args)
 }
 
 // Use PID selection because lsof may truncate the executable's name. Accept
@@ -178,27 +207,37 @@ func sameDarwinProcess(p unix.KinfoProc) bool {
 }
 
 // KERN_PROCARGS2 starts with argc, the executable path and alignment padding,
-// then argc NUL-terminated arguments followed by the initial environment.
-func darwinCLIEnvironmentToken(data []byte, address string) string {
+// then argc NUL-terminated arguments followed by the initial environment. The
+// returned args keep their NUL separators but not the final terminator.
+func splitDarwinProcArgs(data []byte) (args, env []byte, ok bool) {
 	if len(data) < 4 {
-		return ""
+		return nil, nil, false
 	}
-	argc := int(binary.NativeEndian.Uint32(data[:4]))
-	_, args, ok := bytes.Cut(data[4:], []byte{0})
+	argc := int(int32(binary.NativeEndian.Uint32(data[:4])))
+	_, rest, ok := bytes.Cut(data[4:], []byte{0})
 	if !ok || argc <= 0 {
-		return ""
+		return nil, nil, false
 	}
-	args = bytes.TrimLeft(args, "\x00")
+	rest = bytes.TrimLeft(rest, "\x00")
+	env = rest
 	for range argc {
-		_, args, ok = bytes.Cut(args, []byte{0})
+		_, env, ok = bytes.Cut(env, []byte{0})
 		if !ok {
-			return ""
+			return nil, nil, false
 		}
 	}
+	return rest[:len(rest)-len(env)-1], env, true
+}
+
+func darwinCLIEnvironmentToken(data []byte, address string) string {
+	_, env, ok := splitDarwinProcArgs(data)
+	if !ok {
+		return ""
+	}
 	var endpoint, token, version string
-	for len(args) > 0 && args[0] != 0 {
+	for len(env) > 0 && env[0] != 0 {
 		var entry []byte
-		entry, args, ok = bytes.Cut(args, []byte{0})
+		entry, env, ok = bytes.Cut(env, []byte{0})
 		if !ok {
 			return ""
 		}
