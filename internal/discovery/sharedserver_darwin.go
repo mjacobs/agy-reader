@@ -21,7 +21,7 @@ func verifySharedServer(root string, info sharedServerInfo) (string, error) {
 	if err != nil || p.Proc.P_pid != int32(info.PID) {
 		return "", fmt.Errorf("shared CLI server pid %d is not running", info.PID)
 	}
-	if uid := uint32(os.Getuid()); p.Eproc.Pcred.P_ruid != uid || unix.ByteSliceToString(p.Proc.P_comm[:]) != "agy" {
+	if uid := uint32(os.Getuid()); p.Eproc.Pcred.P_ruid != uid || !darwinCLIName(unix.ByteSliceToString(p.Proc.P_comm[:])) {
 		return "", fmt.Errorf("shared CLI server pid %d is not this user's agy", info.PID)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

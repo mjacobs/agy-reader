@@ -34,7 +34,10 @@ will fail. You can troubleshoot by:
 
 Start the watcher under the same macOS account as `agy`. If the daemon is idle,
 wait for agy to run a shell command or another external tool. A shorter interval
-such as `--watch-interval=2s` helps catch tools that finish quickly. If you set
+such as `--watch-interval=2s` helps catch tools that finish quickly. On a Mac
+only you use, you can instead start agy with its own token, which the reader
+finds even while agy is idle: `agy --csrf_token="$(uuidgen)"`. See
+[Watch mode](watch-mode.md) for why not to do this on a shared Mac. If you set
 an endpoint or token override for a previous session, unset it and restart the
 watcher. Use `agy-reader doctor --root "$HOME/.gemini/antigravity-cli"` while the
 tool is running to check authentication and sidecar coverage.
