@@ -76,6 +76,10 @@
   `unknown tool: "read_board"`, although later reads worked. That one step blocked
   the whole conversation. See
   [`unknownboard164`](docs/completeness.md#supported-representation).
+- Sync and export a conversation where `agy -p` refused a command that had a
+  notification timeout, because nobody could answer the permission prompt. That
+  one step blocked the whole conversation. See
+  [`timedprompt164`](docs/completeness.md#supported-representation).
 
 ## v0.2.0 (2026-12-24)
 

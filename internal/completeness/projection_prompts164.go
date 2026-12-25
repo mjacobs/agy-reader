@@ -46,7 +46,25 @@ func hookFree164(step protoreflect.Message) bool {
 // the unrun command (presentedUnrunCommand).
 func rejectedCommand164(step, generic protoreflect.Message) bool {
 	command, summary, ok := promptedCommand164(step, generic)
-	if !ok || statusName(step) != "CORTEX_STEP_STATUS_ERROR" ||
+	return ok && refusedAtPrompt164(step, command, summary)
+}
+
+// timedCommandRefused164 is rejectedCommand164 for a call that also asked for a
+// notification timeout. readNotificationCommandArgs has already
+// checked its arguments. The ordinary response shows neither the timeout nor the
+// wait, which the kept tool call repeats.
+func timedCommandRefused164(step, generic protoreflect.Message, command string) bool {
+	summary, _ := genericArg(generic, "toolSummary")
+	return summary != "" && onlyFields(generic, fieldSet("args")) && hookFree164(step) &&
+		historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING",
+			"CORTEX_STEP_STATUS_WAITING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_ERROR") &&
+		refusedAtPrompt164(step, command, summary)
+}
+
+// refusedAtPrompt164 checks the error and the one unanswered request of a
+// command that never ran.
+func refusedAtPrompt164(step protoreflect.Message, command, summary string) bool {
+	if statusName(step) != "CORTEX_STEP_STATUS_ERROR" ||
 		!onlyFields(step, fieldSet("type", "status", "metadata", "generic", "error", "completed_interactions")) ||
 		!exactHistoricalError(step, "permission check failed for unsandboxed "+strconv.Quote(command)+
 			": user denied permission to run command:\n"+command+"\n"+rejectedCommandAdvice) {

@@ -7,7 +7,7 @@ import (
 )
 
 func TestAgentSkillsFrontmatter164(t *testing.T) {
-	previous, ok := strings.CutSuffix(Profile, "-skillfrontmatter164-running164-unknownboard164")
+	previous, ok := strings.CutSuffix(Profile, "-skillfrontmatter164-running164-unknownboard164-timedprompt164")
 	if !ok {
 		t.Fatal("Profile missing -skillfrontmatter164-running164 suffix")
 	}
