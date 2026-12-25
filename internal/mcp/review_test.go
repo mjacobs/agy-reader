@@ -622,7 +622,7 @@ func TestShownNamesReadsBackEveryName(t *testing.T) {
 // A name that reads as a token only once its escapes are gone stays hidden.
 func TestSearchDoesNotConfirmSecretAttachmentNames(t *testing.T) {
 	root, dir := emptyRoot(t)
-	// A location that encodes the underscore passes the redaction of the step.
+	// This location holds the token only once it is decoded.
 	media := attachment(t, map[string]string{"sourceUri": "file:///fixture/" + strings.Replace(fakeGH, "_", "%5F", 1)})
 	write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", media), day(1))
 	c := connect(t, root)

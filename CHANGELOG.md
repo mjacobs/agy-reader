@@ -62,6 +62,10 @@
   agy moved the command to the background, often 5 or 10 seconds, and until the
   command finished if a PreToolUse hook had allowed it. See
   [`running164`](docs/completeness.md#supported-representation).
+- The MCP server hides a secret that a web address or file location writes with
+  percent escapes. `get_session` showed a token in an attachment's address when,
+  for example, its underscore was written as `%5F`, and the link's label showed
+  the token decoded. Links to ordinary encoded names are unchanged.
 - Sync a conversation where agy refused a board read with
   `unknown tool: "read_board"`, although later reads worked. That one step blocked
   the whole conversation. See

@@ -18,6 +18,10 @@ import (
 // it. Both must run before text is cut to a page or matched against a search:
 // half a token no longer looks like one, and a search that matched hidden text
 // would confirm guesses about it.
+//
+// Text with percent escapes is judged as written and as it reads decoded, since
+// a link's label, or whoever opens the link, shows the decoded form. See
+// decodings in decode.go.
 
 const (
 	redacted = "[REDACTED]"
@@ -97,7 +101,7 @@ var (
 	bearerRe     = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9_\-.~+/]{12,}=*`)
 
 	// scheme://user:password@host, and a bare token in the user position.
-	urlPasswordRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@"'<>]*):[^\s/@"'<>]+@`)
+	urlPasswordRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@"'<>]*:)[^\s/@"'<>]+@`)
 	urlTokenRe    = regexp.MustCompile(`(https?://)[A-Za-z0-9_\-]{16,}@`)
 	urlQueryRe    = regexp.MustCompile(`(?i)([?&](?:key|sig|signature|auth|code|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature)=)[^\s&"'<>#\\]+`)
 
@@ -254,14 +258,23 @@ func notOpaque(v string) bool {
 	return !strings.ContainsAny(v, "0123456789") || !strings.ContainsAny(strings.ToLower(v), "abcdefghijklmnopqrstuvwxyz")
 }
 
-func replaceValue(re *regexp.Regexp, s string, keep func(string) bool) string {
-	return re.ReplaceAllStringFunc(s, func(m string) string {
-		g := re.FindStringSubmatch(m)
-		if g == nil || keep(g[2]) {
-			return m
+// valueEdits hides what follows group 1 in each match of re, unless keep accepts
+// group 2, the value.
+func valueEdits(re *regexp.Regexp, s string, keep func(string) bool) []edit {
+	var edits []edit
+	for _, at := range re.FindAllStringIndex(s, -1) {
+		g := re.FindStringSubmatch(s[at[0]:at[1]])
+		if g != nil && !keep(g[2]) {
+			edits = append(edits, edit{at[0] + len(g[1]), at[1], redacted})
 		}
-		return g[1] + redacted
-	})
+	}
+	return edits
+}
+
+func replaceValue(re *regexp.Regexp, s string, keep func(string) bool) string {
+	p := passage{text: s}
+	p.apply(valueEdits(re, s, keep))
+	return p.text
 }
 
 // Groups of patterns, so that text runs only those it can match.
@@ -360,38 +373,80 @@ func isNameByte(c byte) bool {
 // maxSpan is how many lines a quoted value or an env object may cover.
 const maxSpan = 400
 
-// redactText hides secrets and environment variables in free text. It is
-// idempotent, so text may pass through it at more than one layer.
+// redactText hides secrets and environment variables in free text. Text may pass
+// through it at more than one layer: another pass changes nothing or, in rare
+// tangles of quotes, hides more.
 func redactText(s string) string {
-	if s == "" {
-		return s
+	if !hasEscape(s) {
+		p := passage{text: s}
+		p.redact()
+		return p.text
 	}
-	if strings.Contains(s, "PRIVATE KEY") {
-		s = privateKeyRe.ReplaceAllString(s, redacted)
+	written := tracked(s)
+	written.redact()
+	var decoded []edit
+	for _, p := range decodings(s) {
+		p.redact()
+		decoded = append(decoded, p.hidden...)
 	}
-	s = redactLines(s)
+	return hideAlso(s, written, decoded)
+}
+
+// redact applies every pattern to the text in the form it has now.
+func (p *passage) redact() {
+	if strings.Contains(p.text, "PRIVATE KEY") {
+		p.hide(privateKeyRe, redacted, 0)
+	}
+	p.apply(lineEdits(p.text, redactLines(p.text)))
+	s := p.text
 	var b strings.Builder
 	b.Grow(len(s))
-	for s != "" {
-		line := firstLine(s)
-		groups := groupsIn(line)
+	for start := 0; start < len(s); {
+		chunk := firstLine(s[start:])
+		groups := groupsIn(chunk)
 		if groups == 0 {
-			b.WriteString(line)
-			s = s[len(line):]
+			b.WriteString(chunk)
+			start += len(chunk)
 			continue
 		}
 		// A value can continue on later lines: take lines until the quotes
 		// and brackets this one opens are closed.
-		chunk := line
-		for n := 1; n < maxSpan && len(chunk) < len(s) && openEnded(chunk, groups); n++ {
-			more := firstLine(s[len(chunk):])
+		for n := 1; n < maxSpan && start+len(chunk) < len(s) && openEnded(chunk, groups); n++ {
+			more := firstLine(s[start+len(chunk):])
 			groups |= groupsIn(more)
-			chunk = s[:len(chunk)+len(more)]
+			chunk = s[start : start+len(chunk)+len(more)]
 		}
-		b.WriteString(applyPatterns(chunk, groups))
-		s = s[len(chunk):]
+		part := passage{text: chunk}
+		if p.source != nil {
+			part.source = p.source[start : start+len(chunk)+1]
+		}
+		part.applyPatterns(groups)
+		b.WriteString(part.text)
+		p.hidden = append(p.hidden, part.hidden...)
+		start += len(chunk)
 	}
-	return b.String()
+	p.text, p.source = b.String(), nil
+}
+
+// lineEdits lists what redactLines did: it only ever hides the end of a line.
+func lineEdits(before, after string) []edit {
+	if before == after {
+		return nil
+	}
+	var edits []edit
+	start := 0
+	for line := range strings.SplitSeq(after, "\n") {
+		old, _, _ := strings.Cut(before[start:], "\n")
+		if line != old {
+			kept := len(line) - len(redacted)
+			if kept < 0 || !strings.HasPrefix(old, line[:kept]) {
+				kept = 0
+			}
+			edits = append(edits, edit{start + kept, start + len(old), line[kept:]})
+		}
+		start += len(old) + 1
+	}
+	return edits
 }
 
 // firstLine returns the first line of s with its line end.
@@ -414,40 +469,39 @@ func openEnded(chunk string, groups int) bool {
 	return strings.Count(chunk, `"`)%2 == 1 || strings.Count(chunk, "'")%2 == 1
 }
 
-func applyPatterns(s string, groups int) string {
+func (p *passage) applyPatterns(groups int) {
 	if groups&groupToken != 0 {
-		s = tokenRe.ReplaceAllString(s, redacted)
-		s = replaceValue(opaqueRe, s, notOpaque)
+		p.hide(tokenRe, redacted, 0)
+		p.hideValues(opaqueRe, notOpaque)
 	}
 	if groups&groupHeader != 0 {
-		s = cookieRe.ReplaceAllString(s, "${1}"+redacted)
-		s = authParamsRe.ReplaceAllString(s, "${1}"+redacted)
-		s = authRe.ReplaceAllString(s, "${1}"+redacted)
-		s = bearerRe.ReplaceAllString(s, "${1}"+redacted)
+		p.hide(cookieRe, redacted, 0)
+		p.hide(authParamsRe, redacted, 0)
+		p.hide(authRe, redacted, 0)
+		p.hide(bearerRe, redacted, 0)
 	}
 	if groups&groupURL != 0 {
-		s = urlPasswordRe.ReplaceAllString(s, "${1}:"+redacted+"@")
-		s = urlTokenRe.ReplaceAllString(s, "${1}"+redacted+"@")
-		s = urlQueryRe.ReplaceAllString(s, "${1}"+redacted)
+		p.hide(urlPasswordRe, redacted, len("@"))
+		p.hide(urlTokenRe, redacted, len("@"))
+		p.hide(urlQueryRe, redacted, 0)
 	}
 	if groups&groupEnvObject != 0 {
-		s = envObjectRe.ReplaceAllString(s, "${1}\""+redacted+"\"")
+		p.hide(envObjectRe, `"`+redacted+`"`, 0)
 	}
 	if groups&groupEnvAssign != 0 {
-		s = envItemRe.ReplaceAllString(s, "${1}"+redacted)
-		s = replaceValue(envAssignRe, s, notEnvValue)
+		p.hide(envItemRe, redacted, 0)
+		p.hideValues(envAssignRe, notEnvValue)
 	}
 	if groups&groupName != 0 {
-		s = replaceValue(assignmentRe, s, notSecret)
-		s = replaceValue(secretFlagRe, s, notSecret)
-		s = replaceValue(proseRe, s, notOpaque)
-		s = uuidKeyRe.ReplaceAllString(s, "${1}"+redacted)
+		p.hideValues(assignmentRe, notSecret)
+		p.hideValues(secretFlagRe, notSecret)
+		p.hideValues(proseRe, notOpaque)
+		p.hide(uuidKeyRe, redacted, 0)
 	}
 	if groups&groupCommand != 0 {
-		s = replaceValue(curlUserRe, s, notSecret)
-		s = replaceValue(sshpassRe, s, notSecret)
+		p.hideValues(curlUserRe, notSecret)
+		p.hideValues(sshpassRe, notSecret)
 	}
-	return s
 }
 
 // notEnvValue keeps only references and empty or already hidden values. Unlike

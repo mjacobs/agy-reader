@@ -40,6 +40,10 @@ and contents are withheld for files such as `.env` and `id_ed25519`. Redaction r
 and before a search match counts, so a page break can't expose half a token and a search can't
 confirm a guess.
 
+Text with percent escapes is checked as written and as it reads decoded, since a link's label shows
+the decoded name: `%5F` in a token is an underscore, and `%255F` is one after two rounds. Only the
+part that holds the secret is replaced. The rest of an address keeps its spelling.
+
 Limits:
 
 - It works by pattern. A secret with no recognizable form, in ordinary prose, gets through.
