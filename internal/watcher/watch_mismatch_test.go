@@ -2412,3 +2412,21 @@ func TestPresentationMismatchBacksOffAcrossEmptyWALChurn(t *testing.T) {
 		t.Fatalf("non-empty WAL write did not release hold\n%s", logs.String())
 	}
 }
+
+// An index left without its WAL, and that cannot be trusted, must not stop a
+// mismatch from being held or its delay from growing.
+func TestPresentationMismatchBacksOffWithUntrustedIndex(t *testing.T) {
+	_, s, _ := completeFixture(t)
+	if err := os.WriteFile(s.PBPath+"-shm", make([]byte, 32768), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := RefusalMemo{}
+	for i, want := range mismatchDelays {
+		if delay := m.holdMismatch(s, "endpoint", completeness.PresentationDiffers, m.takeMismatch(s.PBPath)); delay != want {
+			t.Fatalf("attempt %d: delay %v, want %v", i+1, delay, want)
+		}
+		if !m.Holds(s, "endpoint") {
+			t.Fatalf("attempt %d: not held", i+1)
+		}
+	}
+}

@@ -166,7 +166,7 @@ func (m RefusalMemo) holdsWith(s discovery.Session, endpoint string, readDigest,
 		return false
 	}
 	if !held.RetryAt.IsZero() {
-		files, ok := vcache.NormalizedSourceFingerprint(s.PBPath)
+		files, ok := retryFingerprint(s.PBPath)
 		if !held.MtimeOnlyRetry && (!ok || files != held.SourceFiles) {
 			delete(m, s.PBPath)
 			return false
@@ -315,8 +315,20 @@ func (m RefusalMemo) holdUntilRetry(s discovery.Session, endpoint string, delay 
 	m[s.PBPath] = held
 }
 
+// retryFingerprint is the source metadata a timed hold compares. It ignores the
+// empty WAL and new index that opening a database creates and closing it
+// removes. An index left without its WAL that cannot be trusted has no
+// normalized form, so its exact metadata is used: without a fingerprint a
+// mismatch would not be held at all, and retried on every poll.
+func retryFingerprint(path string) (vcache.Files, bool) {
+	if files, ok := vcache.NormalizedSourceFingerprint(path); ok {
+		return files, true
+	}
+	return vcache.SourceFingerprint(path)
+}
+
 func retryInputs(s discovery.Session, endpoint string) HeldRefusal {
-	files, ok := vcache.NormalizedSourceFingerprint(s.PBPath)
+	files, ok := retryFingerprint(s.PBPath)
 	return HeldRefusal{
 		MtimeOnlyRetry: !ok, Endpoint: endpoint, Profile: completeness.ProfileForPath(s.PBPath),
 		SourceModTime: s.ModTime, SidecarState: StatSidecar(s.SidecarPath), SourceFiles: files,

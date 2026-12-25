@@ -360,9 +360,9 @@ func SourceFingerprint(path string) (Files, bool) {
 	return sourceFingerprint(path, false)
 }
 
-// NormalizedSourceFingerprint returns source metadata with transient empty-WAL
-// churn (a 0-byte -wal and a freshly initialized -shm index with zero frames)
-// collapsed to the no-WAL state, matching Fingerprint and staleFingerprint.
+// NormalizedSourceFingerprint is SourceFingerprint with an empty WAL and its
+// pristine index treated as no WAL, as in Fingerprint. It returns false for an
+// index without a WAL that cannot be trusted.
 func NormalizedSourceFingerprint(path string) (Files, bool) {
 	return sourceFingerprint(path, true)
 }
@@ -462,7 +462,7 @@ const (
 //     such a commit visible without this header changing first.
 //
 // emptyIndex is true only for an absent index or SQLite's pristine index,
-// with no checkpoint or commit history in its header.
+// with no commit history in its header.
 //
 // The files are opened and closed with plain file calls. Closing any
 // descriptor releases every POSIX lock this process holds on the file, so this
@@ -491,10 +491,11 @@ func walIndexHeader(path string) (headerHex string, emptyIndex bool) {
 		if !validWALIndexHeader(header) || unpublishedFrame(path+"-wal", header) {
 			return "", false
 		}
-		// A newly initialized index has only iVersion, isInit, optional fresh
-		// salts (seeded when a read-write connection initializes an empty WAL
-		// with zero frames), and the checksum set. Retain any other valid
-		// header byte (iChange, szPage, mxFrame, nPage, aFrameCksum).
+		// A newly initialized index has only iVersion, isInit and the
+		// checksum set. A TRUNCATE checkpoint of the still empty WAL also
+		// sets new salts (walRestartHdr in src/wal.c). Once the WAL has held
+		// a commit, iChange or nPage stays set, even after a checkpoint or
+		// recovery, so retain any other valid header byte in the fingerprint.
 		pristine := [8]byte(header[4:walIndexIsInit]) == [8]byte{} &&
 			[19]byte(header[walIndexIsInit+1:walIndexSalt]) == [19]byte{}
 		return hex.EncodeToString(header), pristine
