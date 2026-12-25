@@ -354,8 +354,9 @@ func TestStaleCopyThatMovesOnRestartsTheWait(t *testing.T) {
 	}
 }
 
-// A second daemon that has the full record while its ordinary response still
-// lacks steps can be right at the next try, so it keeps the shortest wait. One
+// A second daemon that has the full record while its ordinary response is
+// invalid or still lacks steps can be right at the next try, so it keeps the
+// shortest wait. One
 // whose ordinary response differs in content does not.
 func TestSecondDaemonCatchingUpKeepsShortStaleCopyWait(t *testing.T) {
 	isolateTestHome(t)
@@ -365,6 +366,7 @@ func TestSecondDaemonCatchingUpKeepsShortStaleCopyWait(t *testing.T) {
 		want         time.Duration
 	}{
 		{"fewer steps", earlierCopyPayload(), staleCopyDelays[0]},
+		{"invalid", unsupportedPayload(), staleCopyDelays[0]},
 		{"other content", completePayload("wrong presentation"), staleCopyDelays[1]},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -384,6 +386,25 @@ func TestSecondDaemonCatchingUpKeepsShortStaleCopyWait(t *testing.T) {
 				t.Fatalf("the second try waits %v, want %v\n%s", got, tc.want, logs.String())
 			}
 		})
+	}
+}
+
+// The same steps in another field order are the same copy.
+func TestStaleCopyWaitIgnoresFieldOrder(t *testing.T) {
+	advance, now := refusalClock(t)
+	root := t.TempDir()
+	path := filepath.Join(root, "conversations", completeID+".db")
+	testfixture.Source(t, path, copyWith(copyInput, copyFirst))
+	d := newPayloadDaemon(t, copyWith(copyInput))
+	var logs bytes.Buffer
+	w := heldWatcher(t, root, d.URL, &logs)
+	w.Tick()
+	reordered := copyWith(`{"userInput":{"userResponse":"fixture"}, "status":"CORTEX_STEP_STATUS_DONE", "type":"CORTEX_STEP_TYPE_USER_INPUT"}`)
+	d.serve(reordered, reordered)
+	advance(staleCopyDelays[0])
+	w.Tick()
+	if got := w.Held[path].RetryAt.Sub(now()); got != staleCopyDelays[1] {
+		t.Fatalf("the reordered copy waits %v, want %v\n%s", got, staleCopyDelays[1], logs.String())
 	}
 }
 

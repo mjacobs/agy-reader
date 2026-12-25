@@ -35,7 +35,7 @@ type CompletenessError struct {
 	// Copies holds a digest of the steps each daemon served, by its URL, when
 	// Result names an earlier daemon copy (completeness.StaleDaemonCopy). With
 	// FetchCandidatesContext it also covers the other daemons that served one. An
-	// empty digest stands for a mismatch that can pass without the source or the
+	// empty digest stands for a refusal that can pass without the source or the
 	// daemon's steps changing, such as an ordinary response still catching up.
 	Copies map[string]string
 	// SourceDir and SourceFile record the source directory and file identity
@@ -209,19 +209,20 @@ func fetchOnce(ctx context.Context, client *daemon.Client, s discovery.Session) 
 }
 
 // stepsDigest identifies the steps of a full response, so that a later response
-// shows whether the daemon's copy moved on.
+// shows whether the daemon's copy moved on. The order of JSON fields does not
+// matter.
 func stepsDigest(t *daemon.Trajectory) string {
 	var fields struct {
-		Steps json.RawMessage `json:"steps"`
+		Steps any `json:"steps"`
 	}
 	if json.Unmarshal(t.RawJSON, &fields) != nil {
 		return ""
 	}
-	var compact bytes.Buffer
-	if len(fields.Steps) > 0 && json.Compact(&compact, fields.Steps) != nil {
+	sorted, err := json.Marshal(fields.Steps)
+	if err != nil {
 		return ""
 	}
-	return fmt.Sprintf("%x", sha256.Sum256(compact.Bytes()))
+	return fmt.Sprintf("%x", sha256.Sum256(sorted))
 }
 
 type skipEarlyCopyCheckKey struct{}
@@ -426,7 +427,7 @@ func FetchCandidatesContext(ctx context.Context, client *daemon.Client, root str
 			switch {
 			case nextContent.Copies != nil:
 				maps.Copy(contentErr.Copies, nextContent.Copies)
-			case nextContent.Result.State == completeness.Incomplete && nextContent.Result.Reason != completeness.PresentationDiffers:
+			case nextContent.Result.Reason != completeness.PresentationDiffers:
 				contentErr.Copies[next.BaseURL] = ""
 			}
 		}

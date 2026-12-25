@@ -441,7 +441,7 @@ func staleDaemonCopy(err error) bool {
 }
 
 // copyChanged reports whether a daemon in both tries served another copy, or one
-// answers now with a mismatch that can pass by itself.
+// answers now with a refusal that can pass by itself.
 func copyChanged(prev, now map[string]string) bool {
 	for daemonURL, digest := range now {
 		if old, ok := prev[daemonURL]; digest == "" || ok && old != digest {
