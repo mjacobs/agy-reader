@@ -228,6 +228,43 @@ class TestScrubber(unittest.TestCase):
         self.assertEqual(got["executorMetadatas"], [{"idx": 0}, {"idx": 1}])
         self.assertEqual(len(calls), 2)
 
+    def test_fetch_trajectory_page_requests_match_go_reader(self) -> None:
+        cid = "10000000-0000-4000-8000-000000000001"
+        replies = {
+            "GetCascadeTrajectory": {
+                "trajectory": {"cascadeId": cid},
+                "numTotalSteps": 1,
+                "numTotalGeneratorMetadata": 1,
+                "numTotalExecutorMetadata": 1,
+            },
+            "GetCascadeTrajectorySteps": {"steps": [{}]},
+            "GetCascadeTrajectoryGeneratorMetadata": {"generatorMetadata": [{}]},
+            "GetCascadeTrajectoryExecutorMetadatas": {"executorMetadata": [{}]},
+        }
+        verbose = {"trajectoryVerbosity": "CLIENT_TRAJECTORY_VERBOSITY_FULL", "disableRehydration": True}
+        for full in (False, True):
+            sent = {}
+
+            def fake_post(base_url, method, body, csrf_token=""):
+                sent[method] = body
+                return json.loads(json.dumps(replies[method]))
+
+            with self.subTest(full=full), mock.patch.object(cpc, "_post_json", side_effect=fake_post):
+                cpc._fetch_trajectory("http://127.0.0.1:1", cid, full=full)
+                del sent["GetCascadeTrajectory"]
+                self.assertEqual(
+                    sent,
+                    {
+                        "GetCascadeTrajectorySteps": {"cascadeId": cid, "stepOffset": 0, **(verbose if full else {})},
+                        "GetCascadeTrajectoryGeneratorMetadata": {
+                            "cascadeId": cid,
+                            "generatorMetadataOffset": 0,
+                            "includeMessages": True,
+                        },
+                        "GetCascadeTrajectoryExecutorMetadatas": {"cascadeId": cid, "executorMetadataOffset": 0},
+                    },
+                )
+
     def test_fetch_trajectory_holds_lists_to_the_advertised_total(self) -> None:
         cid = "10000000-0000-4000-8000-000000000001"
 

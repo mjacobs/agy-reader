@@ -500,9 +500,11 @@ def _fetch_trajectory(
             raise RuntimeError(f"{field} has {len(items)} items, more than {total_key}={total} for {cascade_id}")
         while len(items) < total:
             page_req: dict[str, Any] = {"cascadeId": cascade_id, offset_key: len(items)}
-            if full or field != "steps":
+            if field == "steps" and full:
                 page_req["trajectoryVerbosity"] = "CLIENT_TRAJECTORY_VERBOSITY_FULL"
                 page_req["disableRehydration"] = True
+            if field == "generatorMetadata":
+                page_req["includeMessages"] = True
             page = _post_json(base_url, method, page_req, csrf_token=csrf_token)
             chunk = page.get(resp_key) or []
             if not chunk or len(chunk) > total - len(items):
