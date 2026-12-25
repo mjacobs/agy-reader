@@ -159,6 +159,28 @@ When several conversations match, it lists them and exports nothing. `last`
 skips subagents, and words match a subagent only when nothing else fits.
 Details: [Export by name](docs/offline-export.md#export-by-name).
 
+### Read a saved conversation
+
+agy deletes old session files, but the JSON copies that agy-reader saved beside
+them stay. `show` lists and opens those too, with Antigravity closed:
+
+```bash
+agy-reader show --list                   # every conversation, and what is left of it
+agy-reader show latest                   # the most recently active one
+agy-reader show 22222222                 # an id, or the start of one
+agy-reader show --around 3 22222222      # step 3 and the two steps on each side
+```
+
+```
+22222222-2222-2222-2222-222222222222  2026-01-01 00:00  cli  copy only  The health check returns 200 even when the database is down. Fix it.
+```
+
+It reads the session file when it can, and warns when it has to use a saved copy
+instead. When several conversations fit, it lists them and opens none; add
+`--root` to choose a store. Values that look like secrets show as `[REDACTED]`,
+as in the [MCP server](#mcp-server); `export` hides nothing.
+Details: [Read saved conversations](docs/offline-export.md#read-saved-conversations).
+
 ### Offline export
 
 To export a session file by its path, such as one from a backup, use
@@ -341,7 +363,7 @@ Details: [Sidecar contract](docs/sidecar-contract.md) and
 
 | Topic | Read this when |
 | --- | --- |
-| [Offline export](docs/offline-export.md) | exporting from session files, active sessions, or child conversations |
+| [Offline export](docs/offline-export.md) | exporting from session files, active sessions, or child conversations, or reading saved copies |
 | [Features in detail](docs/features.md) | you want to know what a transcript shows |
 | [IDE and T3 Code sessions](docs/surfaces.md) | using the Antigravity 2.0 IDE store, T3 Code, or `--root` |
 | [Watch mode](docs/watch-mode.md) | running the watcher, or authentication is failing |

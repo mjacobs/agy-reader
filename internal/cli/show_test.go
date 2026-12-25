@@ -1,0 +1,459 @@
+package cli
+
+import (
+	"bytes"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mjacobs/agy-reader/internal/completeness"
+	"github.com/mjacobs/agy-reader/internal/testfixture"
+)
+
+const shSample = "22222222-2222-2222-2222-222222222222"
+
+// show runs agy-reader show and returns its output, its messages and its error.
+func show(args ...string) (string, string, error) {
+	var out, msg bytes.Buffer
+	err := Run(append([]string{"show"}, args...), &out, &msg)
+	return out.String(), msg.String(), err
+}
+
+func showStore(t *testing.T) (root, dir string) {
+	t.Helper()
+	root = t.TempDir()
+	markCLIRoot(t, root)
+	return root, filepath.Join(root, "conversations")
+}
+
+// saveAt writes a file last changed on the given day of January 2026.
+func saveAt(t *testing.T, path string, data []byte, day int) {
+	t.Helper()
+	writeFileT(t, path, data)
+	setDay(t, path, day)
+}
+
+func setDay(t *testing.T, path string, day int) {
+	t.Helper()
+	at := time.Date(2026, 1, day, 12, 0, 0, 0, time.Local)
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func saveDatabase(t *testing.T, path string, raw []byte, day int) {
+	t.Helper()
+	if err := testfixture.Source(t, path, raw).Close(); err != nil {
+		t.Fatal(err)
+	}
+	setDay(t, path, day)
+}
+
+func contains(t *testing.T, what, text string, wants ...string) {
+	t.Helper()
+	for _, want := range wants {
+		if !strings.Contains(text, want) {
+			t.Errorf("%s lacks %q:\n%s", what, want, text)
+		}
+	}
+}
+
+func lacks(t *testing.T, what, text string, unwanted ...string) {
+	t.Helper()
+	for _, bad := range unwanted {
+		if strings.Contains(text, bad) {
+			t.Errorf("%s has %q:\n%s", what, bad, text)
+		}
+	}
+}
+
+func rowOf(out, id string) string {
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, id) {
+			return strings.Join(strings.Fields(line), " ")
+		}
+	}
+	return ""
+}
+
+func TestShowOpensTheSampleFromItsCopyAlone(t *testing.T) {
+	root, dir := showStore(t)
+	sample, err := os.ReadFile("../render/testdata/readme_sample.trajectory.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, filepath.Join(dir, shSample+".trajectory.json"), sample)
+
+	out, msg, err := show("--list", "--root", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 1, 1, 0, 0, 19, 0, time.UTC).Local().Format("2006-01-02 15:04")
+	if want := shSample + " " + at + " cli copy only The health check returns 200 even when the database is down. Fix it."; rowOf(out, shSample) != want {
+		t.Errorf("row = %q, want %q", rowOf(out, shSample), want)
+	}
+	contains(t, "message", msg, "agy-reader show latest")
+
+	for _, name := range []string{"latest", "last", shSample, "22222222", "2"} {
+		out, msg, err := show(name, "--root", root)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		contains(t, name, out, "- Steps: 1 to 5 of 5\n", "- Source: saved copy, not verified\n", "- Store: "+root+"\n",
+			"## Step 3: CODE_ACTION", "+	if err := h.db.PingContext", "## Step 4: RUN_COMMAND", "`go test ./internal/health`", "**Exit Code:** `0`")
+		contains(t, "warning", msg, "the session file is gone; showing the saved copy, not verified")
+	}
+
+	for _, tc := range []struct {
+		args  []string
+		steps string
+	}{
+		{[]string{"--around", "3", "22222222"}, "1 to 5 of 5"},
+		{[]string{"22222222", "--around=3", "--context=1"}, "2 to 4 of 5"},
+		{[]string{"latest", "--around=3", "--context=0"}, "3 to 3 of 5"},
+		{[]string{"latest", "--around=1", "--context=1"}, "1 to 2 of 5"},
+		{[]string{"latest", "--around=5", "--context=9223372036854775807"}, "1 to 5 of 5"},
+	} {
+		out, _, err := show(append(tc.args, "--root", root)...)
+		if err != nil {
+			t.Fatalf("%v: %v", tc.args, err)
+		}
+		var first, last, total int
+		if _, err := fmt.Sscanf(tc.steps, "%d to %d of %d", &first, &last, &total); err != nil {
+			t.Fatal(err)
+		}
+		contains(t, fmt.Sprint(tc.args), out, "- Steps: "+tc.steps+"\n")
+		for i := 1; i <= total; i++ {
+			if got, want := strings.Contains(out, fmt.Sprintf("## Step %d:", i)), i >= first && i <= last; got != want {
+				t.Errorf("%v: step %d shown = %v, want %v", tc.args, i, got, want)
+			}
+		}
+	}
+}
+
+func TestShowRefusesUnclearArguments(t *testing.T) {
+	root, dir := showStore(t)
+	writeFileT(t, filepath.Join(dir, exHealth+".trajectory.json"), exportSession(exHealth, "shop-api", "Only step", ""))
+	for want, args := range map[string][]string{
+		"show needs --list":               nil,
+		"or one conversation id":          {"aaaa", "bbbb"},
+		"show needs --list, latest":       {" "},
+		"leave it out":                    {"--list", "aaaa"},
+		"leave it out to open one":        {"--list", "--around=1"},
+		"counts steps from 1":             {"--around=0", "aaaa"},
+		"cannot be negative":              {"--context=-1", "aaaa"},
+		"has 1 step(s); there is no step": {"--around=2", "aaaa"},
+		`starts with "ffff"`:              {"ffff"},
+	} {
+		out, _, err := show(append(args, "--root", root)...)
+		if err == nil || !strings.Contains(err.Error(), want) || out != "" {
+			t.Errorf("%v: error %v, want %q; output %q", args, err, want, out)
+		}
+	}
+}
+
+// Every source state in one store: what the list calls it, and what opens.
+func TestShowSourceStates(t *testing.T) {
+	const (
+		original  = "aaaa0001-0000-4000-8000-000000000001"
+		both      = "aaaa0002-0000-4000-8000-000000000002"
+		stale     = "aaaa0003-0000-4000-8000-000000000003"
+		staleOnly = "aaaa0004-0000-4000-8000-000000000004"
+		blocked   = "aaaa0005-0000-4000-8000-000000000005"
+		damaged   = "aaaa0006-0000-4000-8000-000000000006"
+		broken    = "aaaa0007-0000-4000-8000-000000000007"
+		neither   = "aaaa0008-0000-4000-8000-000000000008"
+		copyOnly  = "aaaa0009-0000-4000-8000-000000000009"
+	)
+	root, dir := showStore(t)
+	db := func(id string) string { return filepath.Join(dir, id+".db") }
+	sidecar := func(id string) string { return filepath.Join(dir, id+".trajectory.json") }
+	text := func(id, message string) []byte { return exportSession(id, "shop-api", message, "") }
+
+	saveDatabase(t, db(original), text(original, "From the original"), 1)
+	saveDatabase(t, db(both), text(both, "From the original"), 2)
+	saveAt(t, sidecar(both), text(both, "From the copy"), 2)
+	saveDatabase(t, db(stale), text(stale, "From the original"), 4)
+	saveAt(t, sidecar(stale), text(stale, "From the copy"), 3)
+	saveAt(t, db(staleOnly), []byte("not a database"), 6)
+	saveAt(t, sidecar(staleOnly), text(staleOnly, "From the copy"), 5)
+	if err := os.Symlink(filepath.Base(db(blocked)), db(blocked)); err != nil {
+		t.Fatal(err)
+	}
+	saveAt(t, sidecar(blocked), text(blocked, "From the copy"), 7)
+	saveDatabase(t, db(damaged), text(damaged, "From the original"), 8)
+	saveAt(t, sidecar(damaged), []byte(`{"steps":[{"type":`), 8)
+	saveAt(t, sidecar(broken), []byte(`{"steps":[{"type":`), 9)
+	saveAt(t, db(neither), []byte("not a database"), 10)
+	saveAt(t, sidecar(neither), []byte("null"), 10)
+	saveAt(t, sidecar(copyOnly), text(copyOnly, "From the copy"), 11)
+
+	list, msg, err := show("--list", "--root", root)
+	// The user named the store, so an entry that cannot be listed is an error.
+	if err == nil || !strings.Contains(err.Error(), blocked+".db") {
+		t.Errorf("error = %v, want one that names %s.db", err, blocked)
+	}
+	contains(t, "message", msg, damaged+": the saved copy "+damaged+".trajectory.json could not be read",
+		broken+": read "+broken+".trajectory.json", neither+": read "+neither+".trajectory.json",
+		"3 conversation(s) are listed from a copy older")
+
+	for _, tc := range []struct{ id, state, title, opens, source, warning string }{
+		{original, "original", "From the original", "From the original", "session file", ""},
+		{both, "original+copy", "From the copy", "From the original", "session file", ""},
+		{stale, "older copy", "From the copy", "From the original", "session file", ""},
+		{staleOnly, "older copy", "From the copy", "From the copy", "saved copy, not verified", "showing a saved copy older than it"},
+		{blocked, "older copy", "From the copy", "From the copy", "saved copy, not verified", "could not be read; showing the saved copy, which may miss"},
+		{damaged, "original", "From the original", "From the original", "session file", ""},
+		{broken, "unreadable", "(could not be read)", "", "", broken + ".trajectory.json"},
+		{neither, "unreadable", "(could not be read)", "", "", neither + ".db"},
+		{copyOnly, "copy only", "From the copy", "From the copy", "saved copy, not verified", "the session file is gone"},
+	} {
+		if row := rowOf(list, tc.id); !strings.HasSuffix(row, " cli "+tc.state+" "+tc.title) {
+			t.Errorf("row = %q, want state %q and title %q", row, tc.state, tc.title)
+		}
+		out, msg, err := show(tc.id, "--root", root)
+		if tc.opens == "" {
+			if err == nil || !strings.Contains(err.Error(), tc.warning) || out != "" {
+				t.Errorf("%s: error = %v, want %q; output %q", tc.id, err, tc.warning, out)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", tc.id, err)
+			continue
+		}
+		contains(t, tc.id, out, tc.opens, "- Source: "+tc.source+"\n")
+		contains(t, tc.id+" warnings", msg, tc.warning)
+		if tc.warning == "" && strings.Contains(msg, "showing") {
+			t.Errorf("%s: unexpected fallback warning: %s", tc.id, msg)
+		}
+	}
+
+	// The unreadable ones are newer than nothing here but copyOnly.
+	if err := os.Remove(sidecar(copyOnly)); err != nil {
+		t.Fatal(err)
+	}
+	out, msg, err := show("latest", "--root", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "latest", out, "# Antigravity session "+damaged)
+	contains(t, "latest warnings", msg, "skipping "+neither, "skipping "+broken, blocked+".db")
+}
+
+// An older .pb must not pass for the .db that replaced it and cannot be opened.
+func TestShowOlderSessionFile(t *testing.T) {
+	root, dir := showStore(t)
+	testfixture.LegacySource(t, filepath.Join(dir, exHealth+".pb"), exportSession(exHealth, "shop-api", "Before the fork", ""))
+	if err := os.Symlink(exHealth+".db", filepath.Join(dir, exHealth+".db")); err != nil {
+		t.Fatal(err)
+	}
+	list, _, _ := show("--list", "--root", root)
+	contains(t, "list", list, "older copy", "Before the fork")
+	out, msg, err := show(exHealth, "--root", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "transcript", out, "Before the fork", "- Source: older session file")
+	contains(t, "warnings", msg, "current session file could not be opened")
+
+	// A saved copy can hold what followed the fork, so it goes first.
+	writeFileT(t, filepath.Join(dir, exHealth+".trajectory.json"), exportSession(exHealth, "shop-api", "After the fork", ""))
+	if out, _, err = show(exHealth, "--root", root); err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "transcript", out, "After the fork", "- Source: saved copy, not verified")
+}
+
+func TestShowAsksWhichConversation(t *testing.T) {
+	first, firstDir := showStore(t)
+	second, secondDir := showStore(t)
+	saveAt(t, filepath.Join(firstDir, exHealth+".trajectory.json"), exportSession(exHealth, "shop-api", "First store", ""), 1)
+	saveAt(t, filepath.Join(secondDir, exHealth+".trajectory.json"), exportSession(exHealth, "shop-api", "Second store", ""), 3)
+	saveAt(t, filepath.Join(secondDir, exPricing+".trajectory.json"), exportSession(exPricing, "website", "Pricing", ""), 2)
+	both := []string{"--root", first, "--root", second}
+
+	list, _, err := show(append(both, "--list")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "list", list, first+"  copy only  First store", second+"  copy only  Second store")
+
+	for name, rows := range map[string][]string{
+		"aaaa":                    {"First store", "Second store", "Pricing"},
+		exHealth:                  {"First store", "Second store"},
+		strings.ToUpper(exHealth): {"First store", "Second store"},
+		"latest":                  {"First store", "Second store"},
+	} {
+		out, msg, err := show(append(both, name)...)
+		if err == nil || !strings.Contains(err.Error(), "--root=PATH") || out != "" {
+			t.Errorf("%s: error = %v, output %q", name, err, out)
+		}
+		contains(t, name, msg, append(rows, first, second)...)
+	}
+	out, _, err := show("--root", second, exHealth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "narrowed", out, "Second store")
+	out, _, err = show(append(both, "aaaa2")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "unique prefix", out, "Pricing")
+}
+
+// Two ids in one store that differ only in letter case stay reachable.
+func TestShowTellsLetterCaseApart(t *testing.T) {
+	root, dir := showStore(t)
+	upper := strings.ToUpper(exChild)
+	writeFileT(t, filepath.Join(dir, exChild+".trajectory.json"), exportSession(exChild, "a", "Lower", ""))
+	writeFileT(t, filepath.Join(dir, upper+".trajectory.json"), exportSession(upper, "a", "Upper", ""))
+	if entries, _ := filepath.Glob(filepath.Join(dir, "*.json")); len(entries) != 2 {
+		t.Skip("the file system folds letter case")
+	}
+	for id, want := range map[string]string{exChild: "Lower", upper: "Upper"} {
+		out, _, err := show("--root", root, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		contains(t, id, out, want)
+	}
+	if _, _, err := show("--root", root, "Cccc4444"); err == nil {
+		t.Error("chose between two ids")
+	}
+}
+
+func TestShowLatestSkipsSubagents(t *testing.T) {
+	root := exportStore(t)
+	older := "ffff7777-7777-4777-8777-777777777777"
+	raw := append([]byte(`{"executorMetadatas":[{"cascadeConfig":{"plannerConfig":{"customizationConfig":{"agentPath":"file:///home/u/.gemini/antigravity-cli/brain/`+exHealth2+`/.agents/agents/worker"}}}}],`),
+		exportSession(older, "website", "Older worker", "")[1:]...)
+	writeFileT(t, filepath.Join(root, "conversations", older+".trajectory.json"), raw)
+	out, _, err := show("--root", root, "latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "latest", out, "Add a Health badge")
+	list, _, err := show("--root", root, "--list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "list", list, "[subagent] Check the badge colours")
+}
+
+// "Verified" needs the record that sync leaves, over the contents it checked.
+func TestShowClaimsVerificationOnlyWithEvidence(t *testing.T) {
+	root, dir := showStore(t)
+	raw := exportSession(exHealth, "shop-api", "Verified text", "")
+	digest, err := completeness.PayloadDigest(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamped := func(raw []byte, record string) []byte {
+		return append([]byte(`{"agyReader":{"completeness":{`+record+`}},`), raw[1:]...)
+	}
+	record := `"profile":"p","sourceDigest":"s","payloadDigest":"` + digest + `"`
+	for name, tc := range map[string]struct {
+		data []byte
+		want string
+	}{
+		"recorded":        {stamped(raw, record), "saved copy, verified against the session file when it was saved"},
+		"no record":       {raw, "saved copy, not verified"},
+		"changed since":   {bytes.Replace(stamped(raw, record), []byte("Verified text"), []byte("Another text"), 1), "saved copy, not verified"},
+		"first capture":   {stamped(raw, record+`,"state":"unverified"`), "saved copy, not verified"},
+		"no source named": {stamped(raw, `"payloadDigest":"`+digest+`"`), "saved copy, not verified"},
+	} {
+		writeFileT(t, filepath.Join(dir, exHealth+".trajectory.json"), tc.data)
+		out, _, err := show("--root", root, "latest")
+		if err != nil {
+			t.Fatal(err)
+		}
+		contains(t, name, out, "- Source: "+tc.want+"\n")
+	}
+}
+
+func TestShowNamesACopyItCannotOpen(t *testing.T) {
+	root, dir := showStore(t)
+	name := exHealth + ".trajectory.json"
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(name, filepath.Join(dir, name)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := show("--root", root, "--list"); err == nil || !strings.Contains(err.Error(), name) {
+		t.Errorf("list error = %v, want one that names the copy", err)
+	}
+	if _, msg, err := show("--root", root, exHealth); err == nil || !strings.Contains(msg, name) {
+		t.Errorf("error %v, messages %q, want one that names the copy", err, msg)
+	}
+}
+
+func TestShowWarnsOfSkippedRecords(t *testing.T) {
+	root, dir := showStore(t)
+	writeFileT(t, filepath.Join(dir, exHealth+".trajectory.json"), []byte(`{"cascadeId":"`+exPricing+`","agyReader":{"completeness":{"omittedExecutorMetadata":4}},
+		"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"Readable"}},{"type":7},"text"]}`))
+	out, msg, err := show("--root", root, exHealth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "transcript", out, "Readable", "## Step 2: (this step could not be decoded)")
+	contains(t, "warnings", msg, "2 step(s) could not be decoded", "4 executor metadata record(s)",
+		"named for conversation "+exHealth+" but holds conversation "+exPricing)
+	if _, msg, _ = show("--root", root, exHealth, "--around=1", "--context=0"); strings.Contains(msg, "decoded") {
+		t.Errorf("warned of steps outside the range: %s", msg)
+	}
+}
+
+// The commands contact no daemon, change nothing in the store and hide secrets,
+// whichever file a conversation is read from.
+func TestShowIsOfflineReadOnlyAndMasked(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
+	defer server.Close()
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", server.URL)
+	t.Setenv("TMPDIR", t.TempDir())
+
+	root, dir := showStore(t)
+	testfixture.AdvertiseCLIDaemon(t, root, server.URL)
+	secret := "ghp_" + strings.Repeat("Ab3dEf6h", 5)[:36]
+	message := "Deploy with " + secret + " and password: hunter2-walrus"
+	saveAt(t, filepath.Join(dir, exHealth+".trajectory.json"), exportSession(exHealth, "shop-api", message, ""), 1)
+	// Opening a closed database in WAL format in place would leave files beside it.
+	path := filepath.Join(dir, exPricing+".db")
+	db := testfixture.Source(t, path, exportSession(exPricing, "website", message, ""))
+	testfixture.Exec(t, db, "PRAGMA journal_mode=WAL")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	setDay(t, path, 2)
+	// One more, damaged, whose error must stay masked too.
+	writeFileT(t, filepath.Join(dir, exChild+".trajectory.json"), []byte(`{"steps":"`+secret+`"}`))
+
+	before := testfixture.SnapshotTree(t, root)
+	for _, args := range [][]string{{"--list"}, {"latest"}, {exHealth}, {exPricing, "--around=1"}, {exChild}, {"aaaa"}} {
+		out, msg, err := show(append(args, "--root", root)...)
+		all := out + msg + fmt.Sprint(err)
+		lacks(t, fmt.Sprint(args), all, secret, secret[4:20], "hunter2")
+		if args[0] != exChild {
+			contains(t, fmt.Sprint(args), all, "[REDACTED]")
+		}
+	}
+	if after := testfixture.SnapshotTree(t, root); !maps.Equal(before, after) {
+		t.Errorf("store changed:\n%v\nwas:\n%v", after, before)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("%d daemon calls", n)
+	}
+	if left, _ := os.ReadDir(os.Getenv("TMPDIR")); len(left) != 0 {
+		t.Errorf("private copies left behind: %v", left)
+	}
+}

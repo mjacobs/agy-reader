@@ -1,0 +1,231 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/mjacobs/agy-reader/internal/completeness"
+)
+
+// Source states of a conversation: which of its files a listing found and used.
+const (
+	StateOriginal   = "original"      // read from the session file
+	StateBoth       = "original+copy" // read from a saved copy as new as the session file
+	StateCopyOnly   = "copy only"     // the session file is gone
+	StateOlderCopy  = "older copy"    // read from a copy that may miss the latest steps
+	StateUnreadable = "unreadable"
+)
+
+// Conversation is one conversation in one store. Unlike the server's tools,
+// which take the first store's copy, the command line sees every copy.
+type Conversation struct {
+	ID      string
+	Root    string
+	Surface string
+
+	// The rest is set by Describe, with redacted text.
+	Title    string
+	Active   time.Time // last recorded step, or the last change to its files
+	State    string
+	Subagent bool
+	Problem  string // a file that could not be read, even if another could
+
+	entry entry
+}
+
+// Files returns the paths of the session file and the saved copy, "" for one
+// that is absent.
+func (c Conversation) Files() (source, sidecar string) { return c.entry.source, c.entry.sidecar }
+
+// Find returns every copy of the conversation with this id or, if there is
+// none, of those whose id starts with it; an empty id returns all. It reads no
+// conversation. Letter case tells copies apart only inside one store. The
+// problems name what could not be listed.
+func (s *Store) Find(id string) (found []Conversation, problems []string) {
+	copies, problems := s.copies()
+	for i, p := range problems {
+		problems[i] = redactText(p)
+	}
+	match := func(e entry) bool { return strings.EqualFold(e.id, id) }
+	if !slices.ContainsFunc(copies, match) {
+		match = func(e entry) bool { return strings.HasPrefix(strings.ToLower(e.id), strings.ToLower(id)) }
+	}
+	for _, e := range copies {
+		if match(e) {
+			found = append(found, Conversation{ID: e.id, Root: e.root, Surface: string(e.surface), entry: e})
+		}
+	}
+	exact := slices.IndexFunc(found, func(c Conversation) bool { return c.ID == id })
+	if exact >= 0 && !slices.ContainsFunc(found, func(c Conversation) bool { return c.Root != found[exact].Root }) {
+		found = found[exact : exact+1]
+	}
+	return found, problems
+}
+
+// Describe fills in what a listing shows and sorts the most recently active
+// first. Like the server's listing, it reads a saved copy where there is one.
+func (s *Store) Describe(ctx context.Context, found []Conversation) error {
+	err := forEach(ctx, len(found), func(i int) {
+		c := &found[i]
+		e, sum := c.entry, s.summarize(ctx, c.entry)
+		c.Title, c.Active, c.Subagent = sum.summary.Title, sum.latest, sum.summary.ParentID != ""
+		switch {
+		case sum.err != nil:
+			c.State = StateUnreadable
+			c.Problem = redactText(sum.err.Error())
+		case e.blocked || sum.summary.Source == "stale-sidecar":
+			c.State = StateOlderCopy
+		case sum.summary.Source == "offline":
+			c.State = StateOriginal
+			if e.sidecar != "" {
+				c.Problem = "the saved copy " + filepath.Base(e.sidecar) + " could not be read; the session file was read instead"
+			}
+		case e.source == "":
+			c.State = StateCopyOnly
+		default:
+			c.State = StateBoth
+		}
+	})
+	slices.SortStableFunc(found, func(a, b Conversation) int { return b.Active.Compare(a.Active) })
+	return err
+}
+
+// Read renders c as redacted Markdown: every step or, when around is not 0,
+// that step and up to margin steps on each side. It reads the session file, and
+// the saved copy only when that file is gone or cannot be read. The warnings
+// name every fallback and everything left out.
+func (s *Store) Read(ctx context.Context, c Conversation, around, margin int) (text string, warnings []string, err error) {
+	e := c.entry
+	original, saved := e, e
+	original.sidecar, saved.source = "", ""
+	tries := []entry{original, saved}
+	if e.blocked { // source is at best a file that the blocked one replaced
+		slices.Reverse(tries)
+	}
+	var t transcript
+	var about provenance
+	var from string
+	var errs []error
+	for _, try := range tries {
+		if from != "" || try.key() == "" {
+			continue
+		}
+		used, err := s.load(ctx, try, false, func(data []byte) (err error) {
+			if t, err = parseTranscript(data); err == nil {
+				about = readProvenance(data)
+			}
+			return err
+		})
+		if ctx.Err() != nil {
+			return "", nil, ctx.Err()
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		from = used
+	}
+	if from == "" {
+		return "", nil, errors.New(redactText(errors.Join(errs...).Error()))
+	}
+	warn := func(format string, args ...any) {
+		warnings = append(warnings, redactText(fmt.Sprintf(format, args...)))
+	}
+
+	source := "session file"
+	switch {
+	case from == "offline" && e.blocked:
+		source = "older session file; the current one could not be opened"
+		warn("the current session file could not be opened; showing an older one, which may miss the latest steps")
+	case from != "offline":
+		source = "saved copy, " + about.evidence()
+		switch {
+		case e.source == "" && !e.blocked:
+			warn("the session file is gone; showing the saved copy, %s", about.evidence())
+		case e.stale():
+			warn("the session file could not be read; showing a saved copy older than it, which may miss the latest steps")
+		default:
+			warn("the session file could not be read; showing the saved copy, which may miss the latest steps")
+		}
+	}
+	for _, err := range errs {
+		warn("%v", err)
+	}
+	if about.id == "" && from != "offline" {
+		warn("the saved copy does not say which conversation it holds")
+	} else if about.id != "" && !strings.EqualFold(about.id, e.id) {
+		warn("the file is named for conversation %s but holds conversation %s", e.id, about.id)
+	}
+	if about.omitted > 0 {
+		warn("%d executor metadata record(s) were too large to read and were skipped", about.omitted)
+	}
+
+	first, last := 1, len(t.steps)
+	if around != 0 {
+		if around < 1 || around > last {
+			return "", warnings, fmt.Errorf("conversation %s has %d step(s); there is no step %d", e.id, last, around)
+		}
+		margin = min(margin, last)
+		first, last = max(first, around-margin), min(last, around+margin)
+	}
+	var b strings.Builder
+	b.WriteString(t.header(e.id, [2]string{"Store", e.root}, [2]string{"Source", source}))
+	if last == 0 {
+		b.WriteString("- Steps: none\n")
+		return b.String(), warnings, nil
+	}
+	fmt.Fprintf(&b, "- Steps: %d to %d of %d\n", first, last, len(t.steps))
+	skipped := 0
+	for i := first - 1; i < last; i++ {
+		step := t.markdown(i)
+		if step == unreadableStep(i) {
+			skipped++
+		}
+		b.WriteString("\n" + step)
+	}
+	if skipped > 0 {
+		warn("%d step(s) could not be decoded", skipped)
+	}
+	return b.String(), warnings, nil
+}
+
+// provenance is what a saved conversation says about itself.
+type provenance struct {
+	id       string
+	omitted  int
+	verified bool
+}
+
+func readProvenance(data []byte) provenance {
+	var doc struct {
+		CascadeID string `json:"cascadeId"`
+		AgyReader struct {
+			Offline struct {
+				Omitted int `json:"omittedExecutorRecords"`
+			} `json:"offline"`
+		} `json:"agyReader"`
+	}
+	_ = json.Unmarshal(data, &doc) // parseTranscript accepted it
+	p := provenance{id: doc.CascadeID, omitted: doc.AgyReader.Offline.Omitted}
+	if a := completeness.ReadAttestation(data); a != nil {
+		p.omitted += a.OmittedExecutors
+		digest, err := completeness.PayloadDigest(data)
+		p.verified = err == nil && a.State == "" && a.SourceDigest != "" && a.PayloadDigest == digest
+	}
+	return p
+}
+
+// evidence says what a saved copy proves without its session file: that sync
+// compared these contents with the file at the time, or nothing.
+func (p provenance) evidence() string {
+	if p.verified {
+		return "verified against the session file when it was saved"
+	}
+	return "not verified"
+}

@@ -43,6 +43,55 @@ select the copy in the first store.
 
 Flags can come before or after the name.
 
+## Read saved conversations
+
+`agy-reader show` prints a conversation from whatever is left of it on disk. Use
+it when the session file is gone and only `<id>.trajectory.json` remains, which
+`--list`, `export` and `export-offline` do not read:
+
+```bash
+agy-reader show --list
+agy-reader show latest
+agy-reader show --around 3 22222222
+agy-reader show --around 3 --context 10 22222222
+```
+
+`--list` prints one row for each copy of each conversation: id, last activity,
+store, source state and title. The store is `cli` or `ide`, or its path when two
+stores have the same name. Listing reads every saved copy, so it takes longer
+than `agy-reader --list`. The source states are:
+
+| State | Meaning |
+| --- | --- |
+| `original` | the session file, with no saved copy or an unreadable one |
+| `original+copy` | both, and the copy is as new as the session file |
+| `copy only` | the session file is gone |
+| `older copy` | the session file changed after the copy was saved, or cannot be opened; the row comes from the copy |
+| `unreadable` | neither file could be read; a warning gives the reason |
+
+The states come from the files' names and times. They do not say that a copy was
+checked against its session file, or that an `original+copy` session file can be
+read.
+
+To open a conversation, give `latest` (or `last`), a full id, or the start of
+one. `latest` is the first one in the list that is not a subagent's. If several
+conversations fit, or two stores hold the same id, `show` lists them with their
+store paths and opens none. Give more of the id, or name the store with
+`--root=PATH`.
+
+`show` reads the session file first, whatever the list used. It falls back to
+the saved copy when that file is gone or cannot be read, and the `Source` line
+and a warning on stderr say so. The copy is called verified only when it still
+holds the contents that sync [verified](verification.md) when it was saved. Even
+then, it may miss steps added later. Warnings also report steps that could not
+be decoded, omitted executor records, and a file named for one conversation that
+holds another.
+
+Values that look like secrets are replaced with `[REDACTED]` by the rules of the
+[MCP server](../README.md#mcp-server). They work by pattern, so read a transcript
+before you share it. `show` contacts no daemon and writes nothing to a store.
+Background `implicit/` records are not included.
+
 ## Export a session file
 
 With `export-offline`, flags precede the path. Both formats default to stdout; Markdown is the default
