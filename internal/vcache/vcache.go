@@ -360,6 +360,13 @@ func SourceFingerprint(path string) (Files, bool) {
 	return sourceFingerprint(path, false)
 }
 
+// NormalizedSourceFingerprint is SourceFingerprint with an empty WAL and its
+// pristine index treated as no WAL, as in Fingerprint. It returns false for an
+// index without a WAL that cannot be trusted.
+func NormalizedSourceFingerprint(path string) (Files, bool) {
+	return sourceFingerprint(path, true)
+}
+
 func sourceFingerprint(path string, normalizeEmptyWAL bool) (Files, bool) {
 	var files Files
 	if filepath.Ext(path) == ".pb" {
@@ -433,6 +440,7 @@ const (
 	walIndexVersion    = 3007000 // iVersion, bytes 0..3
 	walIndexIsInit     = 12      // isInit, 1 once the index is initialized
 	walIndexChecksum   = 40      // aCksum, two words over bytes 0..39
+	walIndexSalt       = 32      // aSalt, two words at bytes 32..39
 	walIndexPageSize   = 14      // szPage, or 1 for 65536
 	walIndexMxFrame    = 16      // mxFrame, the number of published frames
 
@@ -454,7 +462,7 @@ const (
 //     such a commit visible without this header changing first.
 //
 // emptyIndex is true only for an absent index or SQLite's pristine index,
-// with no checkpoint or commit history in its header.
+// with no commit history in its header.
 //
 // The files are opened and closed with plain file calls. Closing any
 // descriptor releases every POSIX lock this process holds on the file, so this
@@ -484,9 +492,12 @@ func walIndexHeader(path string) (headerHex string, emptyIndex bool) {
 			return "", false
 		}
 		// A newly initialized index has only iVersion, isInit and the
-		// checksum set. Retain any other valid header byte in the fingerprint.
+		// checksum set. A TRUNCATE checkpoint of the still empty WAL also
+		// sets new salts (walRestartHdr in src/wal.c). Once the WAL has held
+		// a commit, iChange or nPage stays set, even after a checkpoint or
+		// recovery, so retain any other valid header byte in the fingerprint.
 		pristine := [8]byte(header[4:walIndexIsInit]) == [8]byte{} &&
-			[27]byte(header[walIndexIsInit+1:walIndexChecksum]) == [27]byte{}
+			[19]byte(header[walIndexIsInit+1:walIndexSalt]) == [19]byte{}
 		return hex.EncodeToString(header), pristine
 	}
 	return "", false

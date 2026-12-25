@@ -11,7 +11,7 @@ partial or same-step stale response.
 
 ## Supported representation
 
-Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530-rejected1530-desktop2401-sendrunning1531-skillquoted1530-sources1532-config160-reads161-retained161-config162-edits162-skillunnumbered161-media163-subagentstop163-desktop243-failedread163-headless164-failedinvoke164-rejectedread164-mediawindow164-question164-workbook164-webview164-hookallowed164-prompts164` supports SQLite
+Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530-rejected1530-desktop2401-sendrunning1531-skillquoted1530-sources1532-config160-reads161-retained161-config162-edits162-skillunnumbered161-media163-subagentstop163-desktop243-failedread163-headless164-failedinvoke164-rejectedread164-mediawindow164-question164-workbook164-webview164-hookallowed164-prompts164-skillfrontmatter164` supports SQLite
 `user_version=1`, the seven known tables and their exact columns, contiguous
 zero-based indices, and `step_format=0`. All persisted protobuf fields and enum
 values must be known, except the declared source-only fields below.
@@ -495,7 +495,7 @@ literal block without a blank line, a cut read with any description but a
 folded one, escapes, inner or single quotes, other chomping or indentation
 indicators, a third key, and a read that does not start at line one derive
 nothing, so the comparison needs the presentation without metadata. The later
-`skillquoted1530` forms are the exceptions, described in their own section. Across the 499 saved
+`skillquoted1530` and `skillfrontmatter164` forms are the exceptions, described in their own sections. Across the 499 saved
 ordinary responses, the rule agrees with every one of the 23 numbered skill
 reads from line one and derives nothing where agy showed nothing. Offline
 export still omits skill metadata, as under `skill150`.
@@ -2084,8 +2084,8 @@ and two under the build before it, read the same 771-line skill this way:
 two timestamp lines, the header `Partial read (lines 1-771 of 771)` and a
 folded description. The daemon presented `skillMetadata` for each, and the
 reader, which refused that combination, reported the presentation as
-different. A timestamped partial read with any other description form is
-still refused.
+different. That profile refused a timestamped partial read with any other
+description form; `skillfrontmatter164` accepts them.
 
 Any partial read, timestamped or not, now yields skill metadata only when its
 header shows a byte window starting at zero (`Showing bytes 0-`). A window
@@ -2687,3 +2687,20 @@ It also widens three rules. `read_board` may combine `limit` with `seqs`. A fini
 foreground command with a `NotificationTimeoutSeconds` may carry `IsDaemon` false. A
 complete skill read without line numbers may end its header with
 `disable-slash-command: true`, as timestamped reads already could.
+
+`skillfrontmatter164` derives the skill name and description from more `SKILL.md`
+headers, in complete and cut reads, with or without line numbers. The name must be
+plain and come before the description.
+
+- Other keys may be present: `allowed-tools`, `version`, `author`, `license` and
+  `compatibility` with a single-line value, `disable-slash-command: true`, and a
+  `metadata:` mapping indented by two spaces per level.
+- A `>-` or `>` description may have one line or more.
+- A read cut at the byte limit may have any of the description forms a complete read may.
+- A `>` or `|` description keeps its final line break when another key follows it, and
+  loses it when it is the last key.
+
+The other keys stay in the read's text only. An isolated `agy` 1.6.4 given synthetic reads
+showed these values. It showed no metadata for a header that is not valid YAML, repeats a
+key, or has a `metadata:` value other than a mapping, and the reader derives none either.
+`agy` also accepts unknown keys, which the reader still refuses.

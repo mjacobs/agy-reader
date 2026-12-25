@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -853,5 +854,78 @@ func TestLegacyCacheReuseAndInvalidation(t *testing.T) {
 				t.Fatal("migrated source recached")
 			}
 		})
+	}
+}
+
+// testSeededEmptyWALIndex builds a valid WAL-index header with zero frames and
+// zero iChange, carrying only fresh aSalt bytes as SQLite writes for a TRUNCATE
+// checkpoint of an empty WAL.
+func testSeededEmptyWALIndex(salt2 uint32) []byte {
+	h := make([]byte, walIndexHeaderSize)
+	binary.NativeEndian.PutUint32(h[0:], walIndexVersion)
+	h[walIndexIsInit] = 1
+	copy(h[32:36], []byte{0, 0, 0, 1})
+	binary.LittleEndian.PutUint32(h[36:40], salt2)
+	s1, s2 := walIndexHeaderChecksum(h[:walIndexChecksum])
+	binary.NativeEndian.PutUint32(h[walIndexChecksum:], s1)
+	binary.NativeEndian.PutUint32(h[walIndexChecksum+4:], s2)
+	return append(h, h...)
+}
+
+func TestCacheReusesVerificationAcrossSeededEmptyWALIndex(t *testing.T) {
+	_, s, c := dummyFixture(t)
+	c.IsStale(s, alwaysFresh)
+	walPath := s.PBPath + "-wal"
+	if err := os.WriteFile(walPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeShmHeader(t, s, testSeededEmptyWALIndex(0x56193b3b))
+	if stale, reason := c.IsStale(s, alwaysFresh); stale || reason != "verified-cached" {
+		t.Fatalf("empty WAL with freshly seeded salt was not reused: stale=%v reason=%s", stale, reason)
+	}
+	// A second reopen with a different random salt2 must also reuse.
+	writeShmHeader(t, s, testSeededEmptyWALIndex(0x04c0c85d))
+	if stale, reason := c.IsStale(s, alwaysFresh); stale || reason != "verified-cached" {
+		t.Fatalf("empty WAL with rotated random salt2 was not reused: stale=%v reason=%s", stale, reason)
+	}
+}
+
+// SQLite itself writes the salts, and a WAL that held a commit never looks
+// pristine again, even after the same checkpoint empties it.
+func TestSeededWALIndexFromSQLite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "source.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	testfixture.Exec(t, db, "PRAGMA journal_mode=WAL; CREATE TABLE t(a)")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	quiet, ok := NormalizedSourceFingerprint(path)
+	if !ok {
+		t.Fatal("no fingerprint of the closed database")
+	}
+	if db, err = sql.Open("sqlite", path); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	testfixture.Exec(t, db, "PRAGMA wal_checkpoint(TRUNCATE)")
+	header, pristine := walIndexHeader(path)
+	if !pristine || len(header) != 2*walIndexHeaderSize || header[2*walIndexSalt:2*walIndexChecksum] == strings.Repeat("0", 16) {
+		t.Fatalf("checkpoint of an empty WAL: pristine=%v header=%s", pristine, header)
+	}
+	if files, ok := NormalizedSourceFingerprint(path); !ok || files != quiet {
+		t.Fatalf("empty WAL changed the normalized fingerprint: %v %+v", ok, files)
+	}
+	testfixture.Exec(t, db, "INSERT INTO t VALUES(1); PRAGMA wal_checkpoint(TRUNCATE)")
+	if info, err := os.Stat(path + "-wal"); err != nil || info.Size() != 0 {
+		t.Fatalf("WAL not truncated: %v, %v", info, err)
+	}
+	if header, pristine := walIndexHeader(path); header == "" || pristine {
+		t.Fatalf("a truncated WAL that held a commit: pristine=%v header=%s", pristine, header)
 	}
 }

@@ -176,12 +176,11 @@ func TestFrontmatter150Refusals(t *testing.T) {
 		}
 	}
 	type refusal struct {
-		name   string
-		c      denied1412Case
-		edit   func([]string) []string
-		header bool // also replace "Showing lines 1-" with "Partial read (lines 1-"
+		name string
+		c    denied1412Case
+		edit func([]string) []string
 	}
-	plain, quoted, folded := frontmatter150QuotedFolded[0], frontmatter150QuotedFolded[1], frontmatter150QuotedFolded[2]
+	quoted, folded := frontmatter150QuotedFolded[1], frontmatter150QuotedFolded[2]
 	// blockLines applies change to each nonblank block line (lines 3 up to the
 	// closing line).
 	blockLines := func(change func(string) string) func([]string) []string {
@@ -201,62 +200,55 @@ func TestFrontmatter150Refusals(t *testing.T) {
 		// Layouts never observed in the 499 saved responses: in these forms
 		// the name must be first, and plain unless the description is
 		// double-quoted (TestSingleLineSkill1530), blocks indented by two spaces, a
-		// folded block at least two lines, a literal block with a blank line,
-		// and a read cut at the byte limit only with a folded description. Two
-		// plain fields in either order stay accepted as under skill150
+		// folded block at least two lines, a literal block with a blank line.
+		// Two plain fields in either order stay accepted as under skill150
 		// (TestSkill150DescriptionFirst).
 		{"description before name, folded", folded, func(lines []string) []string {
 			name := lines[1]
 			out := append(append([]string{lines[0]}, lines[2:len(lines)-1]...), name, lines[len(lines)-1])
 			return out
-		}, false},
+		}},
 		{"quoted name, folded", folded, func(lines []string) []string {
 			lines[1] = `name: "` + strings.TrimPrefix(lines[1], "name: ") + `"`
 			return lines
-		}, false},
+		}},
 		{"folded name block", quoted, func(lines []string) []string {
 			first, rest, _ := strings.Cut(strings.TrimPrefix(lines[1], "name: "), "-")
 			return append([]string{lines[0], "name: >-", "  " + first, "  " + rest}, lines[2:]...)
-		}, false},
-		{"folded indentation 4", folded, blockLines(func(l string) string { return "  " + l }), false},
-		{"folded indentation 1", folded, blockLines(func(l string) string { return l[1:] }), false},
-		{"literal indentation 4", frontmatter150Literal, blockLines(func(l string) string { return "  " + l }), false},
-		{"single-line folded block", folded, func(lines []string) []string {
-			return append(append([]string{}, lines[:4]...), lines[len(lines)-1])
-		}, false},
-		{"partial read with literal", frontmatter150Literal, withBody, true},
-		{"partial read with plain", plain, withBody, true},
-		{"partial read with quoted", quoted, withBody, true},
-		// An unknown extra field: another frontmatter key.
-		{"extra key before the closing line", folded, insertAfter(len(strings.Split(loadContent(t, folded), "\n"))-2, "license: MIT"), false},
-		{"extra key after name", quoted, insertAfter(2, "license: MIT"), false},
-		{"duplicate description", quoted, insertAfter(2, "description: other"), false},
-		{"another key instead of name", quoted, replace(1, "name: ", "title: "), false},
+		}},
+		{"folded indentation 4", folded, blockLines(func(l string) string { return "  " + l })},
+		{"folded indentation 1", folded, blockLines(func(l string) string { return l[1:] })},
+		{"literal indentation 4", frontmatter150Literal, blockLines(func(l string) string { return "  " + l })},
+		// An unknown extra field: another frontmatter key outside the
+		// qualified Agent Skills header fields.
+		{"extra key before the closing line", folded, insertAfter(len(strings.Split(loadContent(t, folded), "\n"))-2, "unknown: value")},
+		{"extra key after name", quoted, insertAfter(2, "unknown: value")},
+		{"duplicate description", quoted, insertAfter(2, "description: other")},
+		{"another key instead of name", quoted, replace(1, "name: ", "title: ")},
 		// A changed status: another block style or chomping indicator.
-		{"folded with clip", folded, replace(2, ": >-", ": >"), false},
-		{"folded with keep", folded, replace(2, ": >-", ": >+"), false},
-		{"literal with strip", frontmatter150Literal, replace(2, ": |", ": |-"), false},
-		{"literal with keep", frontmatter150Literal, replace(2, ": |", ": |+"), false},
-		{"explicit indentation", folded, replace(2, ": >-", ": >2-"), false},
+		{"folded with keep", folded, replace(2, ": >-", ": >+")},
+		{"literal with strip", frontmatter150Literal, replace(2, ": |", ": |-")},
+		{"literal with keep", frontmatter150Literal, replace(2, ": |", ": |+")},
+		{"explicit indentation", folded, replace(2, ": >-", ": >2-")},
 		{"undoubled apostrophe in single quotes", quoted, func(lines []string) []string {
 			lines[2] = "description: 'it's " + strings.Trim(strings.TrimPrefix(lines[2], "description: "), `"`) + "'"
 			return lines
-		}, false},
-		{"escape in quotes", quoted, replace(2, `description: "`, `description: "\t`), false},
-		{"inner quote", quoted, replace(2, `description: "`, `description: "a " b `), false},
-		{"space inside quotes", quoted, replace(2, `description: "`, `description: " `), false},
+		}},
+		{"escape in quotes", quoted, replace(2, `description: "`, `description: "\t`)},
+		{"inner quote", quoted, replace(2, `description: "`, `description: "a " b `)},
+		{"space inside quotes", quoted, replace(2, `description: "`, `description: " `)},
 		// A changed argument set: the read does not start at line one, or the
 		// block lines are no longer uniform.
-		{"more-indented folded line", folded, replace(4, "  ", "    "), false},
-		{"blank line in folded block", folded, insertAfter(4, ""), false},
-		{"trailing space in block", folded, func(lines []string) []string { lines[3] += " "; return lines }, false},
-		{"tab in block", frontmatter150Literal, replace(3, "  ", "\t"), false},
+		{"more-indented folded line", folded, replace(4, "  ", "    ")},
+		{"blank line in folded block", folded, insertAfter(4, "")},
+		{"trailing space in block", folded, func(lines []string) []string { lines[3] += " "; return lines }},
+		{"tab in block", frontmatter150Literal, replace(3, "  ", "\t")},
 		{"blank last block line", frontmatter150Literal, func(lines []string) []string {
 			end := len(lines) - 1
 			return append(append(append([]string{}, lines[:end]...), ""), lines[end:]...)
-		}, false},
-		{"no closing line", folded, func(lines []string) []string { return lines[:len(lines)-1] }, false},
-		{"no opening line", folded, func(lines []string) []string { return lines[1:] }, false},
+		}},
+		{"no closing line", folded, func(lines []string) []string { return lines[:len(lines)-1] }},
+		{"no opening line", folded, func(lines []string) []string { return lines[1:] }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -266,9 +258,6 @@ func TestFrontmatter150Refusals(t *testing.T) {
 			if tc.edit != nil {
 				badFull, badShown = tc.c.editContent(t, full, shown, tc.edit)
 			}
-			if tc.header {
-				badFull, badShown = partialHeader150(t, tc.c, badFull, badShown)
-			}
 			view := obj(tc.c.stepOf(t, badShown), "viewFile")
 			if _, ok := skillFrontmatter150(view["content"].(string)); ok {
 				t.Fatal("edited frontmatter still derives metadata")
@@ -276,16 +265,16 @@ func TestFrontmatter150Refusals(t *testing.T) {
 			require1216(t, snapshot1216(t, badFull), badFull, badShown, Incomplete)
 		})
 	}
-	// The same header edit keeps a folded description, so the cases above are
-	// refused for their description form, not for the header.
-	t.Run("partial read with folded", func(t *testing.T) {
-		full, shown := folded.load(t)
-		full, shown = folded.editContent(t, full, shown, withBody)
-		_, shown = partialHeader150(t, folded, full, shown)
-		if _, ok := skillFrontmatter150(obj(folded.stepOf(t, shown), "viewFile")["content"].(string)); !ok {
-			t.Fatal("a well-formed partial read with a folded description lost its metadata")
-		}
-	})
+	// A read cut at the byte limit shows the same metadata for every form
+	// (observed with agy 1.6.4).
+	for name, c := range map[string]denied1412Case{"plain": frontmatter150QuotedFolded[0], "quoted": quoted, "folded": folded, "literal": frontmatter150Literal} {
+		t.Run("partial read with "+name, func(t *testing.T) {
+			full, shown := c.load(t)
+			full, shown = c.editContent(t, full, shown, withBody)
+			full, shown = partialHeader150(t, c, full, shown)
+			require1216(t, snapshot1216(t, full), full, shown, Verified)
+		})
+	}
 	// A read that does not start at line one carries no derived metadata.
 	t.Run("read from line two", func(t *testing.T) {
 		full, shown := folded.load(t)
