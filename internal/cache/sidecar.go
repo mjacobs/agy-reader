@@ -164,12 +164,14 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 		}
 	}
 
-	var data []byte
+	var (
+		top  map[string]json.RawMessage
+		data []byte
+	)
 	if len(t.RawJSON) > 0 {
 		// Validate that the retained payload is a trajectory object before it
 		// reaches disk. Its member values remain json.RawMessage bytes; in
 		// particular, large JSON numbers never pass through float64.
-		var top map[string]json.RawMessage
 		if err := json.Unmarshal(t.RawJSON, &top); err != nil {
 			return false, fmt.Errorf("cache: invalid raw trajectory: %w", err)
 		}
@@ -178,10 +180,6 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 		}
 		if top == nil {
 			return false, errors.New("cache: raw trajectory is not an object")
-		}
-		data = append([]byte(nil), t.RawJSON...)
-		if len(data) == 0 || data[len(data)-1] != '\n' {
-			data = append(data, '\n')
 		}
 	} else {
 		var err error
@@ -201,44 +199,62 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 		replaceUnverified bool
 	)
 	if usedSnapshot {
-		unverifiedInfo, replaceUnverified, err = readUnverifiedSnapshotTarget(dst, data)
+		freshForID := data
+		if len(freshForID) == 0 {
+			freshForID = t.RawJSON
+		}
+		unverifiedInfo, replaceUnverified, err = readUnverifiedSnapshotTarget(dst, freshForID)
 		if err != nil {
 			return false, err
 		}
 	}
-	data, err = preserveReaderMetadataFrom(dst, data)
+	existingReader, hasExistingReader, err := readExistingReaderMetadata(dst)
 	if err != nil {
 		return false, err
 	}
-	if t.Verification != nil {
-		var top map[string]json.RawMessage
-		if err := json.Unmarshal(data, &top); err != nil {
-			return false, err
-		}
-		reader := map[string]json.RawMessage{}
-		if raw := top["agyReader"]; len(raw) > 0 && string(raw) != "null" {
-			if err := json.Unmarshal(raw, &reader); err != nil {
-				// A malformed namespace has no recoverable siblings. A fresh
-				// verified payload must be able to replace this broken cache.
-				reader = map[string]json.RawMessage{}
+	if hasExistingReader || t.Verification != nil {
+		if top == nil {
+			if err := json.Unmarshal(data, &top); err != nil {
+				return false, fmt.Errorf("decode fresh sidecar payload: %w", err)
+			}
+			if top == nil {
+				return false, errors.New("cache: fresh trajectory is not an object")
 			}
 		}
-		if reader == nil {
-			reader = map[string]json.RawMessage{}
+		if hasExistingReader {
+			top["agyReader"] = existingReader
 		}
-		reader["completeness"], err = json.Marshal(t.Verification)
-		if err != nil {
-			return false, err
-		}
-		top["agyReader"], err = json.Marshal(reader)
-		if err != nil {
-			return false, err
+		if t.Verification != nil {
+			reader := map[string]json.RawMessage{}
+			if raw := top["agyReader"]; len(raw) > 0 && string(raw) != "null" {
+				if err := json.Unmarshal(raw, &reader); err != nil {
+					// A malformed namespace has no recoverable siblings. A fresh
+					// verified payload must be able to replace this broken cache.
+					reader = map[string]json.RawMessage{}
+				}
+			}
+			if reader == nil {
+				reader = map[string]json.RawMessage{}
+			}
+			reader["completeness"], err = json.Marshal(t.Verification)
+			if err != nil {
+				return false, err
+			}
+			top["agyReader"], err = json.Marshal(reader)
+			if err != nil {
+				return false, err
+			}
 		}
 		data, err = json.MarshalIndent(top, "", "  ")
 		if err != nil {
 			return false, err
 		}
 		data = append(data, '\n')
+	} else if len(t.RawJSON) > 0 {
+		data = append([]byte(nil), t.RawJSON...)
+		if len(data) == 0 || data[len(data)-1] != '\n' {
+			data = append(data, '\n')
+		}
 	}
 	if err := verifySourceDir(dst, sourcePath, false); err != nil {
 		return false, err
@@ -300,8 +316,8 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 	return false, nil
 }
 
-// preserveReaderMetadataFrom carries the reader-owned namespace forward when a
-// fresh daemon payload replaces an existing sidecar. The daemon never owns
+// readExistingReaderMetadata reads the reader-owned namespace from an existing
+// sidecar so a fresh daemon payload can carry it forward. The daemon never owns
 // agyReader, so dropping it during refresh would lose lineage (and any future
 // reader fields) before the reconciliation pass has a chance to inspect it.
 //
@@ -313,31 +329,16 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 // refresh would abort on the same corrupt file and the sidecar could only be
 // repaired by deleting it by hand. Only read errors (permissions, I/O) stay
 // fatal — those say nothing about the content and may well be transient.
-func preserveReaderMetadataFrom(dst sidecarTarget, fresh []byte) ([]byte, error) {
+func readExistingReaderMetadata(dst sidecarTarget) (json.RawMessage, bool, error) {
 	current, err := dst.readFile()
 	if errors.Is(err, fs.ErrNotExist) {
-		return fresh, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read existing sidecar metadata: %w", err)
+		return nil, false, fmt.Errorf("read existing sidecar metadata: %w", err)
 	}
 	reader, ok := extractReaderMetadata(current)
-	if !ok {
-		return fresh, nil
-	}
-	var freshTop map[string]json.RawMessage
-	if err := json.Unmarshal(fresh, &freshTop); err != nil {
-		return nil, fmt.Errorf("decode fresh sidecar payload: %w", err)
-	}
-	if freshTop == nil {
-		return nil, errors.New("cache: fresh trajectory is not an object")
-	}
-	freshTop["agyReader"] = reader
-	merged, err := json.MarshalIndent(freshTop, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("encode sidecar with reader metadata: %w", err)
-	}
-	return append(merged, '\n'), nil
+	return reader, ok, nil
 }
 
 func extractReaderMetadata(current []byte) (json.RawMessage, bool) {
@@ -523,6 +524,16 @@ func readFrom(src sidecarTarget) (*daemon.Trajectory, error) {
 	if err != nil {
 		return nil, err
 	}
+	t, err := decodeSidecar(data)
+	if err != nil {
+		return nil, err
+	}
+	t.RawJSON = append(json.RawMessage(nil), data...)
+	t.FromCache = true
+	return t, nil
+}
+
+func decodeSidecar(data []byte) (*daemon.Trajectory, error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, fmt.Errorf("unmarshal sidecar: expected JSON object")
@@ -531,8 +542,6 @@ func readFrom(src sidecarTarget) (*daemon.Trajectory, error) {
 	if err := json.Unmarshal(data, &t); err != nil {
 		return nil, fmt.Errorf("unmarshal sidecar: %w", err)
 	}
-	t.RawJSON = append(json.RawMessage(nil), data...)
-	t.FromCache = true
 	return &t, nil
 }
 

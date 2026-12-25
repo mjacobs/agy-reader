@@ -282,6 +282,61 @@ func TestFindByIDPrefersExactFilenameMatchOverInternalID(t *testing.T) {
 	}
 }
 
+func TestFindByIDExactAndInternalFallback(t *testing.T) {
+	const (
+		fileID     = "11111111-1111-4111-8111-111111111111"
+		internalID = "22222222-2222-4222-8222-222222222222"
+		impOnlyID  = "33333333-3333-4333-8333-333333333333"
+		impIntID   = "44444444-4444-4444-8444-444444444444"
+	)
+	root := t.TempDir()
+	convDir := filepath.Join(root, "conversations")
+	impDir := filepath.Join(root, "implicit")
+	if err := os.MkdirAll(convDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(impDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	convPath := filepath.Join(convDir, fileID+".db")
+	impPath := filepath.Join(impDir, impOnlyID+".db")
+	if err := os.WriteFile(convPath, syntheticDB(t, 1024, "t1", internalID), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(impPath, syntheticDB(t, 1024, "t2", impIntID), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Exact filename match populates InternalCascadeID from the matched DB.
+	got, found, err := FindByID(root, fileID)
+	if err != nil || !found || got.PBPath != convPath || got.InternalCascadeID != internalID {
+		t.Fatalf("FindByID(%q) = (%+v, %v, %v), want %s with InternalCascadeID=%s", fileID, got, found, err, convPath, internalID)
+	}
+
+	// Internal cascade_id fallback resolves both conversations/ and implicit/.
+	got, found, err = FindByID(root, internalID)
+	if err != nil || !found || got.PBPath != convPath {
+		t.Fatalf("FindByID(internal conv) = (%+v, %v, %v), want %s", got, found, err, convPath)
+	}
+	got, found, err = FindByID(root, impIntID)
+	if err != nil || !found || got.PBPath != impPath {
+		t.Fatalf("FindByID(internal imp) = (%+v, %v, %v), want %s", got, found, err, impPath)
+	}
+
+	// Internal cascade_id in conversations/ still resolves when implicit/ is unreadable.
+	if err := os.Chmod(impDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(impDir, 0o755) })
+	if _, err := os.ReadDir(impDir); err == nil {
+		return
+	}
+	got, found, err = FindByID(root, internalID)
+	if err != nil || !found || got.PBPath != convPath {
+		t.Fatalf("FindByID(internal conv with unreadable implicit) = (%+v, %v, %v), want %s", got, found, err, convPath)
+	}
+}
+
 // The WAL magic's low bit selects the byte order the checksum input words are
 // read in, matching SQLite's wal.c (bigEndCksum = magic & 1). The pairing is
 // spelled out here rather than derived, so a reader that reverses it fails

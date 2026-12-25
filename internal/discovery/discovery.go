@@ -253,7 +253,7 @@ func storeReadable(root string) bool {
 // returned in a PartialListError beside the sessions that could be read. A
 // folder that cannot be listed is reported alongside the other folder's sessions.
 func ListSessions(root string) ([]Session, error) {
-	return listSessions(root, subdirs, true)
+	return listSessions(root, subdirs, true, "")
 }
 
 // ListConversationSessions returns sessions the daemon can currently load via
@@ -261,14 +261,14 @@ func ListSessions(root string) ([]Session, error) {
 // conversations/, so implicit/ entries are visible to ListSessions but not
 // syncable here.
 func ListConversationSessions(root string) ([]Session, error) {
-	return listSessions(root, []string{"conversations"}, true)
+	return listSessions(root, []string{"conversations"}, true, "")
 }
 
 // ListConversationFiles lists the same conversations without opening databases
 // to fill InternalCascadeID. Watch mode gets the persisted ID from the source
 // snapshot when it verifies and fetches a conversation.
 func ListConversationFiles(root string) ([]Session, error) {
-	return listSessions(root, []string{"conversations"}, false)
+	return listSessions(root, []string{"conversations"}, false, "")
 }
 
 // UnreadableEntry names a conversation entry that could not be read or a
@@ -420,7 +420,7 @@ func ListProblem(err error) error {
 	return &PartialListError{Entries: blocking, readable: p.readable}
 }
 
-func listSessions(root string, buckets []string, readInternalID bool) ([]Session, error) {
+func listSessions(root string, buckets []string, readInternalID bool, matchID string) ([]Session, error) {
 	if _, err := os.Stat(root); err != nil {
 		if limit := storepath.LimitError(root); limit != nil {
 			err = limit
@@ -460,6 +460,10 @@ func listSessions(root string, buckets []string, readInternalID bool) ([]Session
 			if e.IsDir() || suffix == "" {
 				continue
 			}
+			id := strings.TrimSuffix(name, suffix)
+			if matchID != "" && !strings.EqualFold(id, matchID) {
+				continue
+			}
 			// An entry that vanished since the listing (or a dangling symlink) is
 			// skipped. Any other failure, such as a folder that lists names but
 			// cannot be searched, means the store cannot be read: fail the root
@@ -469,7 +473,7 @@ func listSessions(root string, buckets []string, readInternalID bool) ([]Session
 				if errors.Is(err, fs.ErrNotExist) {
 					continue
 				}
-				unreadable = append(unreadable, UnreadableEntry{ID: strings.TrimSuffix(name, suffix), Path: filepath.Join(dir, name), Err: err})
+				unreadable = append(unreadable, UnreadableEntry{ID: id, Path: filepath.Join(dir, name), Err: err})
 				continue
 			}
 			fullPath := filepath.Join(dir, name)
@@ -478,13 +482,12 @@ func listSessions(root string, buckets []string, readInternalID bool) ([]Session
 				if errors.Is(statErr, fs.ErrNotExist) {
 					continue
 				}
-				unreadable = append(unreadable, UnreadableEntry{ID: strings.TrimSuffix(name, suffix), Path: fullPath, Err: statErr})
+				unreadable = append(unreadable, UnreadableEntry{ID: id, Path: fullPath, Err: statErr})
 				continue
 			}
 			if targetInfo.IsDir() {
 				continue
 			}
-			id := strings.TrimSuffix(name, suffix)
 			mtime := info.ModTime()
 			var internalID string
 			if suffix == ".db" {
@@ -571,9 +574,21 @@ func listSessions(root string, buckets []string, readInternalID bool) ([]Session
 func FindByID(root, id string) (Session, bool, error) {
 	id = strings.TrimSuffix(id, ".pb")
 	id = strings.TrimSuffix(id, ".db")
+	// Most lookups name a file in conversations/, so look for that name before
+	// opening any other database. Anything else, errors included, takes the full
+	// lookup below.
+	if id != "" {
+		if matches, err := listSessions(root, []string{"conversations"}, true, id); err == nil {
+			for _, s := range matches {
+				if s.CascadeID == id {
+					return s, true, nil
+				}
+			}
+		}
+	}
 	// Check conversations/ before implicit/ so a readable conversations/<id>
 	// match succeeds even if implicit/ is unreadable.
-	convSessions, err := listSessions(root, []string{"conversations"}, true)
+	convSessions, err := listSessions(root, []string{"conversations"}, true, "")
 	if err != nil && !IsPartialList(err) {
 		return Session{}, false, err
 	}
@@ -589,7 +604,7 @@ func FindByID(root, id string) (Session, bool, error) {
 			return s, true, nil
 		}
 	}
-	impSessions, impErr := listSessions(root, []string{"implicit"}, true)
+	impSessions, impErr := listSessions(root, []string{"implicit"}, true, "")
 	if impErr != nil && !IsPartialList(impErr) {
 		for _, s := range convSessions {
 			if s.InternalCascadeID != "" && s.InternalCascadeID == id {
@@ -668,7 +683,7 @@ func ExactMatchesByID(root, id string) ([]Session, error) {
 	id = strings.TrimSuffix(id, ".db")
 	var out []Session
 	for _, bucket := range []string{"conversations", "implicit"} {
-		sessions, err := listSessions(root, []string{bucket}, false)
+		sessions, err := listSessions(root, []string{bucket}, false, id)
 		if err != nil && !IsPartialList(err) {
 			if len(out) > 0 {
 				break

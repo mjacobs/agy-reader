@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -14,11 +15,9 @@ import (
 //go:embed trajectory-sidecar.schema.json
 var SchemaBytes []byte
 
-var compiledSchema *jsonschema.Schema
-
 const schemaResourceURL = "https://github.com/mjacobs/agy-reader/schema/trajectory-sidecar.schema.json"
 
-func init() {
+var compiledSchema = sync.OnceValue(func() *jsonschema.Schema {
 	schemaDoc, err := jsonschema.UnmarshalJSON(bytes.NewReader(SchemaBytes))
 	if err != nil {
 		panic(fmt.Sprintf("internal/contract: unmarshal embedded schema: %v", err))
@@ -31,8 +30,8 @@ func init() {
 	if err != nil {
 		panic(fmt.Sprintf("internal/contract: compile schema: %v", err))
 	}
-	compiledSchema = sch
-}
+	return sch
+})
 
 // ValidateBytes validates raw trajectory JSON bytes against the sidecar JSON schema.
 // Number-preserving decoding (json.Number) is used so numbers outside the float64
@@ -42,7 +41,7 @@ func ValidateBytes(data []byte) error {
 	if err != nil {
 		return fmt.Errorf("parse JSON: %w", err)
 	}
-	if err := compiledSchema.Validate(doc); err != nil {
+	if err := compiledSchema().Validate(doc); err != nil {
 		return fmt.Errorf("contract validation failed: %w", err)
 	}
 	return nil

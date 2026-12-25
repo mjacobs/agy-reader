@@ -12,6 +12,18 @@ func (t *Trajectory) WorkflowParentCascadeID() string {
 	return CanonicalCascadeID(origin.ConversationID)
 }
 
+// WorkflowOrigin returns the parent, the step index inside that parent and the
+// run_workflow call that a workflow child records about its launch. ok is false
+// when the record is missing or incomplete. Only a parent step that repeats the
+// same call establishes a link; see WorkflowStep.
+func (t *Trajectory) WorkflowOrigin() (parent string, step int, call ToolCall, ok bool) {
+	o, ok := t.workflowOrigin()
+	if !ok {
+		return "", 0, ToolCall{}, false
+	}
+	return CanonicalCascadeID(o.ConversationID), *o.StepIndex, o.ToolCall, true
+}
+
 type workflowOrigin struct {
 	ConversationID string   `json:"conversationId"`
 	StepIndex      *int     `json:"stepIndex"`

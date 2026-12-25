@@ -101,6 +101,7 @@ func (s *Snapshot) withoutLegacyModelChoices() (*Snapshot, bool) {
 	current := *s
 	current.trajectory = trajectory
 	current.sourceOnly = append(append([]SourceOnlyField{}, s.sourceOnly...), names.record(), models.record())
+	current.projCache = &projectionCache{}
 	return &current, true
 }
 

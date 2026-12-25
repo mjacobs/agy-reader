@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -518,5 +519,152 @@ func TestReadCascadeIDReadOnlyArchiveCleanlyClosedWAL(t *testing.T) {
 	}
 	if got, err := ReadCascadeID(t.Context(), dbPath); err == nil || got != "" {
 		t.Fatalf("ReadCascadeID with -wal present in 0555 dir = (%q, %v), want error and empty ID", got, err)
+	}
+}
+
+func TestHashHTMLEscapedJSONAndParsedEquivalence(t *testing.T) {
+	samples := []string{
+		`{"cascadeId":"11111111-1111-4111-8111-111111111111","metadata":{},"steps":[]}`,
+		`{"cascadeId":"id","text":"a < b && c > d & <script>","sep":"\u2028\u2029","rawSep":"a` + "\u2028" + `b` + "\u2029" + `c","big":9007199254740993,"agyReader":{"parentCascadeId":"22222222-2222-4222-8222-222222222222"}}`,
+		`{"a":"<&>","b":["\u003c","\u003e","\u0026"],"nested":{"k<1>":"v&2","n":1.5e20}}`,
+	}
+	for i, raw := range samples {
+		want, err := PayloadDigest([]byte(raw))
+		if err != nil {
+			t.Fatalf("sample %d PayloadDigest: %v", i, err)
+		}
+		top, err := decodePayloadObject([]byte(raw))
+		if err != nil {
+			t.Fatalf("sample %d decodePayloadObject: %v", i, err)
+		}
+		compact, err := encodeCompactPayload(top)
+		if err != nil {
+			t.Fatalf("sample %d encodeCompactPayload: %v", i, err)
+		}
+		if got := hashHTMLEscapedJSON(compact); got != want {
+			t.Fatalf("sample %d hashHTMLEscapedJSON = %s, want %s", i, got, want)
+		}
+	}
+
+	// Verify hasCommandWait147Parsed matches hasCommandWait147 across edge cases.
+	s, _ := fixture(t)
+	projected, err := project(s.trajectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitInputs := []string{
+		`{"cascadeId":"11111111-1111-4111-8111-111111111111"}`,
+		`{"steps":null}`,
+		`{"steps":"bad"}`,
+		`{"steps":[null]}`,
+		`{"steps":["bad"]}`,
+		`{"steps":[{"runCommand":{"waitMsBeforeAsync":0}}]}`,
+		`{"steps":[{"run_command":{"wait_ms_before_async":null}}]}`,
+		`{"steps":[{"runCommand":{"commandLine":"echo hi"}}]}`,
+	}
+	for _, raw := range waitInputs {
+		wantP, wantS, wantErr := hasCommandWait147(s.trajectory, projected, []byte(raw))
+		top, err := decodePayloadObject([]byte(raw))
+		if err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		gotP, gotS, gotErr := hasCommandWait147Parsed(s.trajectory, projected, top)
+		if gotP != wantP || gotS != wantS || (gotErr != nil) != (wantErr != nil) {
+			t.Fatalf("hasCommandWait147Parsed(%s) = (%v,%v,%v), want (%v,%v,%v)",
+				raw, gotP, gotS, gotErr, wantP, wantS, wantErr)
+		}
+	}
+}
+
+func TestReadSnapshotOwnedValidationInvariants(t *testing.T) {
+	// Root-level trajectory_type and source enums must still be validated in
+	// field-number order as UnknownShape refusals.
+	for _, tc := range []struct {
+		name  string
+		query string
+		want  string
+	}{
+		{"invalid trajectory_type", "UPDATE trajectory_meta SET trajectory_type=99999", "unsupported enum in gemini_coder.Trajectory.trajectory_type"},
+		{"invalid source", "UPDATE trajectory_meta SET source=99999", "unsupported enum in gemini_coder.Trajectory.source"},
+		{"both invalid uses lower field number", "UPDATE trajectory_meta SET trajectory_type=99999, source=99999", "unsupported enum in gemini_coder.Trajectory.trajectory_type"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "enum.db")
+			db := testfixture.Source(t, p, []byte(syntheticRaw))
+			testfixture.Exec(t, db, tc.query)
+			_, err := ReadSnapshot(t.Context(), p)
+			if err == nil || !IsUnsupported(err) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ReadSnapshot = %v, want UnsupportedError containing %q", err, tc.want)
+			}
+			var shape *UnknownShape
+			if !errors.As(err, &shape) || shape.CascadeID != "11111111-1111-4111-8111-111111111111" {
+				t.Fatalf("expected UnknownShape with cascade ID, got %T %v", err, err)
+			}
+		})
+	}
+
+	// Empty redundant column must still fail when the step payload carries that field,
+	// and non-empty redundant column must still fail when the step payload lacks it.
+	t.Run("empty metadata column disagrees with step metadata", func(t *testing.T) {
+		raw := `{"cascadeId":"11111111-1111-4111-8111-111111111111","metadata":{},"steps":[{"type":"CORTEX_STEP_TYPE_RUN_COMMAND","metadata":{"toolSource":"CORTEX_COMPONENT_SOURCE_BUILTIN"},"runCommand":{"commandLine":"echo x"}}]}`
+		p := filepath.Join(t.TempDir(), "metacol.db")
+		db := testfixture.Source(t, p, []byte(raw))
+		testfixture.Exec(t, db, "UPDATE steps SET metadata=X'' WHERE idx=0")
+		if _, err := ReadSnapshot(t.Context(), p); err == nil || !IsUnsupported(err) {
+			t.Fatalf("ReadSnapshot = %v, want UnsupportedError", err)
+		}
+	})
+	t.Run("non-empty error column disagrees with absent step error", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "errcol.db")
+		db := testfixture.Source(t, p, []byte(syntheticRaw))
+		testfixture.Exec(t, db, "UPDATE steps SET error_details=X'0a04626f6f6d' WHERE idx=0")
+		if _, err := ReadSnapshot(t.Context(), p); err == nil || !IsUnsupported(err) {
+			t.Fatalf("ReadSnapshot = %v, want UnsupportedError", err)
+		}
+	})
+}
+
+func TestSnapshotProjectionCacheAndIsolation(t *testing.T) {
+	s, _ := fixture(t)
+	before := proto.Clone(s.trajectory)
+
+	// Refusal populates the projection cache; CheckAttestation reuses it without
+	// mutating s.trajectory.
+	if err := s.Refusal(); err != nil {
+		t.Fatalf("Refusal = %v, want nil", err)
+	}
+	a, r := s.VerifyResponses([]byte(syntheticRaw), []byte(syntheticPresentation))
+	if r.State != Verified {
+		t.Fatalf("VerifyResponses = %+v", r)
+	}
+	if r := s.CheckAttestation([]byte(syntheticPresentation), a); r.State != Verified {
+		t.Fatalf("CheckAttestation = %+v", r)
+	}
+	if !proto.Equal(before, s.trajectory) {
+		t.Fatal("s.trajectory was mutated by projection caching")
+	}
+
+	// withoutLegacyModelChoices must not inherit s's cached projection.
+	legacyRaw := `{"cascadeId":"11111111-1111-4111-8111-111111111111","metadata":{},"generatorMetadata":[{"plannerConfig":{"toolConfig":{"invokeSubagent":{"modelOptions":{"options":[{"name":"fast","model":{"modelName":"gemini-fast"}}]}}}}}],"steps":[{"type":"CORTEX_STEP_TYPE_RUN_COMMAND","runCommand":{"commandLine":"echo hi"}}]}`
+	p := filepath.Join(t.TempDir(), "legacy_choices.db")
+	testfixture.Source(t, p, []byte(legacyRaw))
+	ls, err := ReadSnapshot(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origProj, err := ls.projected()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stripped, ok := ls.withoutLegacyModelChoices()
+	if !ok {
+		t.Fatal("expected withoutLegacyModelChoices to succeed")
+	}
+	strippedProj, err := stripped.projected()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proto.Equal(origProj, strippedProj) {
+		t.Fatal("withoutLegacyModelChoices served stale cached projection from original snapshot")
 	}
 }
