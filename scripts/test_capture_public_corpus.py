@@ -228,6 +228,23 @@ class TestScrubber(unittest.TestCase):
         self.assertEqual(got["executorMetadatas"], [{"idx": 0}, {"idx": 1}])
         self.assertEqual(len(calls), 2)
 
+    def test_fetch_trajectory_holds_lists_to_the_advertised_total(self) -> None:
+        cid = "10000000-0000-4000-8000-000000000001"
+
+        def fetch(steps: list, **envelope: object) -> dict:
+            reply = {"trajectory": {"cascadeId": cid, "steps": steps}, **envelope}
+            with mock.patch.object(cpc, "_post_json", return_value=reply):
+                return cpc._fetch_trajectory("http://127.0.0.1:1", cid, full=True)
+
+        for total in (0, -1, "1", True, 100001):
+            with self.subTest(total=total), self.assertRaises(RuntimeError):
+                fetch([{}], numTotalSteps=total)
+        with self.assertRaises(RuntimeError):
+            fetch([{}, {}], numTotalSteps=1)
+        self.assertEqual(fetch([{}])["steps"], [{}])
+        self.assertEqual(fetch([{}], numTotalSteps=None)["steps"], [{}])
+        self.assertEqual(fetch([], numTotalSteps=0)["steps"], [])
+
     def test_scrub_directory_refuses_partial_audit_sweep(self) -> None:
         cid1 = "11111111-2222-4333-8444-555555555555"
         cid2 = "22222222-3333-4444-8555-666666666666"

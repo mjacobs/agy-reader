@@ -488,9 +488,17 @@ def _fetch_trajectory(
             "generatorMetadata": "numTotalGeneratorMetadata",
             "executorMetadatas": "numTotalExecutorMetadata",
         }[field]
-        total = int(resp.get(total_key, 0) or 0)
+        # An absent total says nothing about the list; zero says it is empty. The
+        # accepted values are those of the Go reader (internal/daemon/recovery.go).
+        total = resp.get(total_key)
+        if total is None:
+            continue
+        if type(total) is not int or not 0 <= total <= 100000:
+            raise RuntimeError(f"invalid {total_key}={total!r} for {cascade_id}")
         items = list(traj.get(field) or [])
-        while total and len(items) < total:
+        if len(items) > total:
+            raise RuntimeError(f"{field} has {len(items)} items, more than {total_key}={total} for {cascade_id}")
+        while len(items) < total:
             page_req: dict[str, Any] = {"cascadeId": cascade_id, offset_key: len(items)}
             if full or field != "steps":
                 page_req["trajectoryVerbosity"] = "CLIENT_TRAJECTORY_VERBOSITY_FULL"
@@ -502,8 +510,6 @@ def _fetch_trajectory(
                     f"{method} returned invalid page length {len(chunk)} at offset {len(items)} of {total} for {cascade_id}"
                 )
             items.extend(chunk)
-        if total and len(items) != total:
-            raise RuntimeError(f"{method} assembled {len(items)} items, want {total} for {cascade_id}")
         if items:
             traj[field] = items
     return traj
