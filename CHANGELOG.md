@@ -14,6 +14,11 @@
 
 ### Fixed
 
+- Sync and export more conversations from headless agy 1.6.4 runs and swarms. One
+  call that was refused at a permission prompt, canceled, or rejected for its
+  arguments blocked the whole conversation. The reader now accepts the forms
+  these runs saved, including edits that matched nothing in the file. See
+  [`prompts164`](docs/completeness.md#supported-representation).
 - T3 Code conversations sync again with agy 1.6.0 and later on Linux. That agy
   refuses requests without its token, and the reader only looked for the token
   when T3 Code's server ran as `antigravity acp`, not as `agy acp`. The watcher

@@ -19,9 +19,10 @@ const (
 	skillLiteralAny                // every read (desktop 2.39)
 	skillQuoted1530                // quoted fields and trailing directives
 	skillUnnumbered161             // lines saved without their numbers
+	skillSlashFlag164              // the same with disable-slash-command
 )
 
-const skillNewest = skillUnnumbered161
+const skillNewest = skillSlashFlag164
 
 func skillMetadata150(historical proto.Message) proto.Message {
 	out, _ := skillMetadata(historical, skillNewest)
@@ -174,9 +175,15 @@ func skillFrontmatter(content string, rules skillRules) (map[string]string, skil
 	}
 	// The captured swarm monitor skill adds this flag after its folded
 	// description. It stays in the saved content, outside the displayed name
-	// and description. Other extra frontmatter remains unqualified.
-	if timestamped && body[1] == "description: >-" && body[len(body)-1] == "disable-slash-command: true" {
-		body = body[:len(body)-1]
+	// and description. Other extra frontmatter remains unqualified. agy 1.6.4
+	// presents the same metadata for a complete unnumbered read of such a skill.
+	if body[1] == "description: >-" && body[len(body)-1] == "disable-slash-command: true" {
+		switch {
+		case timestamped:
+			body = body[:len(body)-1]
+		case !numbered && !partial && rules >= skillSlashFlag164:
+			body, used = body[:len(body)-1], skillSlashFlag164
+		}
 	}
 	// Desktop retains a single-line argument hint in the read, while the
 	// presented skill metadata still carries only its name and description.
