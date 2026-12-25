@@ -768,6 +768,23 @@
       ],
       "notes": "RPC presentation drops a persisted step relative to the SQLite source",
       "expectedReason": "differs from supported source projection"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000e61",
+      "slug": "syn-timedprompt164",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "synthetic",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/syn-timedprompt164/full.json",
+      "defaultFile": "cases/syn-timedprompt164/default.json",
+      "features": [
+        "run_command",
+        "NotificationTimeoutSeconds",
+        "timedprompt164",
+        "rejected"
+      ],
+      "notes": "Invented command with a notification timeout, refused at a prompt nobody could answer"
     }
   ]
 }

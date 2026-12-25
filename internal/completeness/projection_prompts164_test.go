@@ -116,6 +116,68 @@ func TestRejectedCommand164(t *testing.T) {
 	}
 }
 
+// timedRejectedStep164 is rejectedStep164 for a call that also asked for a
+// notification timeout.
+func timedRejectedStep164(t *testing.T, command, pattern string, args map[string]any) map[string]any {
+	t.Helper()
+	call := map[string]any{"CommandLine": command, "WaitMsBeforeAsync": 10000, "NotificationTimeoutSeconds": 30, "toolSummary": "List fixtures"}
+	for name, value := range args {
+		call[name] = value
+	}
+	other, generic := desktopTool236(t, "run_command", "ERROR", call)
+	step := rejectedStep164(t, command, pattern, 10000)
+	step["generic"] = generic
+	step["metadata"].(map[string]any)["toolCall"] = other["metadata"].(map[string]any)["toolCall"]
+	return step
+}
+
+// The refused command may also have asked for a notification timeout. The
+// ordinary response shows neither the timeout nor the wait.
+func TestTimedRejectedCommand164(t *testing.T) {
+	const command = "ls -la && echo \"=== NOTES ===\" && agy changelog"
+	step := timedRejectedStep164(t, command, "ls", nil)
+	raw := desktopTrajectory236(t, step)
+	shown := desktopPresentation236(t, step, "RUN_COMMAND", "runCommand", unrun164(command))
+	s := snapshot1216(t, raw)
+	requireOfflineMatchesRPC(t, s, raw, shown)
+	for _, change := range [][2]string{
+		{`"blocking":true,`, ``},
+		{`"blocking":true,`, `"blocking":true,"waitMsBeforeAsync":"10000",`},
+		{`"shellName":"bash"`, `"shellName":"zsh"`},
+		{`"combinedOutput":{}`, `"combinedOutput":{"full":"ran"}`},
+	} {
+		require1216(t, s, raw, replace1216(t, shown, change[0], change[1]), Incomplete)
+	}
+	refuse164(t, raw, shown, [][2]string{
+		{`"persistGrants":{}`, `"allow":true,"persistGrants":{}`},
+		{`"persistGrants":{}`, `"persistGrants":{"allow":["command(ls)"]}`},
+		{`"stepIndex":3,"trajectoryId":"fixture-run"}}`, `"stepIndex":4,"trajectoryId":"fixture-run"}}`},
+		{`"suggestedPersistPattern":"ls"`, `"suggestedPersistPattern":"other"`},
+		{`"actionDescription":"List fixtures"`, `"actionDescription":"Something else"`},
+		{`"shellName":"bash",`, ``},
+		{`TYPE_DEFAULT_FALLBACK`, `TYPE_EFFECTIVE_GRANT`},
+		{`failed for unsandboxed`, `failed for sandboxed`},
+		{`{"updatedStatus":"CORTEX_STEP_STATUS_WAITING"},`, ``},
+		{`COMPONENT_SOURCE_BUILTIN`, `COMPONENT_SOURCE_UNSPECIFIED`},
+		{`"toolSource":`, `"preToolHookResults":[{"decision":"allow"}],"toolSource":`},
+		{`"NotificationTimeoutSeconds":"30"`, `"NotificationTimeoutSeconds":"31"`},
+		{`"generic":{`, `"generic":{"result":{"result":"ran"},`},
+	})
+	for name, args := range map[string]map[string]any{
+		"zero timeout":    {"NotificationTimeoutSeconds": 0},
+		"timeout as text": {"NotificationTimeoutSeconds": "30"},
+		"sandbox bypass":  {"BypassSandbox": true},
+		"daemon false":    {"IsDaemon": false},
+		"empty summary":   {"toolSummary": ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			step := timedRejectedStep164(t, command, "ls", args)
+			raw := desktopTrajectory236(t, step)
+			require1216(t, snapshot1216(t, raw), raw, desktopPresentation236(t, step, "RUN_COMMAND", "runCommand", unrun164(command)), Unknown)
+		})
+	}
+}
+
 // The run stopped while the prompt was open.
 func TestCanceledPrompt164(t *testing.T) {
 	step, _ := desktopTool236(t, "run_command", "CANCELED", map[string]any{"CommandLine": "which sample", "WaitMsBeforeAsync": 10000, "toolSummary": "List fixtures"},

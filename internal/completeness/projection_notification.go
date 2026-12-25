@@ -73,7 +73,7 @@ func notificationCommandWait(step, generic protoreflect.Message, approved bool) 
 		return 0, args.bypass && args.timeout == 1800 && args.wait == 5000 && onlyFields(step, fieldSet("type", "status", "metadata", "error", "generic")) && onlyFields(generic, fieldSet("args")) && exactHistoricalError(step, notificationRejection) && historicalTransitions(step, pending, status)
 	}
 	if status == "CORTEX_STEP_STATUS_ERROR" {
-		return 0, !args.bypass && timedCommandRejected(step, generic, args.command)
+		return 0, !args.bypass && (timedCommandRejected(step, generic, args.command) || timedCommandRefused164(step, generic, args.command))
 	}
 	if approved {
 		// Both strict-mode captures kept their one permission exchange.
