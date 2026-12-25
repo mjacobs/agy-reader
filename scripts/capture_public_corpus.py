@@ -28,31 +28,33 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-# Where a token may start: at a word boundary, or right after a JSON escape. A
-# value still serialized as JSON, such as argumentsJson, writes a line break as
-# backslash-n, and that n is a word character.
-_AFTER_ESCAPE = r"(?<=\\[nrtfb])|(?<=\\u[0-9a-fA-F]{4})"
-_TOKEN_START = rf"(?:\b|{_AFTER_ESCAPE})"
+# A value still serialized as JSON, such as argumentsJson, writes a line break
+# as backslash-n, and that n is a word character: it hides the start of whatever
+# follows it from the patterns below. They are therefore also tried with the
+# escapes decoded (the check) or from right after an escape (the scrubber), each
+# time after the search of the text as it is, never in place of it.
+JSON_ESCAPE_RE = re.compile(r"\\(?:[nrtfb]|u[0-9a-fA-F]{4})")
+_AFTER_ESCAPE = r"(?:(?<=\\[nrtfb])|(?<=\\u[0-9a-fA-F]{4}))"
 
 CANONICAL_UUID_PREFIX = "10000000-0000-4000-8000-00000000"
 CANONICAL_UUID_RE = re.compile(r"^10000000-0000-4000-8000-00000000[0-9a-f]{4}$")
 UUID_RE = re.compile(
-    _TOKEN_START + r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
+    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
 )
 
 ALLOWED_EMAIL_DOMAINS = {"example.com", "example.org", "example.test"}
-EMAIL_RE = re.compile(_TOKEN_START + r"([A-Za-z0-9._%+\-]+)@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b")
+EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+\-]+)@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})\b")
 
 # Match /home/<user> and /Users/<user> where <user> is not "fixture".
-HOME_PATH_RE = re.compile(rf"(?:(?<![A-Za-z0-9_])|{_AFTER_ESCAPE})" + r"/(?:home|Users)/([A-Za-z0-9._\-]+)")
+HOME_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])/(?:home|Users)/([A-Za-z0-9._\-]+)")
 CLEANROOM_WS_RE = re.compile(r"/tmp/agy-cleanroom-[A-Za-z0-9._\-]+/workspace")
 CLEANROOM_HOME_RE = re.compile(r"/tmp/agy-cleanroom-[A-Za-z0-9._\-]+(?:/home)?")
 TMP_HOME_RE = re.compile(r"/tmp/[A-Za-z0-9._\-]*cleanroom[A-Za-z0-9._\-]*")
 
 # Private, LAN, and tailnet/CGNAT IPv4 ranges.
-IPV4_RE = re.compile(_TOKEN_START + r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b")
+IPV4_RE = re.compile(r"\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b")
 PRIVATE_HOST_RE = re.compile(
-    _TOKEN_START + r"[A-Za-z0-9][A-Za-z0-9\-]*(?:\.[A-Za-z0-9\-]+)*\.(?:ts\.net|tailnet|local|lan|home\.arpa|internal)\b",
+    r"\b[A-Za-z0-9][A-Za-z0-9\-]*(?:\.[A-Za-z0-9\-]+)*\.(?:ts\.net|tailnet|local|lan|home\.arpa|internal)\b",
     re.IGNORECASE,
 )
 
@@ -60,22 +62,22 @@ PRIVATE_HOST_RE = re.compile(
 # unless the matched value contains FAKE_TEST_).
 SYNTHETIC_MARKER = "FAKE_TEST_"
 REAL_SECRET_PATTERNS = [
-    ("openai-or-anthropic-key", re.compile(_TOKEN_START + r"sk-[A-Za-z0-9_\-]{16,}")),
-    ("prefixed-api-key", re.compile(_TOKEN_START + r"(?:sk|rk|pk)[_\-](?:live|test|ant|proj|or|svcacct|admin)[A-Za-z0-9_\-]{12,}")),
-    ("github-classic-token", re.compile(_TOKEN_START + r"gh[pousr]_[A-Za-z0-9]{16,}")),
-    ("github-pat", re.compile(_TOKEN_START + r"github_pat_[A-Za-z0-9_]{16,}")),
-    ("gitlab-token", re.compile(_TOKEN_START + r"gl(?:pat|dt|rt|cbt|ptt|soat)-[A-Za-z0-9_\-.]{16,}")),
-    ("slack-token", re.compile(_TOKEN_START + r"xox[a-z]-[A-Za-z0-9\-]{10,}")),
-    ("aws-access-key", re.compile(_TOKEN_START + r"(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\b")),
-    ("google-api-key", re.compile(_TOKEN_START + r"AIza[A-Za-z0-9_\-]{20,}")),
-    ("google-oauth-token", re.compile(_TOKEN_START + r"ya29\.[A-Za-z0-9_\-]{16,}")),
-    ("google-client-secret", re.compile(_TOKEN_START + r"GOCSPX-[A-Za-z0-9_\-]{16,}")),
-    ("google-refresh-token", re.compile(_TOKEN_START + r"1//0[A-Za-z0-9_\-]{20,}")),
-    ("npm-token", re.compile(_TOKEN_START + r"npm_[A-Za-z0-9]{20,}")),
-    ("pypi-token", re.compile(_TOKEN_START + r"pypi-[A-Za-z0-9_\-]{20,}")),
-    ("hf-token", re.compile(_TOKEN_START + r"hf_[A-Za-z0-9]{20,}")),
-    ("tailscale-key", re.compile(_TOKEN_START + r"tskey-[A-Za-z0-9\-]{12,}")),
-    ("jwt", re.compile(_TOKEN_START + r"eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}(?:\.[A-Za-z0-9_\-]*)?")),
+    ("openai-or-anthropic-key", re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}")),
+    ("prefixed-api-key", re.compile(r"\b(?:sk|rk|pk)[_\-](?:live|test|ant|proj|or|svcacct|admin)[A-Za-z0-9_\-]{12,}")),
+    ("github-classic-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{16,}")),
+    ("github-pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{16,}")),
+    ("gitlab-token", re.compile(r"\bgl(?:pat|dt|rt|cbt|ptt|soat)-[A-Za-z0-9_\-.]{16,}")),
+    ("slack-token", re.compile(r"\bxox[a-z]-[A-Za-z0-9\-]{10,}")),
+    ("aws-access-key", re.compile(r"\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\b")),
+    ("google-api-key", re.compile(r"\bAIza[A-Za-z0-9_\-]{20,}")),
+    ("google-oauth-token", re.compile(r"\bya29\.[A-Za-z0-9_\-]{16,}")),
+    ("google-client-secret", re.compile(r"\bGOCSPX-[A-Za-z0-9_\-]{16,}")),
+    ("google-refresh-token", re.compile(r"\b1//0[A-Za-z0-9_\-]{20,}")),
+    ("npm-token", re.compile(r"\bnpm_[A-Za-z0-9]{20,}")),
+    ("pypi-token", re.compile(r"\bpypi-[A-Za-z0-9_\-]{20,}")),
+    ("hf-token", re.compile(r"\bhf_[A-Za-z0-9]{20,}")),
+    ("tailscale-key", re.compile(r"\btskey-[A-Za-z0-9\-]{12,}")),
+    ("jwt", re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}(?:\.[A-Za-z0-9_\-]*)?")),
     ("private-key-block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)|-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----", re.DOTALL)),
 ]
 
@@ -135,6 +137,14 @@ IGNORED_LOCAL_HOSTNAMES = {"localhost", "fixture-host", "sandbox", "container", 
 
 def _is_sensitive_hostname(host: str) -> bool:
     return bool(host) and len(host) >= 3 and host.lower() not in IGNORED_LOCAL_HOSTNAMES
+
+
+def _anchored_after_escape(pat: re.Pattern[str]) -> re.Pattern[str] | None:
+    """Return pat starting right after a JSON escape instead of at its own boundary."""
+    for boundary in (r"\b", r"(?<![A-Za-z0-9_])"):
+        if pat.pattern.startswith(boundary):
+            return re.compile(_AFTER_ESCAPE + pat.pattern[len(boundary):], pat.flags)
+    return None
 
 
 def _scrub_system_prompt(s: str) -> str:
@@ -758,30 +768,37 @@ class Scrubber:
             out = out.replace(hp, "/home/fixture")
         out = CLEANROOM_HOME_RE.sub("/home/fixture", out)
         out = TMP_HOME_RE.sub("/home/fixture", out)
-        out = HOME_PATH_RE.sub(
-            lambda m: m.group(0) if m.group(1) == "fixture" else "/home/fixture", out
-        )
-        out = EMAIL_RE.sub(
+        # Each rule is applied here as it is met. The second round below repeats
+        # them from right after an escape: run last, it can only add to the first.
+        rules: list[tuple[re.Pattern[str], Any]] = []
+
+        def apply(pat: re.Pattern[str], repl: Any) -> None:
+            nonlocal out
+            rules.append((pat, repl))
+            out = pat.sub(repl, out)
+
+        apply(HOME_PATH_RE, lambda m: m.group(0) if m.group(1) == "fixture" else "/home/fixture")
+        apply(
+            EMAIL_RE,
             lambda m: m.group(0) if m.group(2).lower() in ALLOWED_EMAIL_DOMAINS else "fixture@example.com",
-            out,
         )
-        out = PRIVATE_HOST_RE.sub("fixture.example.test", out)
+        apply(PRIVATE_HOST_RE, "fixture.example.test")
         if _is_sensitive_hostname(self.local_hostname):
-            out = re.sub(
-                rf"{_TOKEN_START}{re.escape(self.local_hostname)}\b",
-                "fixture-host",
-                out,
-            )
-        out = IPV4_RE.sub(self._scrub_ip, out)
+            apply(re.compile(rf"\b{re.escape(self.local_hostname)}\b"), "fixture-host")
+        apply(IPV4_RE, self._scrub_ip)
         out = _scrub_system_prompt(out)
         for _, pat in REAL_SECRET_PATTERNS:
-            out = pat.sub(
+            apply(
+                pat,
                 lambda m: m.group(0)
                 if (self.allow_synthetic_secrets and SYNTHETIC_MARKER in m.group(0))
                 else "fixture-redacted",
-                out,
             )
-        out = UUID_RE.sub(lambda m: self.map_uuid(m.group(0)), out)
+        apply(UUID_RE, lambda m: self.map_uuid(m.group(0)))
+        for pat, repl in rules:
+            anchored = _anchored_after_escape(pat)
+            if anchored:
+                out = anchored.sub(repl, out)
         return out
 
     @staticmethod
@@ -900,7 +917,30 @@ def check_privacy_text(
     label: str = "<input>",
     forbidden_tokens: tuple[str, ...] = (),
 ) -> list[str]:
-    """Check raw text for private paths, hosts, IPs, emails, secrets, and bad UUIDs."""
+    """Check raw text for private paths, hosts, IPs, emails, secrets, and bad UUIDs.
+
+    The text is searched as it is, and again with its JSON escapes decoded to
+    line breaks.
+    """
+    options: dict[str, Any] = {
+        "allow_synthetic_secrets": allow_synthetic_secrets,
+        "label": label,
+        "forbidden_tokens": forbidden_tokens,
+    }
+    issues = _search_privacy(text, **options)
+    decoded = JSON_ESCAPE_RE.sub("\n", text)
+    if decoded != text:
+        issues += [i for i in _search_privacy(decoded, **options) if i not in issues]
+    return issues
+
+
+def _search_privacy(
+    text: str,
+    *,
+    allow_synthetic_secrets: bool,
+    label: str,
+    forbidden_tokens: tuple[str, ...],
+) -> list[str]:
     issues: list[str] = []
     for m in HOME_PATH_RE.finditer(text):
         if m.group(1) != "fixture":
@@ -909,7 +949,7 @@ def check_privacy_text(
         issues.append(f"{label}: private/tailnet hostname {m.group(0)!r}")
     host = socket.gethostname()
     if _is_sensitive_hostname(host):
-        if re.search(rf"{_TOKEN_START}{re.escape(host)}\b", text):
+        if re.search(rf"\b{re.escape(host)}\b", text):
             issues.append(f"{label}: local hostname {host!r}")
     for tok in forbidden_tokens:
         if tok and tok in text:

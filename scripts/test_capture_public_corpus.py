@@ -478,6 +478,19 @@ class TestPrivacyGate(unittest.TestCase):
                 issues = cpc.check_privacy_corpus(corpus)
                 self.assertTrue(any("<joined>: secret pattern" in i for i in issues), issues)
 
+    def test_a_match_after_an_escape_hides_no_other_match(self) -> None:
+        # Each value begins at a word boundary inside something that is allowed
+        # and begins earlier, right after the escape.
+        for text, private in (
+            ("a\\n5.10.0.0.1", "10.0.0.1"),
+            ("a\\n1.192.168.1.5", "192.168.1.5"),
+            ("a\\u000a5.10.0.0.1", "10.0.0.1"),
+        ):
+            with self.subTest(text=text):
+                issues = cpc.check_privacy_text(text, label="t")
+                self.assertIn(f"t: private/tailnet IP {private!r}", issues)
+                self.assertNotIn(private, cpc.Scrubber().scrub_string(text))
+
     def test_an_argument_named_like_a_reply_is_only_an_argument(self) -> None:
         cid = "10000000-0000-4000-8000-000000000001"
         pieces = [{"text": {"text": "ghp_" + "ABC"}}, {"text": {"text": "DEFGHIJKLMNOP"}}]
