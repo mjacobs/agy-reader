@@ -37,7 +37,7 @@ func qualifySwarm155(step, generic, result protoreflect.Message) error {
 		ok = exact() || (exact("status") && value("status") == "true") || (exact("since") && number("since", false)) || (exact("limit") && number("limit", true)) ||
 			(exact("since", "limit") && number("since", false) && number("limit", true)) ||
 			(exact("limit", "status") && number("limit", true) && value("status") == "true")
-		if exact("seqs") {
+		if exact("seqs") || (exact("limit", "seqs") && number("limit", true)) {
 			var seqs []uint64
 			ok = json.Unmarshal([]byte(value("seqs")), &seqs) == nil && len(seqs) > 0
 			seen := map[uint64]bool{}

@@ -157,13 +157,15 @@ func acpCanceledCommand1516(step, generic, result protoreflect.Message) (proto.M
 
 // acpFailedEdit1516 qualifies an approved edit_file that failed after its
 // grant (a Target not found). It is presented like other failed edits: the
-// requested file from Path, with no action result.
+// requested file from Path, with no action result. A call with an ordered Edits
+// list has its own bounds (approvedFailedEdits164).
 func acpFailedEdit1516(step, generic, result protoreflect.Message) (proto.Message, bool) {
 	path, ok := genericArg(generic, "Path")
 	if genericToolName(step) != "edit_file" || statusName(step) != "CORTEX_STEP_STATUS_ERROR" || !ok || !verbatimURIPath(path) ||
 		!onlyFields(step, permissionOuterFields) || step.Has(step.Descriptor().Fields().ByName("task_details")) || !plainFailure(step) ||
 		!onlyFields(result, fieldSet("step_render_info")) || !result.Has(result.Descriptor().Fields().ByName("step_render_info")) ||
-		!exactGenericArgs(step, generic, "Path", "Target", "Replacement") || !acpApproval1516(step, generic, acpEditKind1516("edit_file", path)) {
+		(!exactGenericArgs(step, generic, "Path", "Target", "Replacement") && !approvedFailedEdits164(step, generic)) ||
+		!acpApproval1516(step, generic, acpEditKind1516("edit_file", path)) {
 		return nil, false
 	}
 	return editWithoutResult(step, path), true

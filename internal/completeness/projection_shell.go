@@ -123,7 +123,7 @@ func projectRejectedRunCommand(step, generic protoreflect.Message) (proto.Messag
 			return commandWithoutOutput(step, command), nil
 		}
 	}
-	if rejectedCommand157(step, generic) || rejectedCommand1525(step, generic) {
+	if rejectedCommand157(step, generic) || rejectedCommand1525(step, generic) || rejectedCommand164(step, generic) {
 		return presentedUnrunCommand(step, generic)
 	}
 	f := step.Descriptor().Fields()
@@ -215,7 +215,8 @@ func projectCanceledRunCommand(step, generic protoreflect.Message) (proto.Messag
 	if (!bypass && !genericArgsAllowed(generic, "CommandLine", "Cwd", "WaitMsBeforeAsync")) || !argumentsPresented(generic, step) {
 		return nil, errors.New("unsupported generic arguments")
 	}
-	if !onlyAllowHookResult(step) && !hookFreeUnrun157(step, generic) && !bypass {
+	_, _, prompted := promptedCommand164(step, generic)
+	if !onlyAllowHookResult(step) && !hookFreeUnrun157(step, generic) && !bypass && !prompted {
 		return nil, errors.New("unsupported run_command hook results")
 	}
 	metadata := step.Get(f.ByName("metadata")).Message()

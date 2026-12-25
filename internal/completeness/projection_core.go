@@ -378,6 +378,9 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 			}
 			return nil, nil
 		}
+		if invalidOverwrite164(step) {
+			return nil, nil
+		}
 		// These rejected calls retain their entire generic wrapper. They
 		// must not enter the failed-command or failed-file synthesis below.
 		if statusName(step) == "CORTEX_STEP_STATUS_INVALID" && (genericToolName(step) == "run_command" || genericToolName(step) == "view_file") {
@@ -434,6 +437,9 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 	tool := genericToolName(step)
 	if !result.Has(rf.ByName("payload")) {
 		if tool == "read_file" {
+			if native, ok := canceledRead164(step, generic, result); ok {
+				return native, nil
+			}
 			if native, ok := projectFailedRead163(step, generic, result); ok {
 				return native, nil
 			}
@@ -1067,7 +1073,7 @@ func retainedCallTyped(step protoreflect.Message) error {
 		// the model sent, and nothing used it (qualifyRejectedOption164).
 		rejected := statusName(step) == "CORTEX_STEP_STATUS_INVALID" && strings.HasSuffix(name, "Options") &&
 			errorStartsWith(step, "invalid arguments:\n- additional properties '"+name+"' not allowed")
-		if !typed && !rejected {
+		if !typed && !rejected && !invalidOverwrite164(step) {
 			return errRetainedArgumentType
 		}
 	}

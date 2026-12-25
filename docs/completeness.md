@@ -11,7 +11,7 @@ partial or same-step stale response.
 
 ## Supported representation
 
-Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530-rejected1530-desktop2401-sendrunning1531-skillquoted1530-sources1532-config160-reads161-retained161-config162-edits162-skillunnumbered161-media163-subagentstop163-desktop243-failedread163-headless164-failedinvoke164-rejectedread164-mediawindow164-question164-workbook164-webview164-hookallowed164` supports SQLite
+Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530-rejected1530-desktop2401-sendrunning1531-skillquoted1530-sources1532-config160-reads161-retained161-config162-edits162-skillunnumbered161-media163-subagentstop163-desktop243-failedread163-headless164-failedinvoke164-rejectedread164-mediawindow164-question164-workbook164-webview164-hookallowed164-prompts164` supports SQLite
 `user_version=1`, the seven known tables and their exact columns, contiguous
 zero-based indices, and `step_format=0`. All persisted protobuf fields and enum
 values must be known, except the declared source-only fields below.
@@ -2661,3 +2661,27 @@ showing the conversation.
 
 `hookallowed164` accepts a finished command with a `NotificationTimeoutSeconds` that
 one PreToolUse hook answered with a bare `allow`. Both responses keep that answer.
+
+`prompts164` covers calls that headless `agy` 1.6.4 runs, and the swarms they started,
+saved without running or finishing. Each needs the built-in tool source, no hook
+answer, the exact arguments, the status history of its kind, and a kept tool call
+that repeats the arguments.
+
+- A command refused at a permission prompt that nobody could answer. The one request
+  names the command, its summary and a shell, and suggests remembering part of the
+  command. The response shows an unrun command and keeps the request and the error.
+- A command canceled while its prompt was open, now also with a 10000 ms wait.
+- An `edit_file` call with an `Edits` list that the default write grant approved, and
+  that then failed because an edit could not be applied. The error must be the one
+  `agy` writes when it applies none of the edits.
+- A `read_file` canceled while it ran. The call has a path, and may ask for a picture in
+  high resolution. The response shows only the path.
+- A `write_file` rejected because the model sent `Overwrite` as text. This is the only
+  call whose `Overwrite` may be a string; any other is still refused.
+- A `swarm` member whose brief mentions a name nobody has. The mention in the error must
+  occur in the brief.
+
+It also widens three rules. `read_board` may combine `limit` with `seqs`. A finished
+foreground command with a `NotificationTimeoutSeconds` may carry `IsDaemon` false. A
+complete skill read without line numbers may end its header with
+`disable-slash-command: true`, as timestamped reads already could.
