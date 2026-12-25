@@ -24,6 +24,11 @@
   that have not changed. Checking a saved conversation against its database also
   takes about half the CPU time, and finding a conversation by id no longer opens
   every other database.
+- Watch mode uses less CPU when an agy daemon keeps serving unfinished copies of
+  conversations it loaded too early. It asked for each one again every 30
+  seconds; it now waits 30 seconds, 2 minutes, then 10 minutes between tries. A
+  change to the conversation, or another agy starting, still brings the next try
+  forward. See [Watch mode](docs/watch-mode.md).
 
 ### Fixed
 

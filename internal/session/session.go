@@ -3,8 +3,11 @@ package session
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,6 +32,12 @@ type CompletenessError struct {
 	// source would be refused whatever the daemon answered. A refusal that
 	// comes from the daemon's responses leaves it empty, so watch retries it.
 	SourceDigest string
+	// Copies holds a digest of the steps each daemon served, by its URL, when
+	// Result names an earlier daemon copy (completeness.StaleDaemonCopy). With
+	// FetchCandidatesContext it also covers the other daemons that served one. An
+	// empty digest stands for a refusal that can pass without the source or the
+	// daemon's steps changing, such as an ordinary response still catching up.
+	Copies map[string]string
 	// SourceDir and SourceFile record the source directory and file identity
 	// observed when the snapshot was read, so unverified capture can detect a
 	// directory or symlink swap even for BeforeRPC refusals without a digest.
@@ -167,6 +176,9 @@ func fetchOnce(ctx context.Context, client *daemon.Client, s discovery.Session) 
 			result.Reason = completeness.PresentationStepsDiffer
 		}
 		refusal := &CompletenessError{Result: result}
+		if result.Reason == completeness.StaleDaemonCopy {
+			refusal.Copies = map[string]string{client.BaseURL: stepsDigest(raw)}
+		}
 		if sourceProven {
 			afterDir, afterFile := statSource(s.PBPath)
 			if !sameSource(beforeDir, beforeFile, afterDir, afterFile) {
@@ -194,6 +206,23 @@ func fetchOnce(ctx context.Context, client *daemon.Client, s discovery.Session) 
 	presentation.Verification = attestation
 	presentation.SourcePath = s.PBPath
 	return presentation, nil
+}
+
+// stepsDigest identifies the steps of a full response, so that a later response
+// shows whether the daemon's copy moved on. The order of JSON fields does not
+// matter.
+func stepsDigest(t *daemon.Trajectory) string {
+	var fields struct {
+		Steps any `json:"steps"`
+	}
+	if json.Unmarshal(t.RawJSON, &fields) != nil {
+		return ""
+	}
+	sorted, err := json.Marshal(fields.Steps)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(sorted))
 }
 
 type skipEarlyCopyCheckKey struct{}
@@ -392,6 +421,16 @@ func FetchCandidatesContext(ctx context.Context, client *daemon.Client, root str
 				return recovered, client, err, nil
 			}
 			return recovered, next, err, nil
+		}
+		if incomplete && contentErr.Copies != nil {
+			var nextContent *CompletenessError
+			var invalid *daemon.InvalidResponseError
+			switch {
+			case errors.As(nextErr, &nextContent) && nextContent.Copies != nil:
+				maps.Copy(contentErr.Copies, nextContent.Copies)
+			case nextContent != nil && nextContent.Result.Reason != completeness.PresentationDiffers, errors.As(nextErr, &invalid):
+				contentErr.Copies[next.BaseURL] = ""
+			}
 		}
 		// Keep the reachable-but-incomplete diagnosis: an alternative endpoint's
 		// failure must not turn a content problem into an idle/unreachable state.
