@@ -855,3 +855,36 @@ func TestLegacyCacheReuseAndInvalidation(t *testing.T) {
 		})
 	}
 }
+
+// testSeededEmptyWALIndex builds a valid WAL-index header with zero frames and
+// zero iChange, carrying only fresh aSalt bytes as SQLite writes when a
+// read-write connection opens a quiet WAL-mode database with an empty WAL.
+func testSeededEmptyWALIndex(salt2 uint32) []byte {
+	h := make([]byte, walIndexHeaderSize)
+	binary.NativeEndian.PutUint32(h[0:], walIndexVersion)
+	h[walIndexIsInit] = 1
+	copy(h[32:36], []byte{0, 0, 0, 1})
+	binary.LittleEndian.PutUint32(h[36:40], salt2)
+	s1, s2 := walIndexHeaderChecksum(h[:walIndexChecksum])
+	binary.NativeEndian.PutUint32(h[walIndexChecksum:], s1)
+	binary.NativeEndian.PutUint32(h[walIndexChecksum+4:], s2)
+	return append(h, h...)
+}
+
+func TestCacheReusesVerificationAcrossSeededEmptyWALIndex(t *testing.T) {
+	_, s, c := dummyFixture(t)
+	c.IsStale(s, alwaysFresh)
+	walPath := s.PBPath + "-wal"
+	if err := os.WriteFile(walPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeShmHeader(t, s, testSeededEmptyWALIndex(0x56193b3b))
+	if stale, reason := c.IsStale(s, alwaysFresh); stale || reason != "verified-cached" {
+		t.Fatalf("empty WAL with freshly seeded salt was not reused: stale=%v reason=%s", stale, reason)
+	}
+	// A second reopen with a different random salt2 must also reuse.
+	writeShmHeader(t, s, testSeededEmptyWALIndex(0x04c0c85d))
+	if stale, reason := c.IsStale(s, alwaysFresh); stale || reason != "verified-cached" {
+		t.Fatalf("empty WAL with rotated random salt2 was not reused: stale=%v reason=%s", stale, reason)
+	}
+}

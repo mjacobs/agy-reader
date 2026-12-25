@@ -2323,3 +2323,92 @@ func TestLongMismatchHoldStillProvesCredential(t *testing.T) {
 		t.Fatalf("blocked=%v failures=%d\n%s", w.AuthBlocked, w.ConsecutiveFailures, logs.String())
 	}
 }
+
+// When the daemon opens a WAL-mode database during a refused fetch, SQLite
+// creates an empty -wal and a freshly initialized -shm (often with seeded
+// salts and zero frames) and unlinks them later when the daemon closes the
+// connection. That empty-WAL churn must not wipe the PresentationDiffers
+// backoff streak back to 30s on every pass.
+func TestPresentationMismatchBacksOffAcrossEmptyWALChurn(t *testing.T) {
+	isolateTestHome(t)
+	now := time.Now()
+	old := refusalNow
+	refusalNow = func() time.Time { return now }
+	t.Cleanup(func() { refusalNow = old })
+
+	root, s, _ := completeFixture(t)
+	d := newPayloadDaemon(t, completePayload("current"))
+	d.serve(completePayload("current"), completePayload("wrong presentation"))
+
+	walPath := s.PBPath + "-wal"
+	shmPath := s.PBPath + "-shm"
+	writeEmptyWAL := func(seededSalt bool, salt2 uint32) {
+		t.Helper()
+		if err := os.WriteFile(walPath, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		h := make([]byte, 48)
+		// iVersion = 3007000 (little-endian), isInit = 1
+		h[0], h[1], h[2], h[3] = 0x18, 0xe2, 0x2d, 0x00
+		h[12] = 1
+		if seededSalt {
+			h[35] = 1
+			h[36] = byte(salt2)
+			h[37] = byte(salt2 >> 8)
+			h[38] = byte(salt2 >> 16)
+			h[39] = byte(salt2 >> 24)
+		}
+		var s1, s2 uint32
+		for i := 0; i < 40; i += 8 {
+			w0 := uint32(h[i]) | uint32(h[i+1])<<8 | uint32(h[i+2])<<16 | uint32(h[i+3])<<24
+			w1 := uint32(h[i+4]) | uint32(h[i+5])<<8 | uint32(h[i+6])<<16 | uint32(h[i+7])<<24
+			s1 += w0 + s2
+			s2 += w1 + s1
+		}
+		h[40], h[41], h[42], h[43] = byte(s1), byte(s1>>8), byte(s1>>16), byte(s1>>24)
+		h[44], h[45], h[46], h[47] = byte(s2), byte(s2>>8), byte(s2>>16), byte(s2>>24)
+		shm := append(append([]byte{}, h...), h...)
+		if err := os.WriteFile(shmPath, shm, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removeWAL := func() {
+		t.Helper()
+		for _, p := range []string{walPath, shmPath} {
+			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	var logs bytes.Buffer
+	w := heldWatcher(t, root, d.URL, &logs)
+	for i, wantDelay := range mismatchDelays {
+		// Daemon creates empty WAL + shm during the fetch (first zero-salt, then seeded-salt).
+		writeEmptyWAL(i > 0, uint32(0x1000+i))
+		w.Tick()
+		gotDelay := w.Held[s.PBPath].RetryAt.Sub(now)
+		if gotDelay != wantDelay {
+			t.Fatalf("attempt %d: delay %v, want %v\n%s", i+1, gotDelay, wantDelay, logs.String())
+		}
+		// Daemon evicts/closes DB between ticks, unlinking empty -wal/-shm.
+		removeWAL()
+		// Mid-hold tick must stay skipped even though -wal/-shm disappeared.
+		beforeCalls := d.calls.Load()
+		now = now.Add(wantDelay / 2)
+		w.Tick()
+		if d.calls.Load() != beforeCalls {
+			t.Fatalf("attempt %d: empty WAL removal released hold early at %v/%v\n%s", i+1, wantDelay/2, wantDelay, logs.String())
+		}
+		now = now.Add(wantDelay - wantDelay/2)
+	}
+	// Writing real WAL content must still release the hold immediately.
+	if err := os.WriteFile(walPath, make([]byte, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	beforeCalls := d.calls.Load()
+	w.Tick()
+	if d.calls.Load() == beforeCalls {
+		t.Fatalf("non-empty WAL write did not release hold\n%s", logs.String())
+	}
+}
