@@ -32,6 +32,10 @@
 
 ### Fixed
 
+- `audit-sweep --save-full` no longer reports a conversation as verified when the
+  daemon answered differently the second time and the two saved responses do not
+  match the source. It records the conversation as not verified and keeps no full
+  response for it, so the fixture scrubber refuses that sweep.
 - Sync and export more conversations from headless agy 1.6.4 runs and swarms. One
   call that was refused at a permission prompt, canceled, or rejected for its
   arguments blocked the whole conversation. The reader now accepts the forms

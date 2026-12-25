@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -523,4 +524,72 @@ func TestAuditSweepSaveFullRejectsEmptyOrOversizedFull(t *testing.T) {
 			t.Fatalf("expected incomplete manifest, got %+v", m)
 		}
 	})
+}
+
+// The sweep fetches each representation once to save it and again to qualify the
+// session, and a daemon may answer the two differently.
+func TestAuditSweepSaveFullNeverKeepsAMismatchedPair(t *testing.T) {
+	good := qualifyPayload(sweepTestID)
+	changed := bytes.Replace(good, []byte("fixture "+sweepTestID[:8]), []byte("earlier reply"), 1)
+	if bytes.Equal(changed, good) {
+		t.Fatal("failed to construct a changed payload")
+	}
+	plain := []byte(`{"cascadeId":"` + sweepTestID + `","metadata":{},"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"fixture ` + sweepTestID[:8] + `"}}]}`)
+	changedPlain := bytes.Replace(plain, []byte("fixture "+sweepTestID[:8]), []byte("earlier reply"), 1)
+	for _, tc := range []struct {
+		name                  string
+		firstFull, firstPlain []byte
+	}{
+		{"full response differs", changed, plain},
+		{"ordinary response differs", good, changedPlain},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			db := testfixture.Source(t, filepath.Join(root, "conversations", sweepTestID+".db"), good)
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			var fulls, plains atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/LoadTrajectory") {
+					_, _ = w.Write([]byte(`{}`))
+					return
+				}
+				var req struct {
+					Verbosity string `json:"trajectoryVerbosity"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+				}
+				body := plain
+				if req.Verbosity != "" {
+					body = good
+					if fulls.Add(1) == 1 {
+						body = tc.firstFull
+					}
+				} else if plains.Add(1) == 1 {
+					body = tc.firstPlain
+				}
+				_, _ = w.Write([]byte(`{"trajectory":` + string(body) + `}`))
+			}))
+			defer srv.Close()
+			t.Setenv("ANTIGRAVITY_DAEMON_URL", srv.URL)
+
+			dest := filepath.Join(t.TempDir(), "sweep")
+			if err := RunAuditSweepTo(t.Context(), []string{"--root", root, "--out", dest, "--save-full"}, &bytes.Buffer{}); err != nil {
+				t.Fatal(err)
+			}
+			m := readSweepManifest(t, dest)
+			if !m.Complete || len(m.Sessions) != 1 || m.ReaderSync.Verified != 0 || m.ReaderSync.NotVerified != 1 {
+				t.Fatalf("mismatched pair counted as verified: %+v", m)
+			}
+			if got := m.Sessions[0]; got.ReaderSync == ReaderSyncVerified || got.SourceDigest != "" ||
+				!strings.HasPrefix(got.ReaderSyncReason, "saved responses failed verification") {
+				t.Fatalf("mismatched pair not recorded as such: %+v", got)
+			}
+			if _, err := os.Stat(filepath.Join(dest, "full", sweepTestID+".full.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("mismatched pair kept: %v", err)
+			}
+		})
+	}
 }
