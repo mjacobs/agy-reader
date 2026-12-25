@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -446,6 +447,190 @@ func TestSearchFindsWordSavedInPieces(t *testing.T) {
 		c.decode("search_sessions", map[string]any{"query": "hellofeed"}, &found)
 		if len(found.Sessions) != 0 {
 			t.Errorf("%q: %+v", pieces, found)
+		}
+	}
+}
+
+// Other records with a "text" string can be saved between two pieces of a reply.
+func TestSearchFindsWordAroundOtherTexts(t *testing.T) {
+	for name, content := range map[string]string{
+		"thought":                        `{"text":{"text":"Feed the wal"}},{"thought":{"summary":[{"text":{"text":"thinking"}}]}},{"text":{"text":"rus now"}}`,
+		"citation":                       `{"text":{"text":"Feed the wal","annotations":[{"wordInfo":{"text":"other"}}]}},{"text":{"text":"rus now"}}`,
+		"tool call":                      `{"text":{"text":"Feed the w"}},{"toolCall":{"functionCall":{"arguments":{"text":"x"}}}},{"text":{"text":"al"}},{"toolResult":{"functionResult":{"structResult":{"text":""}}}},{"text":{"text":"rus now"}}`,
+		"a text that looks like a start": `{"text":{"text":"Feed the wal"}},{"thought":{"summary":[{"text":{"text":"w"}},{"text":{"text":"walr"}}]}},{"text":{"text":"r"}},{"text":{"text":"us now"}}`,
+	} {
+		root, dir := emptyRoot(t)
+		reply := step("PLANNER_RESPONSE", stamp(1), `"plannerResponse":{"steps":[{"content":{"content":[`+content+`]}}]}`)
+		write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", reply), day(1))
+		var found searchOutput
+		connect(t, root).decode("search_sessions", map[string]any{"query": "walrus"}, &found)
+		if len(found.Sessions) != 1 {
+			t.Errorf("%s: %+v", name, found)
+		}
+	}
+}
+
+// The byte filter may pass too much, but every way of cutting a word must pass,
+// whatever is saved between the pieces.
+func TestPrefilterPassesEverySplit(t *testing.T) {
+	const word = "walrus"
+	text := func(s string) string { return fmt.Sprintf(`{"text":{"text":%q}}`, s) }
+	for cuts := range 1 << (len(word) - 1) {
+		var pieces []string
+		from := 0
+		for i := 1; i <= len(word); i++ {
+			if i == len(word) || cuts&(1<<(i-1)) != 0 {
+				pieces = append(pieces, text(word[from:i]))
+				from = i
+			}
+		}
+		for _, between := range []string{",", "," + text("thinking") + ",", "," + text("w") + "," + text("") + "," + text("s") + ","} {
+			data := "[" + strings.Join(pieces, between) + "]"
+			if !holdsRuns([]byte(data), []string{word}) {
+				t.Errorf("rejected %s", data)
+			}
+		}
+	}
+	for _, data := range []string{
+		"[" + text("wal") + "," + text("thinking") + "]",
+		"[" + text("us now") + "," + text("Feed the wal") + "]",
+		`[{"text":"wal"},{"other":"rus"}]`,
+	} {
+		if holdsRuns([]byte(data), []string{word}) {
+			t.Errorf("passed %s", data)
+		}
+	}
+}
+
+// replaceOnce puts a new version of a file in place the first time a search
+// looks at its context after every session has been summarized.
+type replaceOnce struct {
+	context.Context
+	store   *Store
+	replace func()
+	done    bool
+}
+
+func (c *replaceOnce) Err() error {
+	c.store.mu.Lock()
+	summarized := len(c.store.summaries) > 0
+	c.store.mu.Unlock()
+	if summarized && !c.done {
+		c.done = true
+		c.replace()
+	}
+	return c.Context.Err()
+}
+
+// The count, times and matches of a hit describe one version of the file, even
+// when watch replaces it during the search.
+func TestSearchHitComesFromOneRead(t *testing.T) {
+	version := func(model string, steps ...string) string {
+		return session(idNew, "/w", model, stamp(1), "", steps...)
+	}
+	old := version("m", message(1, "walrus"))
+	grown := version("m", message(1, "walrus"), message(2, "walrus again"))
+	for name, f := range map[string]filter{"unfiltered": {}, "filtered": {workspace: "/w"}} {
+		for _, warm := range []bool{false, true} {
+			// The new copy either grows or gives the word its only occurrence.
+			for _, first := range []string{old, version("m", message(1, "otter"))} {
+				root, dir := emptyRoot(t)
+				write(t, dir, idNew+sidecarSuffix, first, day(1))
+				store := NewStore([]string{root})
+				entries, _ := store.entries()
+				replace := func() { write(t, dir, idNew+sidecarSuffix, grown, day(2)) }
+				var ctx context.Context = &replaceOnce{Context: context.Background(), store: store, replace: replace}
+				if warm {
+					store.summarize(context.Background(), entries[0])
+					replace()
+					ctx = context.Background()
+				}
+				res, err := store.search(ctx, entries, f, "walrus", 0, 10, 10)
+				if err != nil || len(res.hits) != 1 {
+					t.Fatalf("%s, warm %v: %+v, %v", name, warm, res, err)
+				}
+				hit := res.hits[0]
+				if hit.Steps != 2 || hit.MatchingSteps != 2 || hit.Updated != day(2).Format(time.RFC3339) || hit.Source != "sidecar" || hit.ID != idNew {
+					t.Errorf("%s, warm %v: %+v", name, warm, hit)
+				}
+			}
+		}
+	}
+
+	// A new copy that the filter no longer selects is not a hit.
+	root, dir := emptyRoot(t)
+	write(t, dir, idNew+sidecarSuffix, old, day(1))
+	store := NewStore([]string{root})
+	entries, _ := store.entries()
+	ctx := &replaceOnce{Context: context.Background(), store: store, replace: func() {
+		write(t, dir, idNew+sidecarSuffix, version("other", message(1, "walrus")), day(2))
+	}}
+	res, err := store.search(ctx, entries, filter{model: "m"}, "walrus", 0, 10, 10)
+	if err != nil || len(res.hits) != 0 {
+		t.Errorf("%+v, %v", res, err)
+	}
+}
+
+func attachment(t *testing.T, media map[string]string) string {
+	t.Helper()
+	raw, err := json.Marshal(media)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return step("USER_INPUT", stamp(1), `"userInput":{"userResponse":"See attached","media":[`+string(raw)+`]}`)
+}
+
+// An attachment can be searched by the name its link shows.
+func TestSearchFindsAttachmentNames(t *testing.T) {
+	for _, name := range []string{
+		"draft_v2(final).pdf", "résumé_final.pdf", "report_final (1).pdf", "scan[1].png", "a*b.png",
+		"~old~ notes.txt", "a`b.txt", "<b>.png", "x&amp;y.txt", "_x_ (2).md",
+	} {
+		root, dir := emptyRoot(t)
+		media := attachment(t, map[string]string{"uri": "/fixture/" + name})
+		write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", media), day(1))
+		var found searchOutput
+		connect(t, root).decode("search_sessions", map[string]any{"query": `"` + name + `"`}, &found)
+		if len(found.Sessions) != 1 || !strings.Contains(found.Sessions[0].Matches[0].Snippet, "["+name+"](") {
+			t.Errorf("%q: %+v", name, found)
+		}
+	}
+}
+
+// Every name of up to three of these pieces reads back from either link line.
+func TestShownNamesReadsBackEveryName(t *testing.T) {
+	pieces := []string{"a", "_", "*", "~", "`", "\\", "[", "]", "<", ">", "&", "amp;", "#91;", "(", ")", " ", "é", "lt;"}
+	var names []string
+	for _, a := range pieces {
+		for _, b := range pieces {
+			for _, c := range pieces {
+				names = append(names, "n"+a+b+c+".x")
+			}
+		}
+	}
+	for _, field := range []string{"uri", "sourceUri"} {
+		for _, name := range names {
+			media := attachment(t, map[string]string{field: "/fixture/" + name})
+			tr := transcript{steps: []json.RawMessage{json.RawMessage(media)}}
+			if text := shownNames(tr.rawMarkdown(0)); !strings.Contains(text, "** ["+name+"](") {
+				t.Fatalf("%s %q:\n%s", field, name, text)
+			}
+		}
+	}
+}
+
+// A name that reads as a token only once its escapes are gone stays hidden.
+func TestSearchDoesNotConfirmSecretAttachmentNames(t *testing.T) {
+	root, dir := emptyRoot(t)
+	// A location that encodes the underscore passes the redaction of the step.
+	media := attachment(t, map[string]string{"sourceUri": "file:///fixture/" + strings.Replace(fakeGH, "_", "%5F", 1)})
+	write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", media), day(1))
+	c := connect(t, root)
+	for _, query := range []string{fakeGH, fakeGH[:12]} {
+		var found searchOutput
+		c.decode("search_sessions", map[string]any{"query": query}, &found)
+		if len(found.Sessions) != 0 {
+			t.Errorf("%q: %+v", query, found)
 		}
 	}
 }

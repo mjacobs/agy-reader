@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -76,14 +77,16 @@ func holdsRuns(data []byte, runs []string) bool {
 var textKey = []byte(`"text"`)
 
 // piecesHoldRun reports a run that may lie across pieces of one reply, each
-// saved as a "text" string of its own. It joins every such string to the one
-// before it, whatever they belong to: the caller checks the real text later.
+// saved as a "text" string of its own. Other records with a "text" string can
+// sit between two pieces, such as a thought summary, a citation or a tool's
+// arguments, so any string may continue the run or be passed over. That lets
+// too much through, never too little: the caller checks the real text later.
 func piecesHoldRun(lower []byte, run string) bool {
-	keep := len(run) - 1 // of the text so far, all that can start the run
-	if keep < 1 {
-		return false
+	if len(run) < 2 {
+		return false // too short to be split
 	}
-	var tail []byte
+	// started[n] says that strings so far can end in the first n bytes of run.
+	started := make([]bool, len(run))
 	for {
 		at := bytes.Index(lower, textKey)
 		if at < 0 {
@@ -103,17 +106,30 @@ func piecesHoldRun(lower []byte, run string) bool {
 			end++
 		}
 		end = min(end, len(value))
-		head := value[:min(end, keep)]
-		if bytes.Contains(append(tail[:len(tail):len(tail)], head...), []byte(run)) {
-			return true
-		}
-		if end >= keep {
-			tail = value[end-keep : end]
-		} else {
-			tail = append(tail[:len(tail):len(tail)], head...)
-			tail = tail[max(0, len(tail)-keep):]
-		}
+		piece := value[:end]
 		lower = value[end:]
+		if len(piece) == 0 {
+			continue
+		}
+		// Longest first, so that one string is not used twice.
+		for n := len(run) - 1; n > 0; n-- {
+			if !started[n] {
+				continue
+			}
+			rest := run[n:]
+			if len(piece) >= len(rest) {
+				if string(piece[:len(rest)]) == rest {
+					return true
+				}
+			} else if string(piece) == rest[:len(piece)] {
+				started[n+len(piece)] = true
+			}
+		}
+		for n := min(len(piece), len(run)-1); n > 0; n-- {
+			if string(piece[len(piece)-n:]) == run[:n] {
+				started[n] = true
+			}
+		}
 	}
 }
 
@@ -138,6 +154,32 @@ func containsAll(text string, terms []string) bool {
 	return true
 }
 
+var (
+	// An attachment's line in a rendered step, with the link's label apart.
+	attachmentLineRe = regexp.MustCompile(`(?m)^(- \*\*(?:Stored Media|Source File):\*\* \[)(.*)(\]\([^()\s]*\))$`)
+	// What the renderer writes in a label for a character of the name.
+	labelEscapeRe = regexp.MustCompile(`\\[[:punct:]]|&#91;|&#93;|&lt;|&gt;`)
+	labelEntities = map[string]string{"&#91;": "[", "&#93;": "]", "&lt;": "<", "&gt;": ">"}
+)
+
+// shownNames writes the file names of attachment links as a Markdown reader
+// shows them, so that a search for a name finds it: the renderer escapes the
+// underscore in draft_v2.pdf, for one. Only the text to search changes.
+func shownNames(text string) string {
+	if !strings.Contains(text, ":** [") {
+		return text // no link line, so spare the pattern
+	}
+	return attachmentLineRe.ReplaceAllStringFunc(text, func(line string) string {
+		m := attachmentLineRe.FindStringSubmatch(line)
+		return m[1] + labelEscapeRe.ReplaceAllStringFunc(m[2], func(written string) string {
+			if written[0] == '\\' {
+				return written[1:]
+			}
+			return labelEntities[written]
+		}) + m[3]
+	})
+}
+
 // searchSession returns the steps of one session that hold every term. Only
 // redacted text counts as a match: a query that guesses at a hidden value must
 // get the same answer whether or not the guess is right.
@@ -153,12 +195,19 @@ func searchSession(ctx context.Context, data []byte, terms, runs []string, maxMa
 		if err := ctx.Err(); err != nil {
 			return nil, 0, err
 		}
-		if !holdsRuns(t.steps[i], runs) || !containsAll(strings.ToLower(t.rawMarkdown(i)), terms) {
+		if !holdsRuns(t.steps[i], runs) {
+			continue
+		}
+		if raw := t.rawMarkdown(i); !containsAll(strings.ToLower(raw), terms) && !containsAll(strings.ToLower(shownNames(raw)), terms) {
 			continue
 		}
 		text := t.markdown(i)
 		if !containsAll(strings.ToLower(text), terms) {
-			continue
+			// Redacted again: a name can look like a secret once it is plain.
+			text = redactText(shownNames(text))
+			if !containsAll(strings.ToLower(text), terms) {
+				continue
+			}
 		}
 		total++
 		if len(matches) < maxMatches {
@@ -228,8 +277,14 @@ func (s *Store) search(ctx context.Context, entries []entry, f filter, query str
 			e := part[i].entry
 			var matches []Match
 			var total int
+			var read cachedSummary
 			from, err := s.load(ctx, e, false, func(data []byte) (err error) {
 				matches, total, err = searchSession(ctx, data, terms, runs, maxMatches)
+				// The file may have changed since it was summarized: the hit
+				// describes the copy its matches come from.
+				if err == nil && total > 0 {
+					read, err = parseSummary(data)
+				}
 				return err
 			})
 			if err != nil {
@@ -239,8 +294,12 @@ func (s *Store) search(ctx context.Context, entries []entry, f filter, query str
 			if from == "stale-sidecar" {
 				stale.Add(1)
 			}
-			if total > 0 {
-				found[i] = &SearchHit{Summary: part[i].summary, MatchingSteps: total, Matches: matches}
+			if total == 0 {
+				return
+			}
+			read.complete(e, from)
+			if f == (filter{}) || f.match(read) {
+				found[i] = &SearchHit{Summary: read.summary, MatchingSteps: total, Matches: matches}
 			}
 		})
 		if err != nil {
