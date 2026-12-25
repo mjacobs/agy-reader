@@ -26,7 +26,7 @@ const (
 var (
 	privacyLinuxHomeRe = regexp.MustCompile(`/home/([A-Za-z0-9._-]+)`)
 	privacyMacHomeRe   = regexp.MustCompile(`/Users/([A-Za-z0-9._-]+)`)
-	privacyTailnetRe   = regexp.MustCompile(`(?i)\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:ts\.net|tailnet)\b`)
+	privacyHostRe      = regexp.MustCompile(`(?i)\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:ts\.net|tailnet|local|lan|home\.arpa|internal)\b`)
 	privacyIPv4Re      = regexp.MustCompile(`\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b`)
 	privacyEmailRe     = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@(localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b`)
 
@@ -63,9 +63,16 @@ var (
 		name string
 		re   *regexp.Regexp
 	}{
-		{"github-token", regexp.MustCompile(`\b(?:ghp|gho|github_pat)_[A-Za-z0-9_]{8,}`)},
+		{"github-token", regexp.MustCompile(`\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{8,}`)},
 		{"sk-token", regexp.MustCompile(`\bsk-(?:ant-)?[A-Za-z0-9_-]{8,}`)},
-		{"aws-access-key", regexp.MustCompile(`\bAKIA[0-9A-Z_]{10,}`)},
+		{"prefixed-api-key", regexp.MustCompile(`\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9_-]{8,}`)},
+		{"gitlab-token", regexp.MustCompile(`\bgl(?:pat|dt|rt|cbt|ptt|soat)-[A-Za-z0-9_.-]{16,}`)},
+		{"npm-token", regexp.MustCompile(`\bnpm_[A-Za-z0-9_]{20,}`)},
+		{"pypi-token", regexp.MustCompile(`\bpypi-[A-Za-z0-9_-]{20,}`)},
+		{"hf-token", regexp.MustCompile(`\bhf_[A-Za-z0-9_]{20,}`)},
+		{"tailscale-key", regexp.MustCompile(`\btskey-[A-Za-z0-9_-]{12,}`)},
+		{"google-refresh-token", regexp.MustCompile(`\b1//0[A-Za-z0-9_-]{20,}`)},
+		{"aws-access-key", regexp.MustCompile(`\b(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z_]{10,}`)},
 		{"google-api-key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{12,}`)},
 		{"google-oauth-token", regexp.MustCompile(`\bya29\.[A-Za-z0-9_-]{16,}`)},
 		{"google-client-secret", regexp.MustCompile(`\bGOCSPX-[A-Za-z0-9_-]{16,}`)},
@@ -134,8 +141,8 @@ func privacyScanBytes(path string, data []byte, allowSyntheticSecrets bool) []st
 			findings = append(findings, fmt.Sprintf("real macOS home path: %s", m[0]))
 		}
 	}
-	for _, m := range privacyTailnetRe.FindAll(normalized, -1) {
-		findings = append(findings, fmt.Sprintf("tailnet host: %s", m))
+	for _, m := range privacyHostRe.FindAll(normalized, -1) {
+		findings = append(findings, fmt.Sprintf("private or tailnet host: %s", m))
 	}
 	for _, rule := range privacyCredentialRules {
 		for _, m := range rule.re.FindAll(data, -1) {
@@ -251,6 +258,17 @@ func TestPrivacyScannerRules(t *testing.T) {
 		{"private ip in binary", "a.db", "\x00\xffconnect to 192.168.1.20\x00", false, true},
 		{"real email in binary", "a.db", "\x00\xffperson@company.io\x00", false, true},
 		{"orphaned pem end marker", "a.json", "body\n-----END PRIVATE KEY-----", false, true},
+		{"local host", "a.json", `http://nas.local/x`, false, true},
+		{"lan host", "a.json", `https://box.lan/`, false, true},
+		{"github server token", "a.json", "ghs_" + strings.Repeat("a", 36), true, true},
+		{"aws session key", "a.json", "ASIA" + strings.Repeat("A", 16), true, true},
+		{"gitlab token", "a.json", "glpat-" + strings.Repeat("a", 20), true, true},
+		{"huggingface token", "a.json", "hf_" + strings.Repeat("a", 34), true, true},
+		{"npm token", "a.json", "npm_" + strings.Repeat("a", 36), true, true},
+		{"pypi token", "a.json", "pypi-" + strings.Repeat("a", 24), true, true},
+		{"tailscale key", "a.json", "tskey-auth-" + strings.Repeat("a", 20), true, true},
+		{"stripe key", "a.json", "sk_live_" + strings.Repeat("a", 24), true, true},
+		{"google refresh token", "a.json", "1//0" + strings.Repeat("a", 30), true, true},
 		{"google oauth token", "a.json", `{"t":"ya29.` + strings.Repeat("a", 24) + `"}`, true, true},
 		{"google client secret", "a.json", `{"t":"GOCSPX-` + strings.Repeat("b", 20) + `"}`, true, true},
 	}

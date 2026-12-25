@@ -47,10 +47,12 @@ a new `agy` release that committed fixtures cannot know about yet.
    confirms read-only MCP calls never mutate source stores or sidecars.
 5. **Hermeticity and privacy self-audit.** `TestCommittedTestdataPrivacy` scans
    every file under `testdata/validation/`, `internal/completeness/testdata/`,
-   and `internal/render/testdata/` for real home paths, tailnet hostnames,
-   private/CGNAT IPv4 addresses, non-placeholder emails, and credential
-   patterns. `TestValidationPackageRunsHermetically` compiles the validation
-   test binary and re-runs `TestCommittedTestdataPrivacy` under
+   and `internal/render/testdata/` for real home paths, private and
+   tailnet hostnames, private/CGNAT IPv4 addresses, non-placeholder emails, and
+   credential patterns. The capture script's unit tests also run its stricter
+   `--check-privacy` rules on `testdata/validation/`.
+   `TestValidationPackageRunsHermetically` compiles the validation test binary
+   and re-runs `TestCommittedTestdataPrivacy` under
    `HOME=/nonexistent`, `XDG_CONFIG_HOME=/nonexistent`, an empty
    `XDG_CACHE_HOME`, and cleared `ANTIGRAVITY_*` variables.
 
@@ -121,15 +123,16 @@ store with synthetic prompts:
    Optional flags include `--keep-raw`, `--id-start`, `--workspace-path`,
    `--allow-synthetic-secrets`, `--timeout`, and `--only`.
 4. Keep placeholder paths and addresses strictly synthetic:
-   - Homes: `/home/fixture`, `/home/user`, `/home/user-a`, `/home/user-b`,
-     `/home/alice`, `/home/bob`, `/home/runner` (or `/Users/fixture`,
-     `/Users/user`, `/Users/alice`, `/Users/bob`).
+   - Homes: `/home/fixture` or `/Users/fixture`. The scrubber rewrites every
+     other home path to `/home/fixture`.
    - IPs: loopback (`127.0.0.1`) or RFC 5737 documentation ranges (`192.0.2.x`,
      `198.51.100.x`, `203.0.113.x`), never RFC 1918, CGNAT, or `*.ts.net` /
-     `*.tailnet` hosts.
-   - Emails: `example.com`, `example.org`, `example.test`, `localhost`,
-     `noreply.github.com`, or `users.noreply.github.com`.
+     `*.tailnet` / `*.local` / `*.lan` / `*.internal` hosts.
+   - Emails: `example.com`, `example.org`, or `example.test`.
    - Planted secrets for redaction tests: set `"syntheticSecrets": true` on the
      case in `testdata/validation/manifest.json` and include `FAKE_TEST_` inside
      every matched credential value (including synthetic PEM blocks).
+
+   These are the rules for `testdata/validation/`. The Go scan of all three
+   testdata roots also accepts a few generic names, such as `/home/alice`.
 5. Run `make validate` and confirm every gate passes before committing.
