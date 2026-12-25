@@ -422,12 +422,13 @@ func FetchCandidatesContext(ctx context.Context, client *daemon.Client, root str
 			}
 			return recovered, next, err, nil
 		}
-		var nextContent *CompletenessError
-		if incomplete && contentErr.Copies != nil && errors.As(nextErr, &nextContent) {
+		if incomplete && contentErr.Copies != nil {
+			var nextContent *CompletenessError
+			var invalid *daemon.InvalidResponseError
 			switch {
-			case nextContent.Copies != nil:
+			case errors.As(nextErr, &nextContent) && nextContent.Copies != nil:
 				maps.Copy(contentErr.Copies, nextContent.Copies)
-			case nextContent.Result.Reason != completeness.PresentationDiffers:
+			case nextContent != nil && nextContent.Result.Reason != completeness.PresentationDiffers, errors.As(nextErr, &invalid):
 				contentErr.Copies[next.BaseURL] = ""
 			}
 		}

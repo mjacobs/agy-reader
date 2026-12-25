@@ -52,7 +52,8 @@ seconds have passed since the last try, when
 If a daemon that was already running replaces its early copy with the full one
 and nothing else changes, the conversation can take up to 10 minutes to sync.
 The wait does not grow while another daemon for the store is still catching up
-on the conversation or sends an invalid reply. An early copy of a conversation
+on the conversation or sends an invalid reply. It does grow while that daemon
+cannot be reached or returns an error. An early copy of a conversation
 too large for a full response is still retried every 5 minutes when its record
 totals differ from the saved ones.
 

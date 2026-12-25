@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -367,6 +368,8 @@ func TestSecondDaemonCatchingUpKeepsShortStaleCopyWait(t *testing.T) {
 	}{
 		{"fewer steps", earlierCopyPayload(), staleCopyDelays[0]},
 		{"invalid", unsupportedPayload(), staleCopyDelays[0]},
+		{"malformed JSON", []byte(`{"cascadeId":`), staleCopyDelays[0]},
+		{"wrong field type", []byte(`{"cascadeId":"` + completeID + `","steps":"none"}`), staleCopyDelays[0]},
 		{"other content", completePayload("wrong presentation"), staleCopyDelays[1]},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -386,6 +389,31 @@ func TestSecondDaemonCatchingUpKeepsShortStaleCopyWait(t *testing.T) {
 				t.Fatalf("the second try waits %v, want %v\n%s", got, tc.want, logs.String())
 			}
 		})
+	}
+}
+
+// A second daemon that does not answer must not hold every early copy at the
+// shortest wait for as long as it stays broken.
+func TestFailingSecondDaemonDoesNotStopStaleCopyWait(t *testing.T) {
+	isolateTestHome(t)
+	advance, now := refusalClock(t)
+	root, s, _ := completeFixture(t)
+	first := newPayloadDaemon(t, earlierCopyPayload())
+	var asked atomic.Int64
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+	}))
+	t.Cleanup(second.Close)
+	advertiseCLIDaemon(t, root, second.URL)
+	var logs bytes.Buffer
+	w := heldWatcher(t, root, first.URL, &logs)
+	w.UrlPinned = false
+	w.Tick()
+	advance(mismatchRetryDelay)
+	w.Tick()
+	if got := w.Held[s.PBPath].RetryAt.Sub(now()); asked.Load() == 0 || got != staleCopyDelays[1] {
+		t.Fatalf("the second try waits %v, want %v\n%s", got, staleCopyDelays[1], logs.String())
 	}
 }
 

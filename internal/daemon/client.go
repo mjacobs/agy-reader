@@ -132,6 +132,22 @@ func (c *Client) decodeTrajectory(ctx context.Context, id string, full bool, req
 	if err != nil {
 		return nil, err
 	}
+	t, err := c.decodeResponse(ctx, id, full, data)
+	if err != nil && !errors.Is(err, ErrRecovery) {
+		err = &InvalidResponseError{Err: err}
+	}
+	return t, err
+}
+
+// InvalidResponseError is a trajectory reply the daemon sent that could not be
+// decoded. A daemon that did not answer, or whose lists could not be completed
+// (ErrRecovery), is not one.
+type InvalidResponseError struct{ Err error }
+
+func (e *InvalidResponseError) Error() string { return e.Err.Error() }
+func (e *InvalidResponseError) Unwrap() error { return e.Err }
+
+func (c *Client) decodeResponse(ctx context.Context, id string, full bool, data []byte) (*Trajectory, error) {
 	var env map[string]json.RawMessage
 	if err := json.Unmarshal(data, &env); err != nil {
 		return nil, fmt.Errorf("unmarshal GetCascadeTrajectory response: %w", err)
