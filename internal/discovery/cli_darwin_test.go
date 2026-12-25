@@ -55,3 +55,30 @@ func TestDarwinCLIEnvironmentToken(t *testing.T) {
 		})
 	}
 }
+
+func TestDarwinCLILaunchTokenArgs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"inline", []string{"agy", "--csrf_token=fixture-token"}, "fixture-token"},
+		{"separate value", []string{"agy", "--csrf_token", "fixture-token", "--model=x"}, "fixture-token"},
+		{"plain launch", []string{"agy"}, ""},
+		{"not first", []string{"agy", "-p", "--csrf_token=prompt-text"}, ""},
+		{"repeated", []string{"agy", "--csrf_token=a", "--csrf_token=b"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := binary.NativeEndian.AppendUint32(nil, uint32(len(tc.args)))
+			data = append(data, "/opt/agy\x00\x00\x00"+strings.Join(tc.args, "\x00")+"\x00--csrf_token=environment\x00"...)
+			args, _, ok := splitDarwinProcArgs(data)
+			if !ok || cliLaunchToken(args) != tc.want {
+				t.Fatal("unexpected launch token result")
+			}
+			// An argument list cut short must not yield a token.
+			if _, _, ok := splitDarwinProcArgs(data[:4+len("/opt/agy\x00\x00\x00")+len(strings.Join(tc.args, "\x00"))]); ok {
+				t.Fatal("accepted a truncated argument list")
+			}
+		})
+	}
+}
