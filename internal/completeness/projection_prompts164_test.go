@@ -38,6 +38,11 @@ func prompt164(step, request, answer map[string]any) {
 	}}
 }
 
+func title164(prefix, icon, key, path string) map[string]any {
+	return map[string]any{"stepRenderInfo": map[string]any{"titlePrefix": prefix, "icon": icon, "aggregationKey": key,
+		"titleParts": []any{map[string]any{"file": map[string]any{"uri": "file://" + path}}}}}
+}
+
 func rejectedStep164(t *testing.T, command, pattern string, wait int) map[string]any {
 	t.Helper()
 	step, _ := desktopTool236(t, "run_command", "ERROR", map[string]any{"CommandLine": command, "WaitMsBeforeAsync": wait, "toolSummary": "List fixtures"},
@@ -131,7 +136,7 @@ func TestCanceledPrompt164(t *testing.T) {
 func failedEdits164(t *testing.T, path string, edits any, text string) (map[string]any, map[string]any) {
 	t.Helper()
 	step, generic := desktopTool236(t, "edit_file", "ERROR", map[string]any{"Path": path, "Edits": edits}, "PENDING", "RUNNING", "WAITING", "RUNNING", "ERROR")
-	generic["result"] = map[string]any{"stepRenderInfo": map[string]any{"titlePrefix": "Editing"}}
+	generic["result"] = title164("Editing", "edit", "edits", path)
 	step["error"] = failure164(text)
 	resource := map[string]string{"action": "write_file", "target": path}
 	step["permissions"] = map[string]any{"permissionGrants": []any{map[string]any{"allow": true, "action": "write_file", "target": path, "resource": resource}}}
@@ -151,6 +156,9 @@ func TestApprovedFailedEdits164(t *testing.T) {
 	s := snapshot1216(t, raw)
 	requireOfflineMatchesRPC(t, s, raw, shown)
 	options145RequireBoth(t, s, raw, replace1216(t, raw, `edit 2: target`, `edit 1: target`))
+	step, _ = failedEdits164(t, path, edits, notFound+"\n- edit 1's Target is inside edit 2's Target (line 4); make edit 1's Target unique")
+	overlap := desktopTrajectory236(t, step)
+	requireOfflineMatchesRPC(t, snapshot1216(t, overlap), overlap, desktopPresentation236(t, step, "CODE_ACTION", "codeAction", action))
 	require1216(t, s, raw, replace1216(t, shown, `"isEdit":true`, `"isEdit":false`), Incomplete)
 	require1216(t, s, raw, replace1216(t, shown, `edit 2: target`, `edit 1: target`), Incomplete)
 	require1216(t, s, raw, replace1216(t, shown, `"detail":"write_file(/)"`, `"detail":"write_file(/other)"`), Incomplete)
@@ -165,6 +173,11 @@ func TestApprovedFailedEdits164(t *testing.T) {
 		{`"toolSource":`, `"preToolHookResults":[{"decision":"allow"}],"toolSource":`},
 		{`"args":{`, `"args":{"Target":"one",`},
 		{`"result":{`, `"result":{"result":"edited",`},
+		{`"stepRenderInfo":{`, `"stepRenderInfo":{"contentBlocks":[{"markdown":"note"}],`},
+		{`- edit 2: target content not found in the file`, `- edit `},
+		{`- edit 2: target`, `- edit 3: target`},
+		{`- edit 2: target`, `- edit 0: target`},
+		{`not found in the file`, `not found in the file\nand more`},
 	})
 	for name, bad := range map[string]any{
 		"empty list":     []any{},
@@ -186,7 +199,7 @@ func TestCanceledRead164(t *testing.T) {
 	view := map[string]any{"absolutePathUri": "file://" + path}
 	build := func(t *testing.T, args map[string]any) (string, string) {
 		step, generic := desktopTool236(t, "read_file", "CANCELED", args, "PENDING", "RUNNING", "CANCELED")
-		generic["result"] = map[string]any{"stepRenderInfo": map[string]any{"titlePrefix": "Analyzing", "titleParts": []any{map[string]any{"file": map[string]any{"uri": "file://" + path}}}}}
+		generic["result"] = title164("Analyzing", "description", "files", path)
 		return desktopTrajectory236(t, step), desktopPresentation236(t, step, "VIEW_FILE", "viewFile", view)
 	}
 	for name, args := range map[string]map[string]any{
@@ -203,6 +216,7 @@ func TestCanceledRead164(t *testing.T) {
 			refuse164(t, raw, shown, [][2]string{
 				{`"uri":"file:///fixture/sample.jpg"`, `"uri":"file:///fixture/other.jpg"`},
 				{`"result":{`, `"result":{"result":"seen",`},
+				{`"stepRenderInfo":{`, `"stepRenderInfo":{"contentBlocks":[{"markdown":"note"}],`},
 				{`"completedAt":"2026-01-01T00:00:01Z",`, ``},
 				{`{"updatedStatus":"CORTEX_STEP_STATUS_RUNNING"},`, ``},
 				{`COMPONENT_SOURCE_BUILTIN`, `COMPONENT_SOURCE_UNSPECIFIED`},
@@ -265,6 +279,9 @@ func TestUnknownMention164(t *testing.T) {
 		{"`@mention`", "`mention`"},
 		{"`@mention`", "`@`"},
 		{`addresses nobody`, `addresses everybody`},
+		{`{"updatedStatus":"CORTEX_STEP_STATUS_RUNNING"},`, ``},
+		{`COMPONENT_SOURCE_BUILTIN`, `COMPONENT_SOURCE_UNSPECIFIED`},
+		{`"toolSource":`, `"preToolHookResults":[{"decision":"deny"}],"toolSource":`},
 		{`invalid argument: placeholder`, `invalid argument: other`},
 	})
 }
