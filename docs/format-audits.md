@@ -1,5 +1,8 @@
 # Auditing an agy upgrade
 
+This is one step of [updating the reader for a new agy
+release](release-updates.md). You can also run it on its own.
+
 An audit checks whether the reader can still load, render, and **sync**
 conversations, and whether the storage schema or daemon payload structure
 changed. These are separate results. A conversation can fetch and render
