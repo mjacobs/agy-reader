@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -174,21 +175,23 @@ func privacyScanBytes(path string, data []byte, allowSyntheticSecrets bool) []st
 	return findings
 }
 
-func TestCommittedTestdataPrivacy(t *testing.T) {
-	syntheticFiles, err := privacyLoadSyntheticSecretFiles(privacyValidationDir)
+// privacyScanRoots scans every file under roots and returns one line for each
+// finding. Only files under validationDir can be listed as synthetic by its
+// manifest, and only there is an unlisted FAKE_TEST_ value a finding: the MCP
+// redaction test loads the listed cases alone.
+func privacyScanRoots(validationDir string, roots []string) (findings []string, scanned int, err error) {
+	syntheticFiles, err := privacyLoadSyntheticSecretFiles(validationDir)
 	if err != nil {
-		t.Fatal(err)
+		return nil, 0, err
 	}
-	roots := []string{
-		privacyValidationDir,
-		privacyCompletenessDir,
-		privacyRenderDir,
+	absValidation, err := filepath.Abs(validationDir)
+	if err != nil {
+		return nil, 0, err
 	}
-	scanned := 0
 	for _, root := range roots {
 		absRoot, err := filepath.Abs(root)
 		if err != nil {
-			t.Fatal(err)
+			return nil, 0, err
 		}
 		err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
@@ -202,24 +205,74 @@ func TestCommittedTestdataPrivacy(t *testing.T) {
 				return err
 			}
 			scanned++
+			rel := path
+			if r, err := filepath.Rel(absRoot, path); err == nil {
+				rel = filepath.Join(filepath.ToSlash(root), filepath.ToSlash(r))
+			}
 			allowSynthetic := syntheticFiles[filepath.Clean(path)]
+			if absRoot == absValidation && !allowSynthetic && path != filepath.Join(absValidation, "manifest.json") &&
+				bytes.Contains(data, []byte(privacySyntheticMarker)) {
+				findings = append(findings, fmt.Sprintf("%s: holds %s values but no case sets syntheticSecrets for it", rel, privacySyntheticMarker))
+			}
 			for _, f := range privacyScanBytes(path, data, allowSynthetic) {
-				rel := path
-				if r, err := filepath.Rel(absRoot, path); err == nil {
-					rel = filepath.Join(filepath.ToSlash(root), filepath.ToSlash(r))
-				}
-				t.Errorf("%s: %s", rel, f)
+				findings = append(findings, fmt.Sprintf("%s: %s", rel, f))
 			}
 			return nil
 		})
 		if err != nil {
-			t.Fatalf("walk %s: %v", root, err)
+			return nil, 0, fmt.Errorf("walk %s: %w", root, err)
 		}
+	}
+	return findings, scanned, nil
+}
+
+func TestCommittedTestdataPrivacy(t *testing.T) {
+	roots := []string{
+		privacyValidationDir,
+		privacyCompletenessDir,
+		privacyRenderDir,
+	}
+	findings, scanned, err := privacyScanRoots(privacyValidationDir, roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range findings {
+		t.Error(f)
 	}
 	if scanned == 0 {
 		t.Fatal("privacy scan visited 0 files")
 	}
 	t.Logf("privacy scan checked %d files across %d testdata roots", scanned, len(roots))
+}
+
+func TestPlantedSecretsRequireSyntheticFlag(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(privacyValidationDir)); err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := filepath.Join(dir, "manifest.json")
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flag := []byte(`"syntheticSecrets": true`)
+	if !bytes.Contains(raw, flag) {
+		t.Fatal("manifest has no synthetic case to unflag")
+	}
+	raw = bytes.ReplaceAll(raw, flag, []byte(`"syntheticSecrets": false`))
+	if err := os.WriteFile(manifestPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	findings, _, err := privacyScanRoots(dir, []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"full.json", "default.json"} {
+		want := filepath.Join(dir, "cases", "syn-synthetic-secrets", name) + ": holds " + privacySyntheticMarker
+		if !slices.ContainsFunc(findings, func(f string) bool { return strings.HasPrefix(f, want) }) {
+			t.Errorf("no finding for the unflagged %s in %d findings", name, len(findings))
+		}
+	}
 }
 
 func TestPrivacyScannerRules(t *testing.T) {

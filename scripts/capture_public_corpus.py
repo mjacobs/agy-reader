@@ -916,6 +916,17 @@ def check_privacy_json(
     return issues
 
 
+def _unflagged_marker_issues(text: str, label: str) -> list[str]:
+    """Refuse planted secrets in a file that no syntheticSecrets case lists.
+
+    The MCP redaction test loads only flagged cases, so without this a planted
+    value that matches no credential pattern drops out of that test unnoticed.
+    """
+    if SYNTHETIC_MARKER not in text:
+        return []
+    return [f"{label}: holds {SYNTHETIC_MARKER} values but no case sets syntheticSecrets for it"]
+
+
 def check_privacy_corpus(corpus_dir: Path) -> list[str]:
     """Validate every JSON case listed in manifest.json against the privacy gate."""
     manifest_path = corpus_dir / "manifest.json"
@@ -937,6 +948,8 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
             fpath = corpus_dir / rel
             checked_files.add(fpath.resolve())
             raw = fpath.read_text(encoding="utf-8")
+            if not allow_syn:
+                issues.extend(_unflagged_marker_issues(raw, rel))
             obj = json.loads(raw)
             issues.extend(
                 check_privacy_json(obj, allow_synthetic_secrets=allow_syn, label=rel)
@@ -951,6 +964,8 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
             bpath = corpus_dir / bin_rel
             checked_files.add(bpath.resolve())
             bin_text = bpath.read_bytes().decode("utf-8", errors="ignore")
+            if not allow_syn:
+                issues.extend(_unflagged_marker_issues(bin_text, bin_rel))
             issues.extend(
                 check_privacy_text(
                     bin_text,
@@ -964,6 +979,7 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
             continue
         rel = extra.relative_to(corpus_dir).as_posix()
         text = extra.read_bytes().decode("utf-8", errors="ignore")
+        issues.extend(_unflagged_marker_issues(text, rel))
         issues.extend(check_privacy_text(text, allow_synthetic_secrets=False, label=rel))
     return issues
 

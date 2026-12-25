@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -403,6 +404,23 @@ class TestPrivacyGate(unittest.TestCase):
     def test_committed_corpus_passes_privacy_gate(self) -> None:
         corpus = Path(__file__).resolve().parent.parent / "testdata" / "validation"
         self.assertEqual(cpc.check_privacy_corpus(corpus), [])
+
+    def test_planted_secrets_require_the_synthetic_flag(self) -> None:
+        source = Path(__file__).resolve().parent.parent / "testdata" / "validation"
+        with tempfile.TemporaryDirectory() as td:
+            corpus = Path(td) / "validation"
+            shutil.copytree(source, corpus)
+            manifest_path = corpus / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            flagged = [c for c in manifest["cases"] if c.get("syntheticSecrets")]
+            self.assertIn("syn-synthetic-secrets", [c["slug"] for c in flagged])
+            for case in flagged:
+                del case["syntheticSecrets"]
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            issues = cpc.check_privacy_corpus(corpus)
+        for name in ("full.json", "default.json"):
+            rel = f"cases/syn-synthetic-secrets/{name}: holds FAKE_TEST_"
+            self.assertTrue(any(i.startswith(rel) for i in issues), issues)
 
     def test_scrub_from_inside_a_single_conversation_directory(self) -> None:
         with tempfile.TemporaryDirectory() as td:

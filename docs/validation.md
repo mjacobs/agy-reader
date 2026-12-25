@@ -132,7 +132,8 @@ release](release-updates.md) shows where this fits in the whole update:
    - Emails: `example.com`, `example.org`, or `example.test`.
    - Planted secrets for redaction tests: set `"syntheticSecrets": true` on the
      case in `testdata/validation/manifest.json` and include `FAKE_TEST_` inside
-     every matched credential value (including synthetic PEM blocks).
+     every matched credential value (including synthetic PEM blocks). Both
+     privacy checks refuse a `FAKE_TEST_` value in a file of any other case.
 
    These are the rules for `testdata/validation/`. The Go scan of all three
    testdata roots also accepts a few generic names, such as `/home/alice`.
