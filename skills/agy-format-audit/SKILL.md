@@ -23,7 +23,7 @@ This skill provides a deterministic automated auditing workflow alongside a manu
 
 ## ⚡ Automated Audit (Recommended)
 
-The helper requires a Git checkout, Go 1.24+, Bash, Python 3 (standard library
+The helper requires a Git checkout, Go 1.25+, Bash, Python 3 (standard library
 only), and the `sqlite3` CLI. `jq` is optional. It uses portable Python file
 selection and hashing rather than GNU-only `find -printf` or `sha256sum`.
 See [the audit runbook](../../docs/format-audits.md) for setup and provenance
