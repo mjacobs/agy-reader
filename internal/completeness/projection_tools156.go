@@ -102,8 +102,7 @@ func qualifyFailedSwarm156(step, generic protoreflect.Message) error {
 	if action == "model" && text == "worker "+strconv.Quote(name)+" is mid-turn; switch its model once status shows it waiting" {
 		return nil
 	}
-	brief, _ := genericArg(generic, "brief")
-	if action == "add" && unknownMention164(text, brief) {
+	if action == "add" && unknownMention164(step, generic, text) {
 		return nil
 	}
 	if action == "add" && coordinatorFork156(step, generic) {

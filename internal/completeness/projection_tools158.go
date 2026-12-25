@@ -256,14 +256,5 @@ func approvedMissingRead1518(step, generic protoreflect.Message, path string) bo
 	if !notificationResponseMatchesStep(step, tool143Get(step, "metadata").Message()) || !answer.Has(answer.Descriptor().Fields().ByName("persist_grants")) {
 		return false
 	}
-	render := tool143Get(tool143Get(generic, "result").Message(), "step_render_info").Message()
-	parts := tool143Get(render, "title_parts").List()
-	if !onlyFields(render, fieldSet("title_prefix", "icon", "aggregation_key", "title_parts")) ||
-		tool143Get(render, "title_prefix").String() != "Analyzing" || tool143Get(render, "icon").String() != "description" ||
-		tool143Get(render, "aggregation_key").String() != "files" || parts.Len() != 1 {
-		return false
-	}
-	part := parts.Get(0).Message()
-	file := tool143Get(part, "file").Message()
-	return onlyFields(part, fieldSet("file")) && onlyFields(file, fieldSet("uri")) && tool143Get(file, "uri").String() == "file://"+path
+	return titleOnly164(tool143Get(generic, "result").Message(), "Analyzing", "description", "files", path)
 }

@@ -1,6 +1,8 @@
 package completeness
 
 import (
+	"encoding/json"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -62,16 +64,57 @@ func rejectedCommand164(step, generic protoreflect.Message) bool {
 		tool143Get(spec, "action_description").String() == summary && tool143Get(spec, "shell_name").String() != ""
 }
 
-// editsNotApplied starts the error of an edit_file call with an ordered Edits
-// list when any edit in it cannot be applied. One line per problem follows.
-const editsNotApplied = "no edits were applied; fix these and send all the edits again:\n- edit "
+// editProblem164 is one line of the error agy saves for an ordered Edits list it
+// could not apply: "- edit 2: target content not found ..." or "- edit 2's
+// Target is inside edit 3's Target ...". Edits are counted from one.
+var editProblem164 = regexp.MustCompile(`^- edit ([1-9][0-9]*)(: |'s )\S`)
+
+// editsNotApplied164 reports whether the error says that no edit was applied,
+// and every line after that names a problem with one of the call's edits.
+func editsNotApplied164(step protoreflect.Message) bool {
+	text := tool143Get(tool143Get(step, "error").Message(), "short_error").String()
+	lines := strings.Split(text, "\n")
+	called, _ := calledArguments(step)
+	var edits []json.RawMessage
+	if json.Unmarshal(called["Edits"], &edits) != nil || len(lines) < 2 ||
+		lines[0] != "no edits were applied; fix these and send all the edits again:" {
+		return false
+	}
+	for _, line := range lines[1:] {
+		problem := editProblem164.FindStringSubmatch(line)
+		if problem == nil {
+			return false
+		}
+		if n, err := strconv.Atoi(problem[1]); err != nil || n > len(edits) {
+			return false
+		}
+	}
+	return true
+}
+
+// titleOnly164 reports whether a result holds only the title agy shows for a file
+// call. The ordinary response drops it, so nothing else may be saved there.
+func titleOnly164(result protoreflect.Message, prefix, icon, key, path string) bool {
+	render := tool143Get(result, "step_render_info").Message()
+	parts := tool143Get(render, "title_parts").List()
+	if !onlyFields(result, fieldSet("step_render_info")) || !onlyFields(render, fieldSet("title_prefix", "icon", "aggregation_key", "title_parts")) ||
+		tool143Get(render, "title_prefix").String() != prefix || tool143Get(render, "icon").String() != icon ||
+		tool143Get(render, "aggregation_key").String() != key || parts.Len() != 1 {
+		return false
+	}
+	part := parts.Get(0).Message()
+	file := tool143Get(part, "file").Message()
+	return onlyFields(part, fieldSet("file")) && onlyFields(file, fieldSet("uri")) && tool143Get(file, "uri").String() == "file://"+path
+}
 
 // approvedFailedEdits164 is the ordered Edits form of acpFailedEdit1516, which
 // checks everything both forms share: the default write grant approved the call,
 // and then none of its edits applied. Agy answered its own prompt for this step.
 func approvedFailedEdits164(step, generic protoreflect.Message) bool {
+	path, _ := genericArg(generic, "Path")
 	return exactGenericArgs(step, generic, "Path", "Edits") && multiEditList(step) &&
-		errorStartsWith(step, editsNotApplied) && hookFree164(step) &&
+		editsNotApplied164(step) && hookFree164(step) &&
+		titleOnly164(tool143Get(generic, "result").Message(), "Editing", "edit", "edits", path) &&
 		historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN") &&
 		notificationResponseMatchesStep(step, tool143Get(step, "metadata").Message()) &&
 		historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING",
@@ -86,7 +129,7 @@ func approvedFailedEdits164(step, generic protoreflect.Message) bool {
 func canceledRead164(step, generic, result protoreflect.Message) (proto.Message, bool) {
 	metadata := tool143Get(step, "metadata").Message()
 	if genericToolName(step) != "read_file" || statusName(step) != "CORTEX_STEP_STATUS_CANCELED" ||
-		!onlyFields(step, fieldSet("type", "status", "metadata", "generic")) || !onlyFields(result, fieldSet("step_render_info")) ||
+		!onlyFields(step, fieldSet("type", "status", "metadata", "generic")) ||
 		!metadata.Has(metadata.Descriptor().Fields().ByName("completed_at")) || !hookFree164(step) ||
 		!historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN") ||
 		!historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_CANCELED") {
@@ -101,11 +144,7 @@ func canceledRead164(step, generic, result protoreflect.Message) (proto.Message,
 	}
 	called, _ := calledArguments(step)
 	path, ok := literalString(called["Path"])
-	if !ok || !verbatimURIPath(path) || skillFileRead146(path) {
-		return nil, false
-	}
-	parts := tool143Get(tool143Get(result, "step_render_info").Message(), "title_parts").List()
-	if parts.Len() != 1 || tool143Get(tool143Get(parts.Get(0).Message(), "file").Message(), "uri").String() != "file://"+path {
+	if !ok || !verbatimURIPath(path) || skillFileRead146(path) || !titleOnly164(result, "Analyzing", "description", "files", path) {
 		return nil, false
 	}
 	out := proto.Clone(step.Interface())
@@ -133,11 +172,15 @@ func invalidOverwrite164(step protoreflect.Message) bool {
 		historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_INVALID")
 }
 
-// unknownMention164 reports whether text is the error for a swarm brief that
-// mentions a name no member has. The mention it quotes must be in the brief.
-func unknownMention164(text, brief string) bool {
+// unknownMention164 reports whether a swarm call failed because the new member's
+// brief mentions a name no member has. The error quotes the mention, which must be
+// in the brief. No hook answered the call, and it failed as soon as it ran.
+func unknownMention164(step, generic protoreflect.Message, text string) bool {
+	brief, _ := genericArg(generic, "brief")
 	rest, ok := strings.CutPrefix(text, "invalid argument: placeholder mention: `")
 	mention, after, closed := strings.Cut(rest, "`")
 	return ok && closed && len(mention) > 1 && mention[0] == '@' && strings.Contains(brief, mention) &&
+		hookFree164(step) && historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN") &&
+		historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_ERROR") &&
 		after == " addresses nobody; name a swarm member or `@all` (wrap placeholders in backticks to quote them)"
 }
