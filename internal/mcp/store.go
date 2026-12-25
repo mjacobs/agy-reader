@@ -41,12 +41,16 @@ type Store struct {
 // entry is one conversation found on disk: a sidecar, a session file, or both.
 type entry struct {
 	id      string
+	root    string
 	surface discovery.Surface
 
 	sidecar      string // "" when there is none
 	sidecarStamp fileStamp
 	source       string // .db or .pb, "" once agy has removed it
 	sourceStamp  fileStamp
+	// blocked marks an entry with a session file that exists but cannot be
+	// opened, so that source is "" or an older file.
+	blocked bool
 }
 
 type fileStamp struct {
@@ -110,6 +114,15 @@ func NewStore(roots []string) *Store {
 // every tool. Problems name what could not be listed; they never hide the
 // rest.
 func (s *Store) entries() (out []entry, problems []string) {
+	out, problems = s.copies()
+	out = firstCopies(out)
+	slices.SortStableFunc(out, func(a, b entry) int { return b.modTime().Compare(a.modTime()) })
+	return out, problems
+}
+
+// copies lists every conversation in every store, in store order. An id that
+// several stores hold is listed once for each.
+func (s *Store) copies() (out []entry, problems []string) {
 	for _, root := range s.roots {
 		surface := discovery.DetectSurface(root)
 		byID := map[string]int{}
@@ -118,8 +131,14 @@ func (s *Store) entries() (out []entry, problems []string) {
 		if err = discovery.ListProblem(err); err != nil {
 			problems = append(problems, err.Error())
 		}
+		blocked := map[string]bool{}
+		if p := discovery.AsPartialList(err); p != nil {
+			for _, u := range p.Entries {
+				blocked[u.ID] = true
+			}
+		}
 		for _, f := range files {
-			e := entry{id: f.CascadeID, surface: surface, source: f.PBPath, sourceStamp: stampSource(f.PBPath, f.ModTime)}
+			e := entry{id: f.CascadeID, root: root, surface: surface, source: f.PBPath, sourceStamp: stampSource(f.PBPath, f.ModTime), blocked: blocked[f.CascadeID]}
 			byID[e.id] = len(out)
 			out = append(out, e)
 		}
@@ -132,6 +151,9 @@ func (s *Store) entries() (out []entry, problems []string) {
 			}
 			path := filepath.Join(dir, d.Name())
 			info, err := os.Stat(path)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				problems = append(problems, fmt.Sprintf("read %s: %v", path, err))
+			}
 			if err != nil || !info.Mode().IsRegular() {
 				continue
 			}
@@ -139,14 +161,12 @@ func (s *Store) entries() (out []entry, problems []string) {
 			if !found {
 				// agy removes old session files; their sidecars remain.
 				i = len(out)
-				out = append(out, entry{id: id, surface: surface})
+				out = append(out, entry{id: id, root: root, surface: surface, blocked: blocked[id]})
 			}
 			out[i].sidecar = path
 			out[i].sidecarStamp = fileStamp{mod: info.ModTime(), size: info.Size()}
 		}
 	}
-	out = firstCopies(out)
-	slices.SortStableFunc(out, func(a, b entry) int { return b.modTime().Compare(a.modTime()) })
 	return out, problems
 }
 

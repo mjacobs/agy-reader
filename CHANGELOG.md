@@ -8,6 +8,12 @@
   else running: `export last`, the start of an id, or words from its first message
   or project folder. When several match, it lists them and exports nothing. See
   [Export by name](docs/offline-export.md#export-by-name).
+- `agy-reader show` lists and opens saved conversations with Antigravity closed,
+  also when agy has deleted the session file and only the JSON copy remains.
+  `show --list` gives each one's title, last activity, store and source state;
+  `show latest` or `show --around 3 ID` opens one, with secrets hidden. It warns
+  when it uses an older copy. See
+  [Read saved conversations](docs/offline-export.md#read-saved-conversations).
 - `--list` shows each conversation's project folder and first message when it
   writes to a terminal. Piped output keeps its format; `--titles` adds the two
   columns there, and `--titles=false` turns them off.

@@ -41,6 +41,10 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
 			return RunExport(ctx, argv[1:], stdout, stderr)
+		case "show":
+			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer cancel()
+			return RunShow(ctx, argv[1:], stdout, stderr)
 		case "shape-fingerprint":
 			return RunShapeFingerprint(argv[1:], stdout, stderr)
 		case "backfill-parent-links":
@@ -251,6 +255,8 @@ Usage:
   agy-reader [flags] <cascade-id>
   agy-reader export [--format=md|json] [--out=NEW_FILE] last|ID|WORDS...
   agy-reader export-offline [--format=md|json] [--out=NEW_FILE] SESSION.db|SESSION.pb
+  agy-reader show --list
+  agy-reader show [--around=STEP] latest|ID
   agy-reader --list [--titles]
   agy-reader --watch [--watch-interval=DURATION]
   agy-reader backfill-parent-links [--repair] [--root=PATH]...

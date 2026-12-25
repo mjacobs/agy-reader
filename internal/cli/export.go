@@ -41,20 +41,12 @@ Flags can come before or after these.
 `)
 		fs.PrintDefaults()
 	}
-	// The flag package stops at the first word, but flags after it are natural
-	// here: agy-reader export last --out=chat.md.
-	var words []string
-	for rest := argv; ; {
-		if err := fs.Parse(rest); err != nil {
-			if errors.Is(err, flag.ErrHelp) {
-				return nil
-			}
-			return err
+	words, err := parseFlagsAndWords(fs, argv)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
 		}
-		if fs.NArg() == 0 {
-			break
-		}
-		words, rest = append(words, fs.Arg(0)), fs.Args()[1:]
+		return err
 	}
 	query := strings.Join(strings.Fields(strings.Join(words, " ")), " ")
 	if query == "" {
@@ -79,6 +71,21 @@ Flags can come before or after these.
 		return err
 	}
 	return exportOfflineFile(ctx, path, *format, *out, *withChildren, stdout, stderr)
+}
+
+// parseFlagsAndWords parses argv and returns the words in it. The flag package
+// stops at the first word, but flags after it are natural here:
+// agy-reader export last --out=chat.md.
+func parseFlagsAndWords(fs *flag.FlagSet, argv []string) (words []string, err error) {
+	for rest := argv; ; {
+		if err := fs.Parse(rest); err != nil {
+			return nil, err
+		}
+		if fs.NArg() == 0 {
+			return words, nil
+		}
+		words, rest = append(words, fs.Arg(0)), fs.Args()[1:]
+	}
 }
 
 // findConversation returns the session file of the one conversation that query

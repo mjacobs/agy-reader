@@ -199,6 +199,24 @@ func (s *Store) transcript(ctx context.Context, e entry) (t transcript, from str
 	return t, from, err
 }
 
+// header is the redacted start of a rendered session: what is known about it,
+// then the lines in more. Empty values are left out.
+func (t transcript) header(id string, more ...[2]string) string {
+	sum := t.summary
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Antigravity session %s\n", id)
+	for _, line := range append([][2]string{
+		{"Title", sum.Title}, {"Created", sum.Created}, {"Updated", sum.Updated},
+		{"Workspaces", strings.Join(sum.Workspaces, ", ")}, {"Models", strings.Join(sum.Models, ", ")},
+		{"Started by session", sum.ParentID},
+	}, more...) {
+		if line[1] != "" {
+			fmt.Fprintf(&b, "- %s: %s\n", line[0], line[1])
+		}
+	}
+	return redactText(b.String())
+}
+
 // GetSession returns one page of a transcript as Markdown.
 func (s *Store) GetSession(ctx context.Context, in sessionInput) (string, error) {
 	e, err := s.find(in.SessionID)
@@ -213,24 +231,12 @@ func (s *Store) GetSession(ctx context.Context, in sessionInput) (string, error)
 	if err != nil {
 		return "", err
 	}
-	sum := t.summary
-	var b strings.Builder
-	fmt.Fprintf(&b, "# Antigravity session %s\n", e.id)
-	for _, line := range [][2]string{
-		{"Title", sum.Title}, {"Created", sum.Created}, {"Updated", sum.Updated},
-		{"Workspaces", strings.Join(sum.Workspaces, ", ")}, {"Models", strings.Join(sum.Models, ", ")},
-		{"Started by session", sum.ParentID}, {"Source", from},
-	} {
-		if line[1] != "" {
-			fmt.Fprintf(&b, "- %s: %s\n", line[0], line[1])
-		}
-	}
+	warning := ""
 	if from == "stale-sidecar" {
-		fmt.Fprintf(&b, "- Warning: %s\n", staleWarning)
+		warning = staleWarning
 	}
-	header := redactText(b.String())
-	b.Reset()
-	b.WriteString(header)
+	var b strings.Builder
+	b.WriteString(t.header(e.id, [2]string{"Source", from}, [2]string{"Warning", warning}))
 	if len(t.steps) == 0 {
 		b.WriteString("- Steps: none\n")
 		return b.String(), nil
