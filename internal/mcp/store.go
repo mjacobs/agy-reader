@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mjacobs/agy-reader/internal/completeness"
+	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/vcache"
 )
@@ -99,8 +100,9 @@ type cachedSummary struct {
 	created, updated time.Time
 	// latest is when the session may last have changed: updated, unless the
 	// copy read is known to miss newer steps.
-	latest time.Time
-	err    error
+	latest   time.Time
+	subagent bool
+	err      error
 }
 
 // NewStore serves the given session roots, searched in order.
@@ -431,15 +433,21 @@ type summaryDoc struct {
 			Folder string `json:"workspaceFolderAbsoluteUri"`
 		} `json:"workspaces"`
 		WorkspaceURIs []string `json:"workspaceUris"`
-		SubagentSpec  struct {
+		SubagentSpec  *struct {
 			InitialPrompt string `json:"initialPrompt"`
 		} `json:"subagentSpec"`
 	} `json:"metadata"`
 	AgyReader struct {
 		Parent string `json:"parentCascadeId"`
 	} `json:"agyReader"`
+	ExecutorMetadatas []struct {
+		CascadeConfig struct {
+			PlannerConfig plannerConfig `json:"plannerConfig"`
+		} `json:"cascadeConfig"`
+	} `json:"executorMetadatas"`
 	GeneratorMetadata []struct {
-		ChatModel struct {
+		PlannerConfig plannerConfig `json:"plannerConfig"`
+		ChatModel     struct {
 			Model            any `json:"model"`
 			ModelDisplayName any `json:"modelDisplayName"`
 			ResponseModel    any `json:"responseModel"`
@@ -449,6 +457,32 @@ type summaryDoc struct {
 		} `json:"chatModel"`
 	} `json:"generatorMetadata"`
 	Steps stepList[summaryStep] `json:"steps"`
+}
+
+// plannerConfig names the agent definition a conversation ran with.
+type plannerConfig struct {
+	CustomizationConfig struct {
+		AgentPath string `json:"agentPath"`
+	} `json:"customizationConfig"`
+}
+
+// subagent reports whether another conversation started this one. Older
+// subagents name their parent only in the agent definition they ran.
+func (doc *summaryDoc) subagent() bool {
+	if parent, _ := doc.Metadata.ParentConversationID.(string); parent != "" || doc.AgyReader.Parent != "" || doc.Metadata.SubagentSpec != nil {
+		return true
+	}
+	for _, e := range doc.ExecutorMetadatas {
+		if daemon.AgentPathParent(e.CascadeConfig.PlannerConfig.CustomizationConfig.AgentPath) != "" {
+			return true
+		}
+	}
+	for _, g := range doc.GeneratorMetadata {
+		if daemon.AgentPathParent(g.PlannerConfig.CustomizationConfig.AgentPath) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 type summaryStep struct {
@@ -489,6 +523,7 @@ func parseSummary(data []byte) (cachedSummary, error) {
 	}
 	sum := &c.summary
 	sum.Steps = len(doc.Steps)
+	c.subagent = doc.subagent()
 	sum.ParentID = doc.AgyReader.Parent
 	if id, ok := doc.Metadata.ParentConversationID.(string); ok && sum.ParentID == "" {
 		sum.ParentID = id
@@ -523,8 +558,8 @@ func parseSummary(data []byte) (cachedSummary, error) {
 			c.updated = at
 		}
 	}
-	if sum.Title == "" {
-		sum.Title = title(doc.Metadata.SubagentSpec.InitialPrompt)
+	if spec := doc.Metadata.SubagentSpec; sum.Title == "" && spec != nil {
+		sum.Title = title(spec.InitialPrompt)
 	}
 	sum.Created, sum.Updated = formatTime(c.created), formatTime(c.updated)
 	return c, nil

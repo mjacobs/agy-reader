@@ -39,10 +39,6 @@ type Conversation struct {
 	entry entry
 }
 
-// Files returns the paths of the session file and the saved copy, "" for one
-// that is absent.
-func (c Conversation) Files() (source, sidecar string) { return c.entry.source, c.entry.sidecar }
-
 // Find returns every copy of the conversation with this id or, if there is
 // none, of those whose id starts with it; an empty id returns all. It reads no
 // conversation. Letter case tells copies apart only inside one store. The
@@ -74,7 +70,7 @@ func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 	err := forEach(ctx, len(found), func(i int) {
 		c := &found[i]
 		e, sum := c.entry, s.summarize(ctx, c.entry)
-		c.Title, c.Active, c.Subagent = sum.summary.Title, sum.latest, sum.summary.ParentID != ""
+		c.Title, c.Active, c.Subagent = sum.summary.Title, sum.latest, sum.subagent
 		switch {
 		case sum.err != nil:
 			c.State = StateUnreadable

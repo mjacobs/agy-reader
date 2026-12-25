@@ -457,3 +457,116 @@ func TestShowIsOfflineReadOnlyAndMasked(t *testing.T) {
 		t.Errorf("private copies left behind: %v", left)
 	}
 }
+
+// No form of the command may change a store, whatever state agy left it in.
+func TestShowNeverWritesToAStore(t *testing.T) {
+	raw := exportSession(exHealth, "shop-api", "Unchanged", "")
+	// logged makes a database whose last change is only in its log, and keeps
+	// it open.
+	logged := func(t *testing.T, path string) {
+		db := testfixture.Source(t, path, raw)
+		testfixture.Exec(t, db, "PRAGMA journal_mode=WAL")
+		testfixture.Exec(t, db, "PRAGMA wal_autocheckpoint=0")
+		testfixture.Exec(t, db, "CREATE TABLE extra(x)")
+		testfixture.Exec(t, db, "DROP TABLE extra")
+		if info, err := os.Stat(path + "-wal"); err != nil || info.Size() == 0 {
+			t.Fatalf("no log: %v", err)
+		}
+	}
+	leftBehind := func(suffixes ...string) func(*testing.T, string) {
+		return func(t *testing.T, path string) {
+			live := filepath.Join(t.TempDir(), "live.db")
+			logged(t, live)
+			for _, suffix := range suffixes {
+				data, err := os.ReadFile(live + suffix)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFileT(t, path+suffix, data)
+			}
+		}
+	}
+	readOnly := func(state func(*testing.T, string)) func(*testing.T, string) {
+		return func(t *testing.T, path string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root ignores permissions")
+			}
+			state(t, path)
+			files, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "*"))
+			for _, f := range files {
+				if err := os.Chmod(f, 0o444); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := filepath.Dir(path)
+			if err := os.Chmod(dir, 0o555); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		}
+	}
+	copyBeside := func(data []byte, state func(*testing.T, string)) func(*testing.T, string) {
+		return func(t *testing.T, path string) {
+			state(t, path)
+			saveAt(t, strings.TrimSuffix(path, ".db")+".trajectory.json", data, 1)
+		}
+	}
+	broken := func(t *testing.T, path string) { writeFileT(t, path, []byte("not a database")) }
+
+	for name, state := range map[string]func(*testing.T, string){
+		"closed":                          func(t *testing.T, path string) { saveDatabase(t, path, raw, 2) },
+		"open in another program":         logged,
+		"log left":                        leftBehind("", "-wal"),
+		"log and shared memory left":      leftBehind("", "-wal", "-shm"),
+		"log, read-only":                  readOnly(leftBehind("", "-wal")),
+		"log and shared memory, readonly": readOnly(leftBehind("", "-wal", "-shm")),
+		"unfinished transaction": func(t *testing.T, path string) {
+			saveDatabase(t, path, raw, 2)
+			writeFileT(t, path+"-journal", bytes.Repeat([]byte("x"), 512))
+		},
+		"legacy": func(t *testing.T, path string) {
+			testfixture.LegacySource(t, strings.TrimSuffix(path, ".db")+".pb", raw)
+		},
+		"copy only":              copyBeside(raw, func(*testing.T, string) {}),
+		"older copy":             copyBeside(raw, leftBehind("", "-wal")),
+		"older copy, unreadable": copyBeside(raw, broken),
+		"damaged copy":           copyBeside([]byte("{"), leftBehind("", "-wal")),
+		"nothing readable":       copyBeside([]byte("{"), broken),
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, dir := showStore(t)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			state(t, filepath.Join(dir, exHealth+".db"))
+			opens := name != "nothing readable" && name != "unfinished transaction"
+			other, otherDir := showStore(t)
+			writeFileT(t, filepath.Join(otherDir, exHealth+".trajectory.json"), raw)
+			before := testfixture.SnapshotTree(t, root)
+			for _, form := range []struct {
+				args  []string
+				fails bool
+			}{
+				{args: []string{"--list"}},
+				{args: []string{"latest"}},
+				{args: []string{"last"}},
+				{args: []string{exHealth}},
+				{args: []string{"aaaa"}},
+				{args: []string{"latest", "--around=1"}},
+				{args: []string{exHealth, "--around=9"}, fails: true},
+				{args: []string{"ffff"}, fails: true},
+				{args: []string{"--root", other, "latest"}, fails: true}, // two stores hold it
+				{args: []string{"--root", other, "aaaa"}, fails: true},
+			} {
+				args := append(form.args, "--root", root)
+				out, msg, err := show(args...)
+				if opens && ((err != nil) != form.fails || !form.fails && !strings.Contains(out, "Unchanged")) {
+					t.Errorf("%v: %v\n%s%s", args, err, out, msg)
+				}
+				if after := testfixture.SnapshotTree(t, root); !maps.Equal(before, after) {
+					t.Fatalf("%v changed the store:\n%v\nwas:\n%v", args, after, before)
+				}
+			}
+		})
+	}
+}
