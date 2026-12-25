@@ -453,6 +453,20 @@ class TestCleanroomHelpers(unittest.TestCase):
             self.assertFalse(cpc.setup_cleanroom_home(home, symlink_oauth=False))
             self.assertFalse((home / ".gemini" / "antigravity-cli" / "conversations").exists())
 
+    def test_setup_cleanroom_home_links_only_the_sign_in_files_that_exist(self) -> None:
+        unified = {"antigravity-oauth-token-unified", "antigravity-oauth-token-unified-session"}
+        for present in ({"antigravity-oauth-token"}, unified, set()):
+            with self.subTest(present=sorted(present)), tempfile.TemporaryDirectory() as td:
+                real, temp = Path(td) / "real", Path(td) / "temp"
+                store = real / ".gemini" / "antigravity-cli"
+                store.mkdir(parents=True)
+                for name in present | {"settings.json"}:
+                    (store / name).write_text("x", encoding="utf-8")
+                with mock.patch.object(cpc.Path, "home", return_value=real):
+                    self.assertEqual(cpc.setup_cleanroom_home(temp, symlink_oauth=True), bool(present))
+                linked = {p.name for p in (temp / ".gemini" / "antigravity-cli").iterdir()}
+                self.assertEqual(linked, present)
+
 
 if __name__ == "__main__":
     unittest.main()

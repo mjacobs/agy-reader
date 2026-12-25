@@ -3,7 +3,7 @@
 
 Stdlib Python 3 only. Never reads, lists, or copies any personal conversations store
 under ~/.gemini/*/conversations/. In --live mode, creates a disposable HOME and symlinks
-only ~/.gemini/antigravity-cli/antigravity-oauth-token.
+only agy's sign-in files from ~/.gemini/antigravity-cli.
 """
 
 from __future__ import annotations
@@ -411,24 +411,36 @@ def build_clean_env(temp_home: Path, agy_bin: str) -> dict[str, str]:
     return env
 
 
+# Names under ~/.gemini/antigravity-cli that hold agy's sign-in. `agy login` in
+# 1.6.4 writes the two "unified" files; other sign-ins wrote the first one.
+SIGN_IN_FILES = (
+    "antigravity-oauth-token",
+    "antigravity-oauth-token-unified",
+    "antigravity-oauth-token-unified-session",
+)
+
+
 def setup_cleanroom_home(temp_home: Path, *, symlink_oauth: bool) -> bool:
     """Prepare a disposable HOME with zero personal rules/skills/MCPs.
 
-    When symlink_oauth is True, symlinks only
-    ~/.gemini/antigravity-cli/antigravity-oauth-token. Never reads or touches
-    any conversations directory.
+    When symlink_oauth is True, symlinks only the SIGN_IN_FILES that exist and
+    returns whether there was one. Never reads or touches any conversations
+    directory.
     """
     cli_dir = temp_home / ".gemini" / "antigravity-cli"
     cli_dir.mkdir(parents=True, exist_ok=True)
     if not symlink_oauth:
         return False
-    real_token = Path.home() / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
-    if not real_token.is_file():
-        return False
-    dst = cli_dir / "antigravity-oauth-token"
-    if not dst.exists() and not dst.is_symlink():
-        os.symlink(real_token, dst)
-    return True
+    linked = False
+    for name in SIGN_IN_FILES:
+        source = Path.home() / ".gemini" / "antigravity-cli" / name
+        if not source.is_file():
+            continue
+        dst = cli_dir / name
+        if not dst.exists() and not dst.is_symlink():
+            os.symlink(source, dst)
+        linked = True
+    return linked
 
 
 def _post_json(
@@ -569,7 +581,7 @@ def run_live_capture(
         create_synthetic_workspace(workspace)
 
         if not setup_cleanroom_home(temp_home, symlink_oauth=True):
-            raise RuntimeError("missing ~/.gemini/antigravity-cli/antigravity-oauth-token; sign in to agy first")
+            raise RuntimeError("no sign-in file in ~/.gemini/antigravity-cli; sign in to agy first")
 
         raw_dir = keep_raw if keep_raw is not None else (root / "raw")
         if not raw_dir.exists():
