@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/mjacobs/agy-reader/internal/completeness"
+	"github.com/mjacobs/agy-reader/internal/mcp"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
 )
 
@@ -542,6 +544,70 @@ func TestShowIsOfflineReadOnlyAndMasked(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(os.Getenv("TMPDIR")); len(left) != 0 {
 		t.Errorf("private copies left behind: %v", left)
+	}
+}
+
+// A file or folder name can hold a token. It is masked wherever it is printed,
+// and the conversation still opens.
+func TestShowMasksNames(t *testing.T) {
+	token := "ghp_" + strings.Repeat("Ab3dEf6h", 4)
+	root, dir := showStore(t)
+	saveAt(t, filepath.Join(dir, token+".trajectory.json"), exportSession(exHealth, "shop-api", "Named for a token", ""), 2)
+	saveAt(t, filepath.Join(dir, exPricing+".trajectory.json"), exportSession(exPricing, "website", "Ordinary", ""), 1)
+	saveAt(t, filepath.Join(dir, token+"9.trajectory.json"), []byte("{"), 3)
+	secretRoot := filepath.Join(t.TempDir(), token)
+	testfixture.MarkCLIRoot(t, secretRoot)
+	saveAt(t, filepath.Join(secretRoot, "conversations", exPricing+".trajectory.json"), exportSession(exPricing, "website", "Second store", ""), 1)
+
+	for _, tc := range []struct {
+		args []string
+		want string // in the output, the messages or the error
+	}{
+		{[]string{"--list"}, "Named for a token"},
+		{[]string{"--list", "--root", secretRoot}, "Second store"},
+		{[]string{"latest"}, "Named for a token"},
+		{[]string{token}, "Named for a token"},
+		{[]string{strings.ToLower(token)}, "Named for a token"},
+		{[]string{token[:len(token)-1]}, "2 saved conversations match"},
+		{[]string{token, "--around=7"}, "there is no step 7"},
+		{[]string{token + "9"}, "[REDACTED]"},
+		{[]string{token + "x"}, "no saved conversation"},
+		{[]string{"[REDACTED]"}, "2 saved conversations match"},
+		{[]string{"--root", secretRoot, exPricing}, "2 saved conversations match"},
+	} {
+		out, msg, err := show(append(tc.args, "--root", root)...)
+		all := out + msg
+		if err != nil {
+			all += err.Error()
+		}
+		contains(t, fmt.Sprint(tc.args), all, tc.want)
+		lacks(t, fmt.Sprint(tc.args), all, token[4:12], strings.ToLower(token)[4:12])
+	}
+	if out, _, err := show("--root", secretRoot, "latest"); err != nil || !strings.Contains(out, "Second store") || strings.Contains(out, token) {
+		t.Errorf("store named for a token: %v\n%s", err, out)
+	}
+
+	// The masked id opens the only conversation it fits.
+	if err := os.Remove(filepath.Join(dir, token+"9.trajectory.json")); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := show("--root", root, "[REDACTED]"); err != nil || !strings.Contains(out, "Named for a token") {
+		t.Errorf("masked id: %v\n%s", err, out)
+	}
+}
+
+// Masking must leave ordinary ids, and the help, as they are.
+func TestShowKeepsOrdinaryNames(t *testing.T) {
+	for i := range 2000 {
+		sum := sha256.Sum256(fmt.Append(nil, i))
+		id := fmt.Sprintf("%x-%x-%x-%x-%x", sum[:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
+		if got := mcp.Redact(id); got != id {
+			t.Fatalf("%s became %s", id, got)
+		}
+	}
+	_, msg, err := show("--help")
+	if err != nil || strings.Count(msg, "[REDACTED]") != 1 { // the help names the mark once
+		t.Errorf("help = %v\n%s", err, msg)
 	}
 }
 

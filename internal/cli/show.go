@@ -18,6 +18,28 @@ import (
 // remains. It reads files only: no daemon, no agy command, no writes to a store.
 // Values that look like secrets are hidden, as in the MCP server.
 func RunShow(ctx context.Context, argv []string, stdout, stderr io.Writer) error {
+	err := runShow(ctx, argv, stdout, redactedWriter{stderr})
+	if err == nil {
+		return nil
+	}
+	if text := mcp.Redact(err.Error()); text != err.Error() {
+		return errors.New(text)
+	}
+	return err
+}
+
+// redactedWriter masks messages, each of which arrives in one Write. A file or
+// store name in one can hold a secret.
+type redactedWriter struct{ w io.Writer }
+
+func (r redactedWriter) Write(p []byte) (int, error) {
+	if _, err := io.WriteString(r.w, mcp.Redact(string(p))); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func runShow(ctx context.Context, argv []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("show", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var rootFlags RootsFlag
@@ -183,7 +205,7 @@ func latestSaved(found []mcp.Conversation, msg io.Writer) (string, error) {
 	return "", errors.New("no readable conversation that is not a subagent's; see agy-reader show --list")
 }
 
-// writeSaved prints one row for each conversation.
+// writeSaved prints one row for each conversation, with its names masked.
 func writeSaved(w io.Writer, found []mcp.Conversation, store func(mcp.Conversation) string) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, c := range found {
@@ -199,7 +221,7 @@ func writeSaved(w io.Writer, found []mcp.Conversation, store func(mcp.Conversati
 		} else if c.Unsure && c.State != mcp.StateUnreadable {
 			title = "[subagent?] " + title
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", c.ID, c.Active.Local().Format("2006-01-02 15:04"), store(c), c.State, title)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", mcp.Redact(c.ID), c.Active.Local().Format("2006-01-02 15:04"), mcp.Redact(store(c)), c.State, title)
 	}
 	return tw.Flush()
 }
