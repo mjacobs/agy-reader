@@ -166,8 +166,8 @@ macOS, this means a subprocess started by that `agy`, such as a shell command.
 The watcher keeps the token in memory after the tool exits, so later text-only
 turns can sync. A new watcher or `doctor` needs to see a live tool process to
 discover the token for a plain launch. Commands shorter than the watch interval
-can finish between polls. The macOS CLI path was verified with agy 1.5.10 on
-Apple Silicon.
+can finish between polls. The macOS CLI path was verified with agy 1.5.10 and
+1.6.4 on Apple Silicon.
 
 **Single-user machines only:** for reliable discovery even while agy is
 idle or the watcher restarts, launch agy with a fresh token:
@@ -177,7 +177,7 @@ agy --csrf_token="$(uuidgen)"
 ```
 
 Keep `--csrf_token` first, before any other agy arguments. This launch flag was
-verified with agy 1.2.5 on Linux but is omitted from its help output. agy-reader reads it
+verified with agy 1.2.5 on Linux and 1.6.4 on macOS but is omitted from its help output. agy-reader reads it
 from the live process's arguments and pairs it only with the HTTP listener
 recorded in that process's open log. It does not change the token of an
 already-running agy session.
