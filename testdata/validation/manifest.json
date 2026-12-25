@@ -209,6 +209,22 @@
       "notes": "Promoted rejected1530 invalid/error tool calls"
     },
     {
+      "id": "10000000-0000-4000-8000-000000000e41",
+      "slug": "syn-unknownboard164",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "synthetic",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/syn-unknownboard164/full.json",
+      "defaultFile": "cases/syn-unknownboard164/default.json",
+      "features": [
+        "read_board",
+        "unknownboard164",
+        "rejected"
+      ],
+      "notes": "Invented board read refused as an unknown tool, then one that worked"
+    },
+    {
       "id": "10000000-0000-4000-8000-0000000000c1",
       "slug": "acp-command",
       "surface": "acp",
