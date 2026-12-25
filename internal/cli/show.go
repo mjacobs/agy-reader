@@ -163,12 +163,18 @@ func findSaved(ctx context.Context, store *mcp.Store, name string, msg io.Writer
 }
 
 // latestSaved returns the id of the newest conversation the user started, given
-// the newest first.
+// the newest first. It fails rather than guess whether a subagent's is meant.
 func latestSaved(found []mcp.Conversation, msg io.Writer) (string, error) {
 	for _, c := range found {
 		if c.State == mcp.StateUnreadable {
 			fmt.Fprintf(msg, "warning: skipping %s, which could not be read: %s\n", c.ID, c.Problem)
 			continue
+		}
+		if c.Unsure {
+			if err := writeSaved(msg, []mcp.Conversation{c}, func(c mcp.Conversation) string { return c.Root }); err != nil {
+				return "", err
+			}
+			return "", errors.New("cannot tell whether the latest conversation is a subagent's; open it, or another from agy-reader show --list, by its id")
 		}
 		if !c.Subagent {
 			return c.ID, nil
@@ -190,6 +196,8 @@ func writeSaved(w io.Writer, found []mcp.Conversation, store func(mcp.Conversati
 		}
 		if c.Subagent {
 			title = "[subagent] " + title
+		} else if c.Unsure && c.State != mcp.StateUnreadable {
+			title = "[subagent?] " + title
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", c.ID, c.Active.Local().Format("2006-01-02 15:04"), store(c), c.State, title)
 	}
