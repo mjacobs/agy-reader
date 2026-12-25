@@ -979,20 +979,41 @@ def scrub_directory(
         corpus_dir = input_dir / "corpus"
         full_dir = input_dir / "full"
         manifest_path = input_dir / "manifest.json"
+        corpus_ids = {p.name.removesuffix(".trajectory.json") for p in corpus_dir.glob("*.trajectory.json")}
+        full_ids = {p.name.removesuffix(".full.json") for p in full_dir.glob("*.full.json")}
+        # A sweep that failed part way lists only the sessions that succeeded, so
+        # the list alone would drop the failed one without a word.
         if manifest_path.is_file():
             sweep = json.loads(manifest_path.read_text(encoding="utf-8"))
-            file_ids = [s["fileId"] for s in sweep.get("sessions", []) if isinstance(s, dict) and s.get("fileId")]
+            if sweep.get("complete") is not True or sweep.get("failedId"):
+                raise RuntimeError(f"refusing incomplete audit-sweep manifest under {input_dir}; rerun the sweep")
+            sessions = sweep.get("sessions")
+            if not isinstance(sessions, list):
+                raise RuntimeError(f"invalid audit-sweep manifest sessions under {input_dir}")
+            file_ids = []
+            for s in sessions:
+                fid = s.get("fileId") if isinstance(s, dict) else None
+                if not isinstance(fid, str) or not fid:
+                    raise RuntimeError(f"invalid audit-sweep session entry under {input_dir}")
+                file_ids.append(fid)
+            if "selected" in sweep and sweep["selected"] != len(set(file_ids)):
+                raise RuntimeError(
+                    f"audit-sweep manifest selected={sweep['selected']} disagrees with "
+                    f"{len(set(file_ids))} sessions under {input_dir}"
+                )
+            expected_ids = set(file_ids)
         else:
-            file_ids = sorted(
-                p.name.removesuffix(".trajectory.json")
-                for p in corpus_dir.glob("*.trajectory.json")
-                if p.is_file()
+            expected_ids = corpus_ids | full_ids
+            file_ids = sorted(expected_ids)
+        unmatched = sorted((corpus_ids ^ expected_ids) | (full_ids ^ expected_ids))
+        if unmatched:
+            raise RuntimeError(
+                f"incomplete audit-sweep --save-full pair or unlisted file under {input_dir}: "
+                + ", ".join(unmatched)
             )
         for fid in file_ids:
             def_p = corpus_dir / f"{fid}.trajectory.json"
             full_p = full_dir / f"{fid}.full.json"
-            if not def_p.is_file() or not full_p.is_file():
-                raise RuntimeError(f"incomplete audit-sweep --save-full pair for {fid} under {input_dir}")
             pairs.append((fid, full_p, def_p))
     else:
         for child in sorted(input_dir.iterdir()):

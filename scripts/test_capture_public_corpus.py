@@ -228,6 +228,34 @@ class TestScrubber(unittest.TestCase):
         self.assertEqual(got["executorMetadatas"], [{"idx": 0}, {"idx": 1}])
         self.assertEqual(len(calls), 2)
 
+    def test_scrub_directory_refuses_partial_audit_sweep(self) -> None:
+        cid1 = "11111111-2222-4333-8444-555555555555"
+        cid2 = "22222222-3333-4444-8555-666666666666"
+
+        def manifest(**extra: object) -> dict:
+            return {"manifestVersion": 5, "complete": True, "selected": 1, "sessions": [{"fileId": cid1}], **extra}
+
+        cases = {
+            # What a sweep leaves when the second session's full request fails.
+            "failed-session": (manifest(complete=False, selected=2, failedId=cid2), [cid1, cid2], [cid1]),
+            "not-complete": (manifest(complete=False), [cid1], [cid1]),
+            "failed-id": (manifest(failedId=cid2), [cid1], [cid1]),
+            "selected-disagrees": (manifest(selected=2), [cid1], [cid1]),
+            "unlisted-file": (manifest(), [cid1, cid2], [cid1]),
+            "no-manifest-unpaired": (None, [cid1, cid2], [cid1]),
+        }
+        for name, (man, corpus, full) in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as td:
+                sweep = Path(td) / "sweep"
+                for sub, ids, ext in (("corpus", corpus, "trajectory"), ("full", full, "full")):
+                    (sweep / sub).mkdir(parents=True)
+                    for cid in ids:
+                        (sweep / sub / f"{cid}.{ext}.json").write_text(json.dumps({"cascadeId": cid}), encoding="utf-8")
+                if man is not None:
+                    (sweep / "manifest.json").write_text(json.dumps(man), encoding="utf-8")
+                with self.assertRaises(RuntimeError):
+                    cpc.scrub_directory(sweep, Path(td) / "out")
+
     def test_main_live_forwards_id_start_and_exits_nonzero_on_zero_captured(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "out"
