@@ -62,6 +62,17 @@ func TestServesOverStdio(t *testing.T) {
 	}
 }
 
+// The protocol's SDK belongs to this program only.
+func TestReaderDoesNotLinkTheSDK(t *testing.T) {
+	out, err := exec.Command("go", "list", "-deps", "../agy-reader").CombinedOutput()
+	if err != nil {
+		t.Fatalf("go list: %v\n%s", err, out)
+	}
+	if strings.Contains(string(out), "modelcontextprotocol") {
+		t.Error("agy-reader links the MCP SDK")
+	}
+}
+
 func isolatedSubprocessEnv(t *testing.T) []string {
 	t.Helper()
 	home := t.TempDir()
