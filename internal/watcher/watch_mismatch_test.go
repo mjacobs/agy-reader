@@ -138,20 +138,20 @@ func TestWatchRetriesEarlierDaemonCopyAndLogsItOnce(t *testing.T) {
 	w.Tick()
 	first := d.calls.Load()
 	if first == 0 || !strings.Contains(logs.String(), "daemon serves an earlier copy of the saved trajectory") ||
-		!strings.Contains(logs.String(), "retrying every 30s without logging again") {
+		!strings.Contains(logs.String(), "retrying after 30s, then 2m0s, then every 10m0s without logging again") {
 		t.Fatalf("earlier copy not refused by name: %s", logs.String())
 	}
-	now = now.Add(mismatchRetryDelay - time.Second)
-	w.Tick()
-	if got := d.calls.Load(); got != first {
-		t.Fatalf("earlier copy fetched again before its deadline: %d -> %d", first, got)
-	}
-	for range 3 {
+	for _, delay := range []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute, 10 * time.Minute} {
 		before := d.calls.Load()
-		now = now.Add(mismatchRetryDelay)
+		now = now.Add(delay - time.Second)
+		w.Tick()
+		if got := d.calls.Load(); got != before {
+			t.Fatalf("earlier copy fetched again before %v: %d -> %d", delay, before, got)
+		}
+		now = now.Add(time.Second)
 		w.Tick()
 		if d.calls.Load() == before {
-			t.Fatal("earlier copy not asked for again after the mismatch delay")
+			t.Fatalf("earlier copy not asked for again after %v", delay)
 		}
 	}
 	if refusalLines(&logs) != 1 {
@@ -161,7 +161,7 @@ func TestWatchRetriesEarlierDaemonCopyAndLogsItOnce(t *testing.T) {
 		t.Fatalf("earlier copy wrote a sidecar: %v", err)
 	}
 	d.serve(completePayload("current"), completePayload("current"))
-	now = now.Add(mismatchRetryDelay)
+	now = now.Add(10 * time.Minute)
 	w.Tick()
 	if r := session.Completeness(s); r.State != "verified" {
 		t.Fatalf("same endpoint did not recover: %+v; %s", r, logs.String())
@@ -2271,78 +2271,77 @@ func TestOnlyPresentationMismatchLengthensDelay(t *testing.T) {
 // the watch must not count the refusal toward its idle timeout
 // (agy-reader#dgr8).
 func TestLongMismatchHoldStillProvesCredential(t *testing.T) {
-	isolateTestHome(t)
-	now := time.Now()
-	old := refusalNow
-	refusalNow = func() time.Time { return now }
-	t.Cleanup(func() { refusalNow = old })
-	root, s, _ := completeFixture(t)
-	d := newPayloadDaemon(t, completePayload("current"))
-	d.serve(completePayload("current"), completePayload("wrong presentation"))
-	target, err := url.Parse(d.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	forward := httputil.NewSingleHostReverseProxy(target)
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		if bytes.Contains(body, []byte("denied")) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		forward.ServeHTTP(w, r)
-	}))
-	t.Cleanup(front.Close)
-	var logs bytes.Buffer
-	w := heldWatcher(t, root, front.URL, &logs)
-	w.Interval, w.IdleTimeout = time.Minute, 2*time.Minute
-	for _, delay := range mismatchDelays[:3] {
-		w.Tick()
-		if got := w.Held[s.PBPath].RetryAt.Sub(now); got != delay {
-			t.Fatalf("delay %v, want %v: %s", got, delay, logs.String())
-		}
-		if delay != mismatchDelays[2] {
-			now = now.Add(delay)
-		}
-	}
-	seedPB(t, root, "conversations", "denied", time.Now().Add(time.Minute))
-	for poll := 1; poll <= 5; poll++ {
-		now = now.Add(time.Minute)
-		if w.Tick() {
-			t.Fatalf("poll %d: watch went idle while the daemon accepts the credential\n%s", poll, logs.String())
-		}
-	}
-	if got := w.Held[s.PBPath].MismatchAttempt; got != 3 {
-		t.Fatalf("credential checks moved the retry delay to step %d\n%s", got, logs.String())
-	}
-	if !strings.Contains(logs.String(), "refuses only this one") {
-		t.Fatalf("refusal not judged to be about one conversation\n%s", logs.String())
-	}
-	if w.AuthBlocked || w.ConsecutiveFailures != 0 {
-		t.Fatalf("blocked=%v failures=%d\n%s", w.AuthBlocked, w.ConsecutiveFailures, logs.String())
+	for _, tc := range []struct {
+		name               string
+		full, presentation []byte
+		delays             []time.Duration
+	}{
+		{"presentation differs", completePayload("current"), completePayload("wrong presentation"), mismatchDelays[:3]},
+		{"earlier copy", earlierCopyPayload(), earlierCopyPayload(), staleCopyDelays[:]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateTestHome(t)
+			now := time.Now()
+			old := refusalNow
+			refusalNow = func() time.Time { return now }
+			t.Cleanup(func() { refusalNow = old })
+			root, s, _ := completeFixture(t)
+			d := newPayloadDaemon(t, completePayload("current"))
+			d.serve(tc.full, tc.presentation)
+			target, err := url.Parse(d.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			forward := httputil.NewSingleHostReverseProxy(target)
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				if bytes.Contains(body, []byte("denied")) {
+					http.Error(w, "forbidden", http.StatusForbidden)
+					return
+				}
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				forward.ServeHTTP(w, r)
+			}))
+			t.Cleanup(front.Close)
+			var logs bytes.Buffer
+			w := heldWatcher(t, root, front.URL, &logs)
+			w.Interval, w.IdleTimeout = time.Minute, 2*time.Minute
+			for _, delay := range tc.delays {
+				w.Tick()
+				if got := w.Held[s.PBPath].RetryAt.Sub(now); got != delay {
+					t.Fatalf("delay %v, want %v: %s", got, delay, logs.String())
+				}
+				if delay != mismatchDelays[2] {
+					now = now.Add(delay)
+				}
+			}
+			seedPB(t, root, "conversations", "denied", time.Now().Add(time.Minute))
+			for poll := 1; poll <= 5; poll++ {
+				now = now.Add(time.Minute)
+				if w.Tick() {
+					t.Fatalf("poll %d: watch went idle while the daemon accepts the credential\n%s", poll, logs.String())
+				}
+			}
+			if got := w.Held[s.PBPath].MismatchAttempt; got != 3 {
+				t.Fatalf("credential checks moved the retry delay to step %d\n%s", got, logs.String())
+			}
+			if !strings.Contains(logs.String(), "refuses only this one") {
+				t.Fatalf("refusal not judged to be about one conversation\n%s", logs.String())
+			}
+			if w.AuthBlocked || w.ConsecutiveFailures != 0 {
+				t.Fatalf("blocked=%v failures=%d\n%s", w.AuthBlocked, w.ConsecutiveFailures, logs.String())
+			}
+		})
 	}
 }
 
-// When the daemon opens a WAL-mode database during a refused fetch, SQLite
-// creates an empty -wal and a freshly initialized -shm (often with seeded
-// salts and zero frames) and unlinks them later when the daemon closes the
-// connection. That empty-WAL churn must not wipe the PresentationDiffers
-// backoff streak back to 30s on every pass.
-func TestPresentationMismatchBacksOffAcrossEmptyWALChurn(t *testing.T) {
-	isolateTestHome(t)
-	now := time.Now()
-	old := refusalNow
-	refusalNow = func() time.Time { return now }
-	t.Cleanup(func() { refusalNow = old })
-
-	root, s, _ := completeFixture(t)
-	d := newPayloadDaemon(t, completePayload("current"))
-	d.serve(completePayload("current"), completePayload("wrong presentation"))
-
-	walPath := s.PBPath + "-wal"
-	shmPath := s.PBPath + "-shm"
-	writeEmptyWAL := func(seededSalt bool, salt2 uint32) {
+// emptyWALChurn returns the two halves of what a daemon leaves beside path when
+// it opens the database and closes it again: an empty -wal with a new -shm, and
+// neither.
+func emptyWALChurn(t *testing.T, path string) (write func(seededSalt bool, salt2 uint32), remove func()) {
+	t.Helper()
+	walPath, shmPath := path+"-wal", path+"-shm"
+	write = func(seededSalt bool, salt2 uint32) {
 		t.Helper()
 		if err := os.WriteFile(walPath, nil, 0600); err != nil {
 			t.Fatal(err)
@@ -2372,7 +2371,7 @@ func TestPresentationMismatchBacksOffAcrossEmptyWALChurn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	removeWAL := func() {
+	remove = func() {
 		t.Helper()
 		for _, p := range []string{walPath, shmPath} {
 			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
@@ -2380,6 +2379,27 @@ func TestPresentationMismatchBacksOffAcrossEmptyWALChurn(t *testing.T) {
 			}
 		}
 	}
+	return write, remove
+}
+
+// When the daemon opens a WAL-mode database during a refused fetch, SQLite
+// creates an empty -wal and a freshly initialized -shm (often with seeded
+// salts and zero frames) and unlinks them later when the daemon closes the
+// connection. That empty-WAL churn must not wipe the PresentationDiffers
+// backoff streak back to 30s on every pass.
+func TestPresentationMismatchBacksOffAcrossEmptyWALChurn(t *testing.T) {
+	isolateTestHome(t)
+	now := time.Now()
+	old := refusalNow
+	refusalNow = func() time.Time { return now }
+	t.Cleanup(func() { refusalNow = old })
+
+	root, s, _ := completeFixture(t)
+	d := newPayloadDaemon(t, completePayload("current"))
+	d.serve(completePayload("current"), completePayload("wrong presentation"))
+
+	walPath := s.PBPath + "-wal"
+	writeEmptyWAL, removeWAL := emptyWALChurn(t, s.PBPath)
 
 	var logs bytes.Buffer
 	w := heldWatcher(t, root, d.URL, &logs)

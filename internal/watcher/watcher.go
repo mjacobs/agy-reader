@@ -93,6 +93,8 @@ type Watcher struct {
 	// slowCurrent lists current conversations whose check outlasted the
 	// check deadline (agy-reader#3xjr, #grsx option 2).
 	slowCurrent slowCurrent
+	// daemonSightings lists the daemons that fallback discovery has found.
+	daemonSightings daemonSightings
 
 	Interval    time.Duration
 	IdleTimeout time.Duration
@@ -219,7 +221,7 @@ func (w *Watcher) Tick() (idleExpired bool) {
 	if w.verifier != nil {
 		w.verifier.confirms = w.IdleTimeout > 0
 	}
-	synced, skipped, upToDate, failed, authBlocked := watchTickCachedPolicy(ctx, w.Client, w.Root, w.Logger, &w.ConsecutiveFailures, w.UrlPinned, w.Held, w.Verification, w.verifier, w.AuthBlocked, &refused, w.forbiddenOnly, w.slowCurrent, &confirmed, newLockedFolder(w.Root, w.polled))
+	synced, skipped, upToDate, failed, authBlocked := watchTickCachedPolicy(ctx, w.Client, w.Root, w.Logger, &w.ConsecutiveFailures, w.UrlPinned, w.Held, w.Verification, w.verifier, w.AuthBlocked, &refused, w.forbiddenOnly, w.slowCurrent, &w.daemonSightings, &confirmed, newLockedFolder(w.Root, w.polled))
 	w.authRefused = refused
 	if w.Verification != nil {
 		if err := w.Verification.Save(); err != nil {
@@ -1302,7 +1304,7 @@ func WatchTickPolicy(ctx context.Context, client *daemon.Client, root string, lo
 }
 
 func WatchTickCachedPolicy(ctx context.Context, client *daemon.Client, root string, logger *log.Logger, consecutiveFailures *int, pinned bool, held RefusalMemo, verified *vcache.Cache) (synced, skipped, upToDate, failed int, authBlocked bool) {
-	return watchTickCachedPolicy(ctx, client, root, logger, consecutiveFailures, pinned, held, verified, nil, false, nil, nil, nil, nil, nil)
+	return watchTickCachedPolicy(ctx, client, root, logger, consecutiveFailures, pinned, held, verified, nil, false, nil, nil, nil, nil, nil, nil)
 }
 
 // watchTickCachedPolicy runs one poll of root. priorAuthBlocked says the
@@ -1363,7 +1365,7 @@ func WatchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 // locked is the store that root has to lead to while the poll runs. The poll stops
 // when it no longer does, which says nothing about the daemon, and writes only to that
 // store (agy-reader#1hvz).
-func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root string, logger *log.Logger, consecutiveFailures *int, pinned bool, held RefusalMemo, verified *vcache.Cache, verifier *copyVerifier, priorAuthBlocked bool, authRefused *bool, forbidden forbiddenOnly, slow slowCurrent, confirmed *int, locked *lockedFolder) (synced, skipped, upToDate, failed int, authBlocked bool) {
+func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root string, logger *log.Logger, consecutiveFailures *int, pinned bool, held RefusalMemo, verified *vcache.Cache, verifier *copyVerifier, priorAuthBlocked bool, authRefused *bool, forbidden forbiddenOnly, slow slowCurrent, daemons *daemonSightings, confirmed *int, locked *lockedFolder) (synced, skipped, upToDate, failed int, authBlocked bool) {
 	defer locked.close()
 	authBlocked = priorAuthBlocked
 	confirmedSlow := 0
@@ -1518,6 +1520,36 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			return
 		}
 		logger.Printf("watch: authentication failed; sync blocked, retrying discovery next tick (%v)", rejected)
+	}
+	// recoveryConnections finds the other daemons a fetch may try, and records
+	// them so that a new one ends an early copy's longer wait.
+	discovered := false
+	recoveryConnections := func(ctx context.Context, root string) []discovery.Connection {
+		discovered = true
+		conns := discoverRecoveryConnections(ctx, root)
+		daemons.note(conns)
+		return conns
+	}
+	// staleCopyMayPass reports whether an early copy tried a while ago is worth
+	// asking for again before its longer delay ends: the last poll could not
+	// reach the daemon, so another may answer at its address now, or a daemon
+	// has appeared that was not there at the last try. It looks for one at most
+	// once per poll.
+	daemonWasDown := *consecutiveFailures > 0 && !priorAuthBlocked
+	staleCopyMayPass := func(h HeldRefusal) bool {
+		if !h.StaleCopyLogged {
+			return false
+		}
+		if daemonWasDown {
+			return true
+		}
+		if pinned || daemons == nil {
+			return false
+		}
+		if !discovered {
+			recoveryConnections(ctx, root)
+		}
+		return daemons.newSince(h.TriedAt)
 	}
 	poll := verified.BeginPoll()
 	// Checks that label early transcript copies share one budget per poll, so
@@ -1728,7 +1760,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			proxied := daemon.ClientProxied(client)
 			// The same call main made for this conversation, whose check it
 			// treated as stale. Nothing is written: the transcript is current.
-			_, _, own, err := session.FetchCandidatesContext(ctx, client, root, s, pinned, discoverRecoveryConnections)
+			_, _, own, err := session.FetchCandidatesContext(ctx, client, root, s, pinned, recoveryConnections)
 			// Credited as main credits that fetch: its own answer for key, and
 			// a standalone session that served it after a content mismatch
 			// for that session's endpoint and credential (agy-reader#zqm3).
@@ -1858,8 +1890,8 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 				logger.Printf("watch: skip %s (%v); retrying isolated verification in %s unless its inputs change", s.CascadeID, err, captureRetryDelay)
 			}
 		} else if (staleDaemonCopy(err) || held.repeatsStaleCopy(s, endpoint, err)) && held != nil && ctx.Err() == nil {
-			if held.HoldStaleCopy(s, endpoint, err) {
-				logger.Printf("watch: skip %s (%v); retrying every %s without logging again until its source or daemon endpoint changes", s.CascadeID, err, staleCopyRetryDelay(err))
+			if held.HoldStaleCopy(s, endpoint, err, previousMismatch, daemons.newSince(previousMismatch.TriedAt)) {
+				logger.Printf("watch: skip %s (%v); retrying %s without logging again until its source or daemon endpoint changes", s.CascadeID, err, staleCopySchedule(err))
 			}
 		} else if errors.As(err, &refusal) && refusal.Result.State == completeness.Incomplete && held != nil && ctx.Err() == nil {
 			delay := held.holdMismatch(s, endpoint, refusal.Result.Reason, previousMismatch)
@@ -1995,17 +2027,21 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		early := false
 		if held.holdsWith(s, client.BaseURL, heldReader, liveReader) {
 			doubted := (priorAuthBlocked || len(pending) > 0) && !tickAuthenticated
-			if !doubted || !held.mismatchDue(s.PBPath) {
+			if !held.mismatchDue(s.PBPath) || !doubted && !staleCopyMayPass(held[s.PBPath]) {
 				skipped++
 				continue
 			}
 			early = true
 		}
-		previousMismatch := held.takeMismatch(s.PBPath)
-		if early {
-			// This try checks the credential. It repeats the current delay
-			// instead of moving on to the next one.
-			previousMismatch.MismatchAttempt--
+		var previousMismatch HeldRefusal
+		takeMismatch := func() {
+			previousMismatch = held.takeMismatch(s.PBPath)
+			if early {
+				// This try checks the credential, or a daemon that came
+				// back. It repeats the current delay instead of moving on to
+				// the next one.
+				previousMismatch.MismatchAttempt--
+			}
 		}
 		// preflight is the refusal of an unchanged stale conversation's
 		// LoadTrajectory while the credential is rejected (agy-reader#mcfe).
@@ -2031,6 +2067,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 			skippedEarlyCheck bool
 		)
 		if preflight != nil {
+			takeMismatch()
 			refusedUnread++
 			from, own, err = client, preflight, preflight
 		} else {
@@ -2045,13 +2082,15 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 				upToDate++
 				continue
 			}
+			// A deferred check above asked no daemon, so it keeps the streak.
+			takeMismatch()
 			fetchCtx := session.WithEarlyCopyBudget(ctx, earlyCopies)
 			doubted := (priorAuthBlocked || len(pending) > 0) && !tickAuthenticated
 			if held.reportedStaleCopy(s, endpoint) && !doubted {
 				fetchCtx = session.SkipEarlyCopyCheck(fetchCtx)
 				skippedEarlyCheck = true
 			}
-			traj, from, own, err = session.FetchCandidatesContext(fetchCtx, client, root, s, pinned, discoverRecoveryConnections)
+			traj, from, own, err = session.FetchCandidatesContext(fetchCtx, client, root, s, pinned, recoveryConnections)
 			if stopped() {
 				return
 			}

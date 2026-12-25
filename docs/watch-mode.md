@@ -30,12 +30,29 @@ different failure or a successful fetch ends the streak. This state lasts for
 one watcher process. Other conversations keep their normal polling interval.
 
 Every other mismatch can pass without a file changing, for example while the
-daemon is catching up, so it is normally retried every 30 seconds. Recognized
-early daemon copies, transcript capture failures and failed attempts by the
-test pair's isolated verifier keep their own schedules. While
-the daemon is refusing another conversation's credential, a conversation on a
-longer hold is tried again after 30 seconds, since an answer for it shows that
-the credential still works. Such a try does not lengthen the delay.
+daemon is catching up, so it is normally retried every 30 seconds. Transcript
+capture failures and failed attempts by the test pair's isolated verifier keep
+their own schedules. While the daemon is refusing another conversation's
+credential, a conversation on a longer hold is tried again after 30 seconds,
+since an answer for it shows that the credential still works. Such a try does
+not lengthen the delay.
+
+A daemon that loaded a conversation while another agy process was still writing
+it keeps serving that [early copy](verification.md). Watch retries it after 30
+seconds, 2 minutes, then every 10 minutes while the copy stays the same. The
+changes listed above release this hold too. A longer wait also ends, once 30
+seconds have passed since the last try, when
+
+- another daemon for the same store appears, since it may have the full
+  conversation and may not run for long. The wait then starts again at 30
+  seconds. A watcher pinned to one daemon URL does not look for others;
+- the last poll could not reach the daemon, since a restarted one reads the
+  conversation again.
+
+If a daemon that was already running replaces its early copy with the full one
+and nothing else changes, the conversation can take up to 10 minutes to sync.
+Early copies of conversations too large for a full response are still retried
+every 5 minutes.
 
 Only one watch process syncs a session root at a time. It holds an operating
 system lock on `<root>/.agy-reader-watch.lock` until it exits or the root leads

@@ -3,6 +3,7 @@ package watcher
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -27,12 +28,18 @@ const captureRetryDelay = 5 * time.Minute
 
 var mismatchDelays = [...]time.Duration{mismatchRetryDelay, 2 * time.Minute, 10 * time.Minute, time.Hour}
 
+// staleCopyDelays are the waits between tries of the same earlier daemon copy.
+// They stop at ten minutes, not an hour: a known daemon can still replace its
+// copy without anything the hold compares changing.
+var staleCopyDelays = [...]time.Duration{mismatchRetryDelay, 2 * time.Minute, 10 * time.Minute}
+
 // earlyCopyPollBudget is the time one poll may spend labelling early
 // transcript copies. Tests shorten it.
 var earlyCopyPollBudget = 5 * time.Second
 
 type HeldRefusal struct {
 	RetryAt       time.Time // transient RPC mismatch; never an indefinite source refusal
+	TriedAt       time.Time // when a hold with RetryAt was recorded
 	Endpoint      string
 	Profile       string
 	SourceModTime time.Time
@@ -54,6 +61,9 @@ type HeldRefusal struct {
 	// StaleTotals are the record totals of a logged early transcript copy; a
 	// later totals refusal repeats it only with the same totals.
 	StaleTotals daemon.TranscriptTotalsError
+	// StaleSteps is the step count of an early copy served in a full response.
+	// A copy with another count is a daemon catching up, not the same copy.
+	StaleSteps int
 	// An expired mismatch survives until its next attempt. Only the same
 	// refusal on unchanged inputs advances the delay.
 	MismatchReason  string
@@ -256,14 +266,22 @@ func (m RefusalMemo) Hold(s discovery.Session, endpoint, digest string) {
 }
 
 // takeMismatch consumes the previous attempt after holdsWith has checked
-// its inputs and deadline. Success or any other error then ends the streak.
+// its inputs and deadline. Success or any other error then ends the streak. An
+// early copy's entry stays, due and without its streak, because it also
+// remembers that the copy was logged.
 func (m RefusalMemo) takeMismatch(path string) HeldRefusal {
 	prev := m[path]
-	if prev.MismatchAttempt > 0 {
-		delete(m, path)
+	if prev.MismatchAttempt == 0 {
+		return HeldRefusal{}
+	}
+	if prev.StaleCopyLogged {
+		logged := prev
+		logged.MismatchAttempt, logged.RetryAt = 0, refusalNow()
+		m[path] = logged
 		return prev
 	}
-	return HeldRefusal{}
+	delete(m, path)
+	return prev
 }
 
 // mismatchDue reports whether a held mismatch was last tried at least
@@ -273,11 +291,13 @@ func (m RefusalMemo) takeMismatch(path string) HeldRefusal {
 // rejection that nothing answers can end the watch (agy-reader#dgr8).
 func (m RefusalMemo) mismatchDue(path string) bool {
 	held := m[path]
-	if held.MismatchAttempt == 0 {
-		return false
-	}
-	tried := held.RetryAt.Add(-mismatchDelays[held.MismatchAttempt-1])
-	return !refusalNow().Before(tried.Add(mismatchRetryDelay))
+	return held.MismatchAttempt > 0 && !refusalNow().Before(held.TriedAt.Add(mismatchRetryDelay))
+}
+
+// sameInputs reports whether nothing a timed hold compares changed between two
+// tries, including while the later one ran.
+func (h HeldRefusal) sameInputs(prev HeldRefusal) bool {
+	return prev.SourceFiles == h.SourceFiles && prev.SidecarState.Equal(h.SidecarState)
 }
 
 func (m RefusalMemo) holdMismatch(s discovery.Session, endpoint, reason string, prev HeldRefusal) time.Duration {
@@ -292,12 +312,13 @@ func (m RefusalMemo) holdMismatch(s discovery.Session, endpoint, reason string, 
 	// such as a daemon that is catching up or a locked database, can pass
 	// without a file changing (agy-reader#qndv).
 	held.MismatchAttempt = 1
-	if reason == completeness.PresentationDiffers && prev.MismatchReason == reason && prev.SourceFiles == held.SourceFiles && prev.SidecarState.Equal(held.SidecarState) {
+	if reason == completeness.PresentationDiffers && prev.MismatchReason == reason && held.sameInputs(prev) {
 		held.MismatchAttempt = min(prev.MismatchAttempt+1, len(mismatchDelays))
 	}
 	delay := mismatchDelays[held.MismatchAttempt-1]
 	held.MismatchReason = reason
-	held.RetryAt = refusalNow().Add(delay)
+	held.TriedAt = refusalNow()
+	held.RetryAt = held.TriedAt.Add(delay)
 	m[s.PBPath] = held
 	return delay
 }
@@ -311,7 +332,8 @@ func (m RefusalMemo) holdUntilRetry(s discovery.Session, endpoint string, delay 
 		delete(m, s.PBPath)
 		return
 	}
-	held.RetryAt = refusalNow().Add(delay)
+	held.TriedAt = refusalNow()
+	held.RetryAt = held.TriedAt.Add(delay)
 	m[s.PBPath] = held
 }
 
@@ -335,16 +357,37 @@ func retryInputs(s discovery.Session, endpoint string) HeldRefusal {
 	}
 }
 
-// HoldStaleCopy holds an earlier daemon copy for as long as the refusal it
-// labels would be held: mismatchRetryDelay after a full-response mismatch,
-// captureRetryDelay after a transcript whose totals differed. Other daemons are
-// still tried on each fetch as before. It reports whether to log the refusal:
-// only the first time for this endpoint, source, sidecar and profile. A daemon
-// keeps an early copy, so without this a batch of early loads logged a line per
-// conversation every retry for as long as the daemon ran (agy-reader#fzpd,
-// agy-reader#mez7).
-func (m RefusalMemo) HoldStaleCopy(s discovery.Session, endpoint string, err error) (log bool) {
-	return m.holdStaleCopy(s, endpoint, err, staleCopyRetryDelay(err))
+// HoldStaleCopy holds an earlier daemon copy. A transcript whose totals
+// differed keeps captureRetryDelay. A copy from a full response waits
+// mismatchRetryDelay at first and longer, through staleCopyDelays, each time
+// the same copy is refused again with nothing changed since prev, the entry
+// taken for this try. restart begins at the first delay again.
+//
+// Other daemons are still tried on each fetch as before. It reports whether to
+// log the refusal: only the first time for this endpoint, source, sidecar and
+// profile. A daemon keeps an early copy, so without this a batch of early loads
+// logged a line per conversation every retry for as long as the daemon ran
+// (agy-reader#fzpd, agy-reader#mez7).
+func (m RefusalMemo) HoldStaleCopy(s discovery.Session, endpoint string, err error, prev HeldRefusal, restart bool) (log bool) {
+	if errors.Is(err, daemon.ErrRecovery) {
+		return m.holdStaleCopy(s, endpoint, err, captureRetryDelay)
+	}
+	log = m.holdStaleCopy(s, endpoint, err, mismatchRetryDelay)
+	held, ok := m[s.PBPath]
+	if !ok {
+		return log
+	}
+	var refusal *session.CompletenessError
+	if errors.As(err, &refusal) {
+		held.StaleSteps = refusal.CopySteps
+	}
+	held.MismatchAttempt = 1
+	if !restart && prev.StaleCopyLogged && prev.StaleSteps == held.StaleSteps && held.sameInputs(prev) {
+		held.MismatchAttempt = min(prev.MismatchAttempt+1, len(staleCopyDelays))
+	}
+	held.RetryAt = held.TriedAt.Add(staleCopyDelays[held.MismatchAttempt-1])
+	m[s.PBPath] = held
+	return log
 }
 
 func (m RefusalMemo) holdStaleCopy(s discovery.Session, endpoint string, err error, delay time.Duration) (log bool) {
@@ -393,10 +436,43 @@ func staleDaemonCopy(err error) bool {
 		contentErr.Result.Reason == completeness.StaleDaemonCopy
 }
 
-// staleCopyRetryDelay keeps the delay of the refusal an early copy labels.
-func staleCopyRetryDelay(err error) time.Duration {
+// staleCopySchedule describes for the log when HoldStaleCopy's holds expire.
+func staleCopySchedule(err error) string {
 	if errors.Is(err, daemon.ErrRecovery) {
-		return captureRetryDelay
+		return fmt.Sprintf("every %s", captureRetryDelay)
 	}
-	return mismatchRetryDelay
+	return fmt.Sprintf("after %s, then %s, then every %s", staleCopyDelays[0], staleCopyDelays[1], staleCopyDelays[2])
+}
+
+// daemonSightings remembers the daemons that fallback discovery has found for
+// one root. A daemon found for the first time may hold the full copy of a
+// conversation whose early copy is waiting out a longer delay, and it may not
+// run for long (agy-reader#fzpd).
+type daemonSightings struct {
+	seen   map[daemonSighting]bool
+	newest time.Time
+}
+
+type daemonSighting struct{ url, token string }
+
+func (d *daemonSightings) note(conns []discovery.Connection) {
+	if d == nil {
+		return
+	}
+	for _, conn := range conns {
+		key := daemonSighting{conn.BaseURL, conn.Token}
+		if d.seen[key] {
+			continue
+		}
+		if d.seen == nil {
+			d.seen = map[daemonSighting]bool{}
+		}
+		d.seen[key] = true
+		d.newest = refusalNow()
+	}
+}
+
+// newSince reports whether a daemon was first found after t.
+func (d *daemonSightings) newSince(t time.Time) bool {
+	return d != nil && d.newest.After(t)
 }

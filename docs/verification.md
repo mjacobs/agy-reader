@@ -41,9 +41,9 @@ conversation again until its source content or modification time, its
 sidecar, or the daemon endpoint changes, or the watcher restarts; it still
 counts as skipped on each tick. A refusal caused by the daemon's response,
 such as malformed JSON or an enum name outside the profile, is retried on
-every tick. An incomplete (stale) response gets a 30-second retry delay; source,
-sidecar, profile or endpoint changes release that delay immediately. The same
-endpoint is retried when the delay expires, so a recovering daemon can sync.
+every tick. An incomplete (stale) response first gets a 30-second retry delay;
+source, sidecar, profile or endpoint changes release that delay immediately. The
+same endpoint is retried when the delay expires, so a recovering daemon can sync.
 
 One kind of stale response is logged only once. A daemon that loads a conversation
 while another agy process is still writing it, such as a headless `agy -p`
@@ -52,11 +52,13 @@ re-read the file. The reader refuses such a copy with `daemon serves an
 earlier copy of the saved trajectory` when its steps are a prefix of the saved
 steps, a step the run later finished may appear as `CANCELED`, and the
 conversation's identity fields match. Generator and executor metadata are not
-compared for this label. Watch retries it on the same 30-second delay as any
-other mismatch, which keeps trying other daemons and keeps each poll's
-evidence that the daemon accepts its credential, but logs it only once until
-the daemon endpoint, the source, the sidecar or the profile changes
-(agy-reader#fzpd). A conversation large enough to be fetched as a transcript
+compared for this label. Watch asks again after 30 seconds, then 2 minutes, then
+every 10 minutes, for as long as it gets the same copy, and logs it only once
+until the daemon endpoint, the source, the sidecar or the profile changes
+(agy-reader#fzpd). Any of those changes ends the wait at once, and the next
+refusal waits 30 seconds again. A retry that gets a copy with a different number
+of steps also starts again at 30 seconds. See [Watch mode](watch-mode.md) for
+what else ends a longer wait. A conversation large enough to be fetched as a transcript
 is refused earlier, when the daemon's record totals differ from the source.
 There watch fetches the daemon's own transcript at the daemon's totals,
 within 5 seconds shared by all such checks in a watch poll, and applies the

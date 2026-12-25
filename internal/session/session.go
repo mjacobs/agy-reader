@@ -29,6 +29,9 @@ type CompletenessError struct {
 	// source would be refused whatever the daemon answered. A refusal that
 	// comes from the daemon's responses leaves it empty, so watch retries it.
 	SourceDigest string
+	// CopySteps is the number of steps in the full response, set when Result
+	// names an earlier daemon copy (completeness.StaleDaemonCopy).
+	CopySteps int
 	// SourceDir and SourceFile record the source directory and file identity
 	// observed when the snapshot was read, so unverified capture can detect a
 	// directory or symlink swap even for BeforeRPC refusals without a digest.
@@ -167,6 +170,9 @@ func fetchOnce(ctx context.Context, client *daemon.Client, s discovery.Session) 
 			result.Reason = completeness.PresentationStepsDiffer
 		}
 		refusal := &CompletenessError{Result: result}
+		if result.Reason == completeness.StaleDaemonCopy {
+			refusal.CopySteps = len(raw.Steps)
+		}
 		if sourceProven {
 			afterDir, afterFile := statSource(s.PBPath)
 			if !sameSource(beforeDir, beforeFile, afterDir, afterFile) {
