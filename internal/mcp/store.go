@@ -102,6 +102,7 @@ type cachedSummary struct {
 	// copy read is known to miss newer steps.
 	latest   time.Time
 	subagent bool
+	unsure   bool // subagent is false, but the evidence is damaged or missing
 	err      error
 }
 
@@ -426,7 +427,8 @@ func (s *Store) checkSidecar(e entry, data []byte) error {
 }
 
 type summaryDoc struct {
-	Metadata struct {
+	CascadeID string `json:"cascadeId"`
+	Metadata  struct {
 		CreatedAt            string `json:"createdAt"`
 		ParentConversationID any    `json:"parentConversationId"`
 		Workspaces           []struct {
@@ -438,7 +440,13 @@ type summaryDoc struct {
 		} `json:"subagentSpec"`
 	} `json:"metadata"`
 	AgyReader struct {
-		Parent string `json:"parentCascadeId"`
+		Parent       string `json:"parentCascadeId"`
+		Completeness struct {
+			Omitted int `json:"omittedExecutorMetadata"`
+		} `json:"completeness"`
+		Offline struct {
+			Omitted int `json:"omittedExecutorRecords"`
+		} `json:"offline"`
 	} `json:"agyReader"`
 	ExecutorMetadatas []struct {
 		CascadeConfig struct {
@@ -485,6 +493,16 @@ func (doc *summaryDoc) subagent() bool {
 	return false
 }
 
+// unclear reports whether a copy that names no parent may have lost the name:
+// it says nothing of which conversation it is, holds a parent that is no text,
+// or leaves out the records that name an older subagent's parent.
+func (doc *summaryDoc) unclear() bool {
+	parent := doc.Metadata.ParentConversationID
+	_, isText := parent.(string)
+	omitted := doc.AgyReader.Completeness.Omitted + doc.AgyReader.Offline.Omitted
+	return doc.CascadeID == "" || parent != nil && !isText || omitted > 0 && len(doc.GeneratorMetadata) == 0
+}
+
 type summaryStep struct {
 	Metadata struct {
 		CreatedAt string `json:"createdAt"`
@@ -518,12 +536,14 @@ func parseSummary(data []byte) (cachedSummary, error) {
 	}
 	// A field of an unexpected type costs that field, not the session.
 	var typeErr *json.UnmarshalTypeError
-	if err := json.Unmarshal(data, &doc); err != nil && !errors.As(err, &typeErr) {
+	err := json.Unmarshal(data, &doc)
+	if err != nil && !errors.As(err, &typeErr) {
 		return c, err
 	}
 	sum := &c.summary
 	sum.Steps = len(doc.Steps)
 	c.subagent = doc.subagent()
+	c.unsure = !c.subagent && (err != nil || doc.unclear())
 	sum.ParentID = doc.AgyReader.Parent
 	if id, ok := doc.Metadata.ParentConversationID.(string); ok && sum.ParentID == "" {
 		sum.ParentID = id

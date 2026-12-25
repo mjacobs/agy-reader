@@ -349,6 +349,93 @@ func TestShowLatestSkipsSubagents(t *testing.T) {
 	contains(t, "list", list, "[subagent] Check the badge colours")
 }
 
+// A subagent's conversation that says so nowhere in its messages, and one whose
+// evidence is in the log of a database that cannot be opened in place.
+func TestShowLatestKnowsASubagentWithoutAMessage(t *testing.T) {
+	worker := `{"cascadeId":"` + exChild + `","metadata":{"subagentSpec":{"typeName":"researcher"}},"steps":[]}`
+	older := `{"executorMetadatas":[{"cascadeConfig":{"plannerConfig":{"customizationConfig":{"agentPath":"file:///home/u/.gemini/antigravity-cli/brain/` + exHealth2 + `/.agents/agents/worker"}}}}],` +
+		string(exportSession(exChild, "website", "Older worker", "")[1:])
+	for name, save := range map[string]func(t *testing.T, dir string){
+		"copy without a message": func(t *testing.T, dir string) {
+			saveAt(t, filepath.Join(dir, exChild+".trajectory.json"), []byte(worker), 2)
+		},
+		"older one in a read-only store": func(t *testing.T, dir string) {
+			live := filepath.Join(t.TempDir(), "live.db")
+			db := testfixture.Source(t, live, []byte(older))
+			testfixture.Exec(t, db, "PRAGMA journal_mode=WAL")
+			testfixture.Exec(t, db, "PRAGMA wal_autocheckpoint=0")
+			testfixture.Exec(t, db, "CREATE TABLE extra(x)")
+			testfixture.Exec(t, db, "DROP TABLE extra")
+			for _, suffix := range []string{"", "-wal"} {
+				data, err := os.ReadFile(live + suffix)
+				if err != nil {
+					t.Fatal(err)
+				}
+				saveAt(t, filepath.Join(dir, exChild+".db"+suffix), data, 2)
+			}
+			if err := os.Chmod(dir, 0o555); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, dir := showStore(t)
+			saveAt(t, filepath.Join(dir, exHealth+".trajectory.json"), exportSession(exHealth, "shop-api", "My conversation", ""), 1)
+			save(t, dir)
+			out, _, err := show("--root", root, "latest")
+			if err != nil {
+				t.Fatal(err)
+			}
+			contains(t, "latest", out, "My conversation")
+			list, _, err := show("--root", root, "--list")
+			if err != nil {
+				t.Fatal(err)
+			}
+			contains(t, "row", rowOf(list, exChild), "[subagent] ")
+		})
+	}
+}
+
+// When the saved data does not tell, latest names the conversation and stops.
+func TestShowLatestAsksWhenItCannotTell(t *testing.T) {
+	for name, data := range map[string]string{
+		"nothing in it":       `{}`,
+		"damaged metadata":    `{"cascadeId":"` + exChild + `","metadata":"lost","steps":[]}`,
+		"damaged parent":      `{"cascadeId":"` + exChild + `","metadata":{"parentConversationId":7},"steps":[]}`,
+		"damaged agent":       `{"cascadeId":"` + exChild + `","executorMetadatas":[{"cascadeConfig":[]}],"steps":[]}`,
+		"left-out agents":     `{"cascadeId":"` + exChild + `","agyReader":{"completeness":{"omittedExecutorMetadata":3}},"steps":[]}`,
+		"left out by offline": `{"cascadeId":"` + exChild + `","agyReader":{"offline":{"omittedExecutorRecords":3}},"steps":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, dir := showStore(t)
+			saveAt(t, filepath.Join(dir, exHealth+".trajectory.json"), exportSession(exHealth, "shop-api", "My conversation", ""), 1)
+			saveAt(t, filepath.Join(dir, exChild+".trajectory.json"), []byte(data), 2)
+			out, msg, err := show("--root", root, "latest")
+			if err == nil || !strings.Contains(err.Error(), "cannot tell whether") || out != "" {
+				t.Errorf("error %v, output %q", err, out)
+			}
+			contains(t, "message", msg, exChild)
+			list, _, _ := show("--root", root, "--list")
+			contains(t, "row", rowOf(list, exChild), "[subagent?] ")
+			if out, _, err := show("--root", root, exChild); err != nil || out == "" {
+				t.Errorf("its id does not open it: %v", err)
+			}
+		})
+	}
+
+	// Left-out executor records are no obstacle while the generator records,
+	// which name the same agent, are there.
+	root, dir := showStore(t)
+	writeFileT(t, filepath.Join(dir, exHealth+".trajectory.json"),
+		append([]byte(`{"generatorMetadata":[{}],"agyReader":{"completeness":{"omittedExecutorMetadata":3}},`), exportSession(exHealth, "shop-api", "A large one", "")[1:]...))
+	out, _, err := show("--root", root, "latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "latest", out, "A large one")
+}
+
 // "Verified" needs the record that sync leaves, over the contents it checked.
 func TestShowClaimsVerificationOnlyWithEvidence(t *testing.T) {
 	root, dir := showStore(t)

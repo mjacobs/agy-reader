@@ -34,6 +34,7 @@ type Conversation struct {
 	Active   time.Time // last recorded step, or the last change to its files
 	State    string
 	Subagent bool
+	Unsure   bool   // it may be a subagent's, but its saved data does not tell
 	Problem  string // a file that could not be read, even if another could
 
 	entry entry
@@ -70,7 +71,7 @@ func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 	err := forEach(ctx, len(found), func(i int) {
 		c := &found[i]
 		e, sum := c.entry, s.summarize(ctx, c.entry)
-		c.Title, c.Active, c.Subagent = sum.summary.Title, sum.latest, sum.subagent
+		c.Title, c.Active, c.Subagent, c.Unsure = sum.summary.Title, sum.latest, sum.subagent, sum.unsure
 		switch {
 		case sum.err != nil:
 			c.State = StateUnreadable
