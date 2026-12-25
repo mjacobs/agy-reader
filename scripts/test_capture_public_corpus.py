@@ -447,6 +447,37 @@ class TestPrivacyGate(unittest.TestCase):
         # A backslash that belongs to a path does not hide what follows it.
         self.assertTrue(cpc.check_privacy_text("C:\\keys\\tskey-" + "c" * 16, label="t"))
 
+    def test_refuses_a_credential_split_between_reply_pieces(self) -> None:
+        head, tail = "ghp_" + "ABC", "DEFGHIJKLMNOP"
+
+        def piece(text: str) -> dict:
+            return {"text": {"text": text}}
+
+        layouts = {
+            "content": {"content": {"content": [piece(head), piece(tail)]}},
+            "across": {"content": {"content": [piece(head)]}, "modelOutput": {"content": [piece(tail)]}},
+            "bare": {"modelOutput": {"content": [piece(head)]}, "text": {"text": tail}},
+        }
+        cid = "10000000-0000-4000-8000-000000000001"
+        for name, reply in layouts.items():
+            with self.subTest(layout=name), tempfile.TemporaryDirectory() as td:
+                pair = {"cascadeId": cid, "steps": [{"plannerResponse": {"steps": [reply]}}]}
+                raw = Path(td) / "raw" / "split"
+                raw.mkdir(parents=True)
+                for file_name in ("full.json", "default.json"):
+                    (raw / file_name).write_text(json.dumps(pair), encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, "github-classic-token"):
+                    cpc.scrub_directory(raw.parent, Path(td) / "out")
+                corpus = raw.parent
+                case = {"id": cid, "slug": "split", "fullFile": "split/full.json",
+                        "defaultFile": "split/default.json"}
+                (corpus / "manifest.json").write_text(json.dumps({"cases": [case]}), encoding="utf-8")
+                issues = cpc.check_privacy_corpus(corpus)
+                self.assertTrue(any("<joined>: secret pattern" in i for i in issues), issues)
+                (corpus / "manifest.json").write_text(json.dumps({"cases": []}), encoding="utf-8")
+                issues = cpc.check_privacy_corpus(corpus)
+                self.assertTrue(any("<joined>: secret pattern" in i for i in issues), issues)
+
     def test_scrub_from_inside_a_single_conversation_directory(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             conv = Path(td) / "one"

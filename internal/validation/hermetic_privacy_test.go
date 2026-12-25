@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/mjacobs/agy-reader/internal/daemon"
 )
 
 const (
@@ -129,21 +131,73 @@ func privacyLoadSyntheticSecretFiles(validationDir string) (map[string]bool, err
 	return allowed, nil
 }
 
-// privacyScanBytes scans data as it is and again with its JSON escapes turned
-// into line breaks. A value still serialized as JSON writes a line break as
-// backslash-n, and that n hides the start of whatever follows it.
+// privacyScanBytes scans data as it is, again with its JSON escapes turned into
+// line breaks, and then each reply that is saved in several text pieces. A value
+// still serialized as JSON writes a line break as backslash-n, and that n hides
+// the start of whatever follows it.
 func privacyScanBytes(path string, data []byte, allowSyntheticSecrets bool) []string {
-	findings := privacyScanText(path, data, allowSyntheticSecrets)
-	unfolded := privacyEscapeRe.ReplaceAll(data, []byte("\n"))
-	if bytes.Equal(unfolded, data) {
-		return findings
-	}
-	for _, f := range privacyScanText(path, unfolded, allowSyntheticSecrets) {
-		if !slices.Contains(findings, f) {
-			findings = append(findings, f)
+	var findings []string
+	for _, text := range append([][]byte{data}, privacySplitReplies(data)...) {
+		views := [][]byte{text}
+		if unfolded := privacyEscapeRe.ReplaceAll(text, []byte("\n")); !bytes.Equal(unfolded, text) {
+			views = append(views, unfolded)
+		}
+		for _, view := range views {
+			for _, f := range privacyScanText(path, view, allowSyntheticSecrets) {
+				if !slices.Contains(findings, f) {
+					findings = append(findings, f)
+				}
+			}
 		}
 	}
 	return findings
+}
+
+// privacySplitReplies returns each reply step of the JSON values in data, joined
+// as the reader shows it. A value cut between two pieces of a reply is in none of
+// the bytes on their own. Data that is not JSON has none.
+func privacySplitReplies(data []byte) [][]byte {
+	var replies [][]byte
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case []any:
+			for _, item := range v {
+				walk(item)
+			}
+		case map[string]any:
+			for key, item := range v {
+				walk(item)
+				if key != "plannerResponse" {
+					continue
+				}
+				raw, err := json.Marshal(item)
+				if err != nil {
+					continue
+				}
+				var planner struct {
+					Steps []daemon.PlannerStep `json:"steps"`
+				}
+				if json.Unmarshal(raw, &planner) != nil {
+					continue
+				}
+				for _, step := range planner.Steps {
+					one := daemon.PlannerResponse{Steps: []daemon.PlannerStep{step}}
+					if reply := one.ReplyText(); reply != "" {
+						replies = append(replies, []byte(reply))
+					}
+				}
+			}
+		}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	for {
+		var v any
+		if decoder.Decode(&v) != nil {
+			return replies
+		}
+		walk(v)
+	}
 }
 
 func privacyScanText(path string, data []byte, allowSyntheticSecrets bool) []string {
@@ -348,6 +402,9 @@ func TestPrivacyScannerRules(t *testing.T) {
 		{"ip on a second line", "a.json", `{"c":"line\n192.168.1.42"}`, false, true},
 		{"home on a second line", "a.json", `{"c":"line\n/home/realperson/file"}`, false, true},
 		{"synthetic token on a second line allowed with flag", "a.json", `{"c":"line\nghp_FAKE_TEST_012345"}`, true, false},
+		{"token split between two reply pieces", "a.json", `{"steps":[{"plannerResponse":{"steps":[{"content":{"content":[{"text":{"text":"ghp_ABC"}},{"text":{"text":"DEFGHIJKLMNOP"}}]}}]}}]}`, false, true},
+		{"token split between a reply block and its text", "a.json", `{"plannerResponse":{"steps":[{"modelOutput":{"content":[{"text":{"text":"ghp_ABC"}}]},"text":{"text":"DEFGHIJKLMNOP"}}]}}`, false, true},
+		{"synthetic token split between pieces allowed with flag", "a.json", `{"plannerResponse":{"steps":[{"content":{"content":[{"text":{"text":"ghp_FAKE"}},{"text":{"text":"_TEST_012345"}}]}}]}}`, true, false},
 		{"backslash in a path before a token", "a.json", `C:\keys\tskey-auth-` + strings.Repeat("a", 20), false, true},
 	}
 	for _, tc := range cases {

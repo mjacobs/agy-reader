@@ -844,6 +844,35 @@ def _iter_strings(obj: Any, path: str = "$"):
             yield from _iter_strings(v, f"{path}.{k}")
 
 
+def _iter_split_replies(obj: Any, path: str = "$"):
+    """Yield each reply saved in several text pieces, joined as the reader shows it.
+
+    The order is that of PlannerResponse.ReplyText in internal/daemon/types.go. A
+    value cut between two pieces is in none of the strings on its own.
+    """
+    if isinstance(obj, list):
+        for i, item in enumerate(obj):
+            yield from _iter_split_replies(item, f"{path}[{i}]")
+    if not isinstance(obj, dict):
+        return
+    for k, v in obj.items():
+        yield from _iter_split_replies(v, f"{path}.{k}")
+    planner = obj.get("plannerResponse")
+    steps = planner.get("steps") if isinstance(planner, dict) else None
+    for i, step in enumerate(steps if isinstance(steps, list) else []):
+        if not isinstance(step, dict):
+            continue
+        holders = []
+        for name in ("content", "modelOutput"):
+            block = step.get(name)
+            items = block.get("content") if isinstance(block, dict) else None
+            holders += [x.get("text") for x in items or [] if isinstance(x, dict)]
+        holders.append(step.get("text"))
+        pieces = [h["text"] for h in holders if isinstance(h, dict) and isinstance(h.get("text"), str)]
+        if len(pieces) > 1:
+            yield f"{path}.plannerResponse.steps[{i}]<joined>", "".join(pieces)
+
+
 def _is_private_or_tailnet_ip(match: re.Match[str]) -> bool:
     octets = [int(match.group(i)) for i in range(1, 5)]
     if any(o > 255 for o in octets):
@@ -910,7 +939,7 @@ def check_privacy_json(
     forbidden_tokens: tuple[str, ...] = (),
 ) -> list[str]:
     issues: list[str] = []
-    for path, s in _iter_strings(obj):
+    for path, s in (*_iter_strings(obj), *_iter_split_replies(obj)):
         issues.extend(
             check_privacy_text(
                 s,
@@ -987,6 +1016,12 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
         text = extra.read_bytes().decode("utf-8", errors="ignore")
         issues.extend(_unflagged_marker_issues(text, rel))
         issues.extend(check_privacy_text(text, allow_synthetic_secrets=False, label=rel))
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            continue
+        for path, reply in _iter_split_replies(parsed):
+            issues.extend(check_privacy_text(reply, label=f"{rel}:{path}"))
     return issues
 
 
