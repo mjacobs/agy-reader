@@ -165,8 +165,12 @@ func TestTimestampedPartialFoldedSkillDesktop(t *testing.T) {
 	}
 	require1216(t, s, raw, string(offline), Verified)
 	require1216(t, s, raw, replace1216(t, shown, `"description":"A sample folded description."`, `"description":"changed"`), Incomplete)
+	// skillfrontmatter164 accepts the other description forms in a cut read.
+	literal := strings.Replace(content, "description: >-", "description: |", 1)
+	if values, ok := skillFrontmatter150(prefix + literal); !ok || values["description"] != "A sample\nfolded description." {
+		t.Fatalf("partial literal description: %v %q", ok, values)
+	}
 	for _, bad := range []string{
-		strings.Replace(content, "description: >-", "description: |", 1),
 		strings.Replace(content, "2: name: sample", "2: title: sample", 1),
 		strings.Replace(content, "5:   folded", "5:  folded", 1),
 	} {

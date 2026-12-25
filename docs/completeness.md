@@ -495,7 +495,7 @@ literal block without a blank line, a cut read with any description but a
 folded one, escapes, inner or single quotes, other chomping or indentation
 indicators, a third key, and a read that does not start at line one derive
 nothing, so the comparison needs the presentation without metadata. The later
-`skillquoted1530` forms are the exceptions, described in their own section. Across the 499 saved
+`skillquoted1530` and `skillfrontmatter164` forms are the exceptions, described in their own sections. Across the 499 saved
 ordinary responses, the rule agrees with every one of the 23 numbered skill
 reads from line one and derives nothing where agy showed nothing. Offline
 export still omits skill metadata, as under `skill150`.
@@ -2084,8 +2084,8 @@ and two under the build before it, read the same 771-line skill this way:
 two timestamp lines, the header `Partial read (lines 1-771 of 771)` and a
 folded description. The daemon presented `skillMetadata` for each, and the
 reader, which refused that combination, reported the presentation as
-different. A timestamped partial read with any other description form is
-still refused.
+different. That profile refused a timestamped partial read with any other
+description form; `skillfrontmatter164` accepts them.
 
 Any partial read, timestamped or not, now yields skill metadata only when its
 header shows a byte window starting at zero (`Showing bytes 0-`). A window
@@ -2695,8 +2695,8 @@ plain and come before the description.
 - Other keys may be present: `allowed-tools`, `version`, `author`, `license` and
   `compatibility` with a single-line value, `disable-slash-command: true`, and a
   `metadata:` mapping indented by two spaces per level.
-- A `>-` or `>` description may have one line or more. A cut read may also have a plain
-  description.
+- A `>-` or `>` description may have one line or more.
+- A read cut at the byte limit may have any of the description forms a complete read may.
 - A `>` or `|` description keeps its final line break when another key follows it, and
   loses it when it is the last key.
 

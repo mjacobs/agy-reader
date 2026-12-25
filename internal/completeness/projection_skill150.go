@@ -216,7 +216,7 @@ func skillFrontmatter(content string, rules skillRules) (map[string]string, skil
 		}
 	}
 	if !hinted && rules >= skillFrontmatter164 {
-		if values, ok := agentSkillFrontmatter164(header, partial); ok {
+		if values, ok := agentSkillFrontmatter164(header); ok {
 			return values, max(used, skillFrontmatter164), true
 		}
 	}
@@ -272,7 +272,7 @@ func legacyBlockOrFlowSkill(body []string, partial, timestamped bool, rules skil
 // "|" description keeps its own final line break only when another key follows.
 // A header that is not valid YAML, repeats a key or has metadata other than a
 // mapping shows no metadata at all.
-func agentSkillFrontmatter164(body []string, partial bool) (map[string]string, bool) {
+func agentSkillFrontmatter164(body []string) (map[string]string, bool) {
 	seen := make(map[string]bool, len(body))
 	var name, description string
 	descKind, descLast := "", false
@@ -317,9 +317,6 @@ func agentSkillFrontmatter164(body []string, partial bool) (map[string]string, b
 				}
 				description, descKind, descLast = parsed, val, i == len(body)
 			case "|":
-				if partial {
-					return nil, false
-				}
 				start := i
 				for i < len(body) && (body[i] == "" || strings.HasPrefix(body[i], "  ")) {
 					i++
@@ -334,18 +331,11 @@ func agentSkillFrontmatter164(body []string, partial bool) (map[string]string, b
 				}
 				description, descKind, descLast = parsed, "|", i == len(body)
 			default:
-				if partial {
-					if !plainSkillScalar150(val) || strings.HasSuffix(val, ":") {
-						return nil, false
-					}
-					description, descKind = val, "plain"
-				} else {
-					parsed, ok := singleLineSkillScalar164(val)
-					if !ok {
-						return nil, false
-					}
-					description, descKind = parsed, "scalar"
+				parsed, ok := singleLineSkillScalar164(val)
+				if !ok {
+					return nil, false
 				}
+				description, descKind = parsed, "scalar"
 			}
 		case "allowed-tools", "version", "author", "license", "compatibility":
 			val, hasSpace := strings.CutPrefix(rest, " ")
