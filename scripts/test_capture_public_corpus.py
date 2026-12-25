@@ -422,6 +422,31 @@ class TestPrivacyGate(unittest.TestCase):
             rel = f"cases/syn-synthetic-secrets/{name}: holds FAKE_TEST_"
             self.assertTrue(any(i.startswith(rel) for i in issues), issues)
 
+    def test_finds_values_on_a_later_line_of_serialized_json(self) -> None:
+        token = "ghp_" + "ABCDEFGHIJKLMNOP"
+        arguments = json.dumps({"Content": "first line\n" + token})
+        self.assertIn("\\n" + token, arguments)
+        step = {"metadata": {"toolCall": {"argumentsJson": arguments}}}
+        self.assertTrue(cpc.check_privacy_json({"steps": [step]}, label="t"))
+        saved = cpc.Scrubber().scrub_value(step)["metadata"]["toolCall"]["argumentsJson"]
+        self.assertEqual(json.loads(saved), {"Content": "first line\nfixture-redacted"})
+        values = (
+            token,
+            "npm_" + "b" * 24,
+            "AKIA" + "1" * 16,
+            "192.168.1.42",
+            "/home/realperson/file",
+            "12345678-1234-4123-8123-123456789abc",
+        )
+        for value in values:
+            for escape in ("\\n", "\\t", "\\r\\n", "\\u000a", "\\u003e", "\\\\n"):
+                with self.subTest(value=value, escape=escape):
+                    text = "first" + escape + value
+                    self.assertTrue(cpc.check_privacy_text(text, label="t"))
+                    self.assertNotIn(value, cpc.Scrubber().scrub_string(text))
+        # A backslash that belongs to a path does not hide what follows it.
+        self.assertTrue(cpc.check_privacy_text("C:\\keys\\tskey-" + "c" * 16, label="t"))
+
     def test_scrub_from_inside_a_single_conversation_directory(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             conv = Path(td) / "one"

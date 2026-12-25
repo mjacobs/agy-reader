@@ -30,6 +30,7 @@ var (
 	privacyHostRe      = regexp.MustCompile(`(?i)\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:ts\.net|tailnet|local|lan|home\.arpa|internal)\b`)
 	privacyIPv4Re      = regexp.MustCompile(`\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b`)
 	privacyEmailRe     = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@(localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b`)
+	privacyEscapeRe    = regexp.MustCompile(`\\(?:[nrtfb]|u[0-9a-fA-F]{4})`)
 
 	privacyAllowedLinuxHomes = map[string]bool{
 		"fixture": true,
@@ -128,7 +129,24 @@ func privacyLoadSyntheticSecretFiles(validationDir string) (map[string]bool, err
 	return allowed, nil
 }
 
+// privacyScanBytes scans data as it is and again with its JSON escapes turned
+// into line breaks. A value still serialized as JSON writes a line break as
+// backslash-n, and that n hides the start of whatever follows it.
 func privacyScanBytes(path string, data []byte, allowSyntheticSecrets bool) []string {
+	findings := privacyScanText(path, data, allowSyntheticSecrets)
+	unfolded := privacyEscapeRe.ReplaceAll(data, []byte("\n"))
+	if bytes.Equal(unfolded, data) {
+		return findings
+	}
+	for _, f := range privacyScanText(path, unfolded, allowSyntheticSecrets) {
+		if !slices.Contains(findings, f) {
+			findings = append(findings, f)
+		}
+	}
+	return findings
+}
+
+func privacyScanText(path string, data []byte, allowSyntheticSecrets bool) []string {
 	var findings []string
 	normalized := bytes.ReplaceAll(data, []byte(`\/`), []byte(`/`))
 
@@ -324,6 +342,13 @@ func TestPrivacyScannerRules(t *testing.T) {
 		{"google refresh token", "a.json", "1//0" + strings.Repeat("a", 30), true, true},
 		{"google oauth token", "a.json", `{"t":"ya29.` + strings.Repeat("a", 24) + `"}`, true, true},
 		{"google client secret", "a.json", `{"t":"GOCSPX-` + strings.Repeat("b", 20) + `"}`, true, true},
+		{"real token on a second line", "a.json", `{"c":"first line\nghp_ABCDEFGHIJKLMNOP"}`, false, true},
+		{"real token on a second line of serialized arguments", "a.json", `{"argumentsJson":"{\"Content\":\"first line\\nghp_ABCDEFGHIJKLMNOP\"}"}`, false, true},
+		{"real token after a unicode escape", "a.json", `{"c":"first\u000aghp_ABCDEFGHIJKLMNOP"}`, false, true},
+		{"ip on a second line", "a.json", `{"c":"line\n192.168.1.42"}`, false, true},
+		{"home on a second line", "a.json", `{"c":"line\n/home/realperson/file"}`, false, true},
+		{"synthetic token on a second line allowed with flag", "a.json", `{"c":"line\nghp_FAKE_TEST_012345"}`, true, false},
+		{"backslash in a path before a token", "a.json", `C:\keys\tskey-auth-` + strings.Repeat("a", 20), false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
