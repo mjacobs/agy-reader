@@ -16,6 +16,7 @@ import (
 
 	"github.com/mjacobs/agy-reader/internal/cli"
 	"github.com/mjacobs/agy-reader/internal/mcp"
+	"github.com/mjacobs/agy-reader/internal/mcpserver"
 )
 
 func main() {
@@ -57,7 +58,7 @@ func run() error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	err = mcp.NewServer(mcp.NewStore(roots), cli.Version()).Run(ctx, &sdk.StdioTransport{})
+	err = mcpserver.NewServer(mcp.NewStore(roots), cli.Version()).Run(ctx, &sdk.StdioTransport{})
 	if ctx.Err() != nil {
 		return nil
 	}
