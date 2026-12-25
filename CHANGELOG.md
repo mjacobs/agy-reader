@@ -16,6 +16,12 @@
   retries, repeated file reads and the cache-hit rate around each large call. The
   report without the option is unchanged. See [Task view](docs/usage.md#task-view).
 
+- On Linux, activity in a T3 Code store can start an on-demand watcher. The
+  supplied systemd trigger watches only the CLI and IDE stores, so once the watcher
+  had stopped while idle, T3 Code conversations waited until one of those was used.
+  Enable the new `agy-reader-store@.path` for each such store. See
+  [Other stores](docs/event-driven-startup.md#other-stores).
+
 ### Changed
 
 - Watch mode needs far less memory. After each sync it checks which conversation

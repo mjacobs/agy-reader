@@ -136,6 +136,10 @@ a poll coincides with a running command, new T3 Code conversations are not
 synced. Once one does, the watcher also catches up on older conversations in
 that store. Automatic token discovery for this server is Linux only.
 
+If systemd starts the watcher on demand, T3 Code activity does not start it by
+default. Enable [a trigger for each store](event-driven-startup.md#other-stores).
+An always-on watcher does not need one.
+
 **A moved T3 Code store.** If the T3 Code store is moved to
 `~/.gemini/antigravity`, with a link left at its old path, agy-reader treats
 the old path as the IDE store, because that path opens the IDE store's

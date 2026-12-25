@@ -1,0 +1,21 @@
+[Unit]
+Description=Start agy-reader sync when agy writes session data in %f
+
+# Any ACP client can run `agy acp` with its own --gemini-dir and --app-data-dir,
+# which puts the store outside ~/.gemini. agy-reader.path watches only the fixed
+# default locations, and systemd cannot watch a wildcard, so enable one instance
+# of this template for each other store. The instance name is the escaped store
+# path (the directory that holds conversations/ and log/):
+#
+#   systemctl --user enable --now \
+#     "$(systemd-escape --path --template=agy-reader-store@.path STORE)"
+
+[Path]
+# A new log file means agy started; session writes re-arm the sync after the
+# service has exited while idle. agy-reader.path watches the same two for the CLI.
+PathModified=%f/log
+PathModified=%f/conversations
+Unit=agy-reader.service
+
+[Install]
+WantedBy=default.target

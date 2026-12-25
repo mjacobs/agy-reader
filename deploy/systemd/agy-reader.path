@@ -25,6 +25,7 @@ PathModified=%E/Antigravity/logs
 PathModified=%E/Antigravity/logs/language_server.log
 PathModified=%E/Antigravity/logs/main.log
 PathModified=%h/.gemini/antigravity/conversations
+# Stores elsewhere, such as T3 Code's, each need an agy-reader-store@.path.
 
 [Install]
 WantedBy=default.target
