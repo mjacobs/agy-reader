@@ -167,7 +167,9 @@ done
 
 Adding another Antigravity account in T3 Code creates another store. Run the loop
 again, then `systemctl --user try-restart agy-reader.service`: a watcher that is
-already running looks for stores only when it starts.
+already running looks for stores only when it starts. A restart also drops the
+tokens the watcher had found, so an `agy acp` store that was already syncing
+pauses until its agent next runs a command that lasts through a poll.
 
 The trigger only starts the service. The watcher still
 decides which stores to sync, and without `--root` those are the CLI, IDE and T3
