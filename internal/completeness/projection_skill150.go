@@ -293,7 +293,7 @@ func agentSkillFrontmatter164(body []string) (map[string]string, bool) {
 				return nil, false
 			}
 			val, hasSpace := strings.CutPrefix(rest, " ")
-			if !hasSpace || !plainSkillScalar150(val) {
+			if !hasSpace || !plainSkillScalar150(val) || strings.HasSuffix(val, ":") {
 				return nil, false
 			}
 			name = val

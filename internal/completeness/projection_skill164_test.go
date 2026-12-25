@@ -102,6 +102,7 @@ func TestAgentSkillsFrontmatter164(t *testing.T) {
 	}
 
 	for name, content := range map[string]string{
+		"trailing colon in name": "Showing lines 1-6 of 8\n---\nname: sample:\ndescription: text\nlicense: MIT\n---\n# Sample",
 		"unknown extra key":      "Showing lines 1-6 of 8\n1: ---\n2: name: sample\n3: description: text\n4: other: value\n5: ---\n6: # Sample",
 		"duplicate version":      "Showing lines 1-7 of 8\n1: ---\n2: name: sample\n3: description: text\n4: version: 1.0\n5: version: 2.0\n6: ---\n7: # Sample",
 		"empty metadata block":   "Showing lines 1-6 of 8\n1: ---\n2: name: sample\n3: description: text\n4: metadata:\n5: ---\n6: # Sample",
