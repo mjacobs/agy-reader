@@ -52,7 +52,9 @@ replaced symlink is the unreliable inotify case) for "agy started", plus
 `conversations/` so a sync re-arms on new transcript data after the service has
 idle-exited. The IDE rows mirror the same two signals from Antigravity 2.0's
 locations; on machines without the IDE those paths never exist and the watches
-sit idle.
+sit idle. A client that runs `agy acp` with agy's default directories writes to
+the CLI store, so the CLI rows cover it. One that passes its own directories, as
+T3 Code does, needs [its own trigger](#other-stores).
 
 ## The lifecycle knob: `--watch-idle-timeout`
 
@@ -116,8 +118,9 @@ above (see [Running a test pair](test-pair.md)).
 After installing a new reader binary, restart an already-running watcher with
 `systemctl --user restart agy-reader.service`. Merely replacing the file does
 not update the running process or its embedded compatibility baseline.
-For maintenance, stop **both** `agy-reader.path` and `agy-reader.service`;
-otherwise the path trigger can restart a writer while sidecars are repaired.
+For maintenance, stop `agy-reader.path`, any `agy-reader-store@` triggers and
+`agy-reader.service`; otherwise a trigger can restart a writer while sidecars are
+repaired.
 See the [metadata repair runbook](metadata-repair.md).
 
 ### Verify
@@ -139,6 +142,35 @@ systemctl --user disable --now agy-reader.path
 systemctl --user daemon-reload
 systemctl --user enable --now agy-reader.service
 ```
+
+### Other stores
+
+`agy acp` lets a client choose where agy keeps its data, with `--gemini-dir` and
+`--app-data-dir`. `agy-reader.path` does not see such a store: while the watcher
+is stopped, activity there does not start it. A systemd path unit cannot watch a
+wildcard, so enable one instance of `agy-reader-store@.path` for each store,
+naming the directory that holds `conversations/` and `log/`. For the stores T3
+Code creates:
+
+```bash
+install -m644 deploy/systemd/agy-reader-store@.path ~/.config/systemd/user/
+systemctl --user daemon-reload
+for store in ~/.t3/userdata/providers/antigravity/*/antigravity-acp; do
+  [ -d "$store" ] || continue
+  systemctl --user enable --now \
+    "$(systemd-escape --path --template=agy-reader-store@.path "$store")"
+done
+```
+
+Run the loop again after adding another Antigravity account in T3 Code, which
+creates another store. The trigger only starts the service. The watcher still
+decides which stores to sync, and without `--root` those are the CLI, IDE and T3
+Code stores. For a store anywhere else, add `--root` for it, and for each default
+store you want to keep, to the service's `ExecStart`.
+
+Starting the watcher is not always enough to sync an `agy acp` store: from agy
+1.6.0 it must also find the server's token. See
+[T3 Code sessions](surfaces.md#t3-code-antigravity-acp-sessions).
 
 ## Options & trade-offs
 

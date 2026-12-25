@@ -247,7 +247,8 @@ landing without a separate install prompt. Honor an explicitly narrower request.
    The supplied user service runs `~/.local/bin/agy-reader`. Check the installed
    file's SHA-256 against the landed build and its revision with `go version -m`.
 2. Stop audit pairs and restore the recorded watcher and activation mode.
-   On systemd, re-arm a previously active `agy-reader.path`. For a configured
+   On systemd, re-arm a previously active `agy-reader.path` and any
+   `agy-reader-store@` triggers. For a configured
    persistent or path-activated watcher, start a fresh service invocation and
    confirm it launched the installed path and acquired the live store's lock
    before starting a verification pair. If both watcher and trigger were

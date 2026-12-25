@@ -20,17 +20,17 @@ store separately. Do not use a sampled or partial collection.
 
 ## 1. Stop sidecar writers
 
-For the supplied systemd setup, note which units are active, then stop both:
+For the supplied systemd setup, note which units are active, then stop them all:
 
 ```sh
-systemctl --user is-active agy-reader.path agy-reader.service
-systemctl --user stop agy-reader.path agy-reader.service
-systemctl --user is-active agy-reader.path agy-reader.service
+systemctl --user list-units 'agy-reader*'
+systemctl --user stop 'agy-reader*.path' agy-reader.service
+systemctl --user list-units 'agy-reader*'
 ```
 
-The final command should report both inactive (and returns nonzero). Stopping
-only the service is insufficient: the path trigger can restart it during
-maintenance. Also stop any manually launched reader watches or sync commands.
+The final command should list no units. Stopping only the service is
+insufficient: a path trigger, including any `agy-reader-store@` instance, can
+restart it during maintenance. Also stop any manually launched reader watches or sync commands.
 Do not issue prompts or run other maintenance against this store until done.
 The idle agy daemon itself can remain open.
 
@@ -110,7 +110,8 @@ journalctl --user -u agy-reader.service -n 30 --no-pager
 "$reader" --root "$root" doctor
 ```
 
-If only the path trigger was active, start only `agy-reader.path`. For launchd,
+If only the path trigger was active, start only `agy-reader.path`. Also start
+each `agy-reader-store@` instance you noted, by its full name. For launchd,
 load the plist again; for a terminal watcher, restart the original command.
 Check a normal sync for recurring parent diagnostics as new sessions arrive.
 
