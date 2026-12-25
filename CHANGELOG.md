@@ -11,6 +11,10 @@
 - `--list` shows each conversation's project folder and first message when it
   writes to a terminal. Piped output keeps its format; `--titles` adds the two
   columns there, and `--titles=false` turns them off.
+- `agy-reader usage --task=all|SESSION_ID` shows tokens by task: a session and
+  its linked subagents, with large calls and the steps behind them, recorded
+  retries, repeated file reads and the cache-hit rate around each large call. The
+  report without the option is unchanged. See [Task view](docs/usage.md#task-view).
 
 ### Changed
 
