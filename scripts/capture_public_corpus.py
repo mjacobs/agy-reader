@@ -46,12 +46,13 @@ TMP_HOME_RE = re.compile(r"/tmp/[A-Za-z0-9._\-]*cleanroom[A-Za-z0-9._\-]*")
 # Private, LAN, and tailnet/CGNAT IPv4 ranges.
 IPV4_RE = re.compile(r"\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b")
 PRIVATE_HOST_RE = re.compile(
-    r"\b[A-Za-z0-9][A-Za-z0-9\-]*(?:\.[A-Za-z0-9\-]+)*\.(?:ts\.net|local|lan|home\.arpa|internal)\b",
+    r"\b[A-Za-z0-9][A-Za-z0-9\-]*(?:\.[A-Za-z0-9\-]+)*\.(?:ts\.net|tailnet|local|lan|home\.arpa|internal)\b",
     re.IGNORECASE,
 )
 
 # Real credential / token shapes (never allowed, even when syntheticSecrets is set,
-# unless explicitly prefixed with FAKE_TEST_).
+# unless the matched value contains FAKE_TEST_).
+SYNTHETIC_MARKER = "FAKE_TEST_"
 REAL_SECRET_PATTERNS = [
     ("openai-or-anthropic-key", re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}")),
     ("prefixed-api-key", re.compile(r"\b(?:sk|rk|pk)[_\-](?:live|test|ant|proj|or|svcacct|admin)[A-Za-z0-9_\-]{12,}")),
@@ -745,7 +746,7 @@ class Scrubber:
         for _, pat in REAL_SECRET_PATTERNS:
             out = pat.sub(
                 lambda m: m.group(0)
-                if (self.allow_synthetic_secrets and m.group(0).startswith("FAKE_TEST_"))
+                if (self.allow_synthetic_secrets and SYNTHETIC_MARKER in m.group(0))
                 else "fixture-redacted",
                 out,
             )
@@ -775,7 +776,7 @@ class Scrubber:
         if key in SCRUB_EMPTY_LIST_KEYS and isinstance(val, list):
             return []
         if key in SCRUB_STRING_KEYS and isinstance(val, str):
-            if self.allow_synthetic_secrets and val.startswith("FAKE_TEST_"):
+            if self.allow_synthetic_secrets and SYNTHETIC_MARKER in val:
                 return val
             return SCRUB_STRING_KEYS[key]
         if isinstance(val, str):
@@ -860,7 +861,7 @@ def check_privacy_text(
     for name, pat in REAL_SECRET_PATTERNS:
         for m in pat.finditer(text):
             val = m.group(0)
-            if allow_synthetic_secrets and val.startswith("FAKE_TEST_"):
+            if allow_synthetic_secrets and SYNTHETIC_MARKER in val:
                 continue
             issues.append(f"{label}: secret pattern ({name})")
     for m in UUID_RE.finditer(text):
@@ -956,7 +957,7 @@ def scrub_directory(
     out_dir.mkdir(parents=True, exist_ok=True)
     pairs: list[tuple[str, Path, Path]] = []
     if (input_dir / "full.json").is_file() and (input_dir / "default.json").is_file():
-        pairs.append((input_dir.name, input_dir / "full.json", input_dir / "default.json"))
+        pairs.append((input_dir.resolve().name, input_dir / "full.json", input_dir / "default.json"))
     elif (input_dir / "corpus").is_dir() and (input_dir / "full").is_dir():
         corpus_dir = input_dir / "corpus"
         full_dir = input_dir / "full"

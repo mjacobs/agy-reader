@@ -343,6 +343,11 @@ func assertSourceOnlyPaths(t *testing.T, slug string, want []string, got []compl
 }
 
 func TestVCacheHitAndWALInvalidation(t *testing.T) {
+	if os.Geteuid() == 0 {
+		// As root, every read of the store updates the WAL's ctime, which the
+		// cache correctly treats as a change, so a warm hit never happens.
+		t.Skip("reading a WAL database as root changes the WAL's ctime")
+	}
 	storeRoot := t.TempDir()
 	cacheDir := t.TempDir()
 	id := "10000000-0000-4000-8000-000000000199"

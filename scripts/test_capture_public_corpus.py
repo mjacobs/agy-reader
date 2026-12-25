@@ -300,6 +300,46 @@ class TestPrivacyGate(unittest.TestCase):
             [],
         )
 
+    def test_synthetic_marker_inside_credential_value(self) -> None:
+        scrubber = cpc.Scrubber(allow_synthetic_secrets=True)
+        strict = cpc.Scrubber()
+        for s in (
+            "sk-ant-" + "FAKE_TEST_0123456789abcdef",
+            "-----BEGIN PRIVATE KEY-----\nFAKE_TEST_KEY\n-----END PRIVATE KEY-----",
+        ):
+            self.assertEqual(scrubber.scrub_string(s), s)
+            self.assertEqual(scrubber.scrub_value({"apiKey": s}), {"apiKey": s})
+            self.assertEqual(cpc.check_privacy_text(s, allow_synthetic_secrets=True, label="t"), [])
+            self.assertEqual(strict.scrub_string(s), "fixture-redacted")
+            self.assertTrue(cpc.check_privacy_text(s, label="t"))
+
+    def test_scrubs_and_refuses_tailnet_hosts(self) -> None:
+        host = "https://box.corp.tailnet/x"
+        self.assertTrue(cpc.check_privacy_text(host, label="t"))
+        self.assertNotIn("tailnet", cpc.Scrubber().scrub_string(host))
+
+    def test_committed_corpus_passes_privacy_gate(self) -> None:
+        corpus = Path(__file__).resolve().parent.parent / "testdata" / "validation"
+        self.assertEqual(cpc.check_privacy_corpus(corpus), [])
+
+    def test_scrub_from_inside_a_single_conversation_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            conv = Path(td) / "one"
+            conv.mkdir()
+            for name in ("full.json", "default.json"):
+                (conv / name).write_text(
+                    json.dumps({"cascadeId": "20000000-1111-4000-8000-000000000009", "steps": []}),
+                    encoding="utf-8",
+                )
+            cwd = os.getcwd()
+            os.chdir(conv)
+            try:
+                summary = cpc.scrub_directory(Path("."), Path("../fresh"))
+            finally:
+                os.chdir(cwd)
+            self.assertEqual([c["slug"] for c in summary["cases"]], ["one"])
+            self.assertTrue((Path(td) / "fresh" / "one" / "full.json").is_file())
+
     def test_refuses_non_canonical_uuid_and_mismatch(self) -> None:
         self.assertTrue(
             cpc.check_privacy_text("12345678-1234-4123-8123-123456789abc", label="t")
