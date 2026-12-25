@@ -28,6 +28,14 @@ import zlib
 from pathlib import Path
 from typing import Any
 
+# A value still serialized as JSON, such as argumentsJson, writes a line break
+# as backslash-n, and that n is a word character: it hides the start of whatever
+# follows it from the patterns below. They are therefore also tried with the
+# escapes decoded (the check) or from right after an escape (the scrubber), each
+# time after the search of the text as it is, never in place of it.
+JSON_ESCAPE_RE = re.compile(r"\\(?:[nrtfb]|u[0-9a-fA-F]{4})")
+_AFTER_ESCAPE = r"(?:(?<=\\[nrtfb])|(?<=\\u[0-9a-fA-F]{4}))"
+
 CANONICAL_UUID_PREFIX = "10000000-0000-4000-8000-00000000"
 CANONICAL_UUID_RE = re.compile(r"^10000000-0000-4000-8000-00000000[0-9a-f]{4}$")
 UUID_RE = re.compile(
@@ -129,6 +137,14 @@ IGNORED_LOCAL_HOSTNAMES = {"localhost", "fixture-host", "sandbox", "container", 
 
 def _is_sensitive_hostname(host: str) -> bool:
     return bool(host) and len(host) >= 3 and host.lower() not in IGNORED_LOCAL_HOSTNAMES
+
+
+def _anchored_after_escape(pat: re.Pattern[str]) -> re.Pattern[str] | None:
+    """Return pat starting right after a JSON escape instead of at its own boundary."""
+    for boundary in (r"\b", r"(?<![A-Za-z0-9_])"):
+        if pat.pattern.startswith(boundary):
+            return re.compile(_AFTER_ESCAPE + pat.pattern[len(boundary):], pat.flags)
+    return None
 
 
 def _scrub_system_prompt(s: str) -> str:
@@ -488,13 +504,23 @@ def _fetch_trajectory(
             "generatorMetadata": "numTotalGeneratorMetadata",
             "executorMetadatas": "numTotalExecutorMetadata",
         }[field]
-        total = int(resp.get(total_key, 0) or 0)
+        # An absent total says nothing about the list; zero says it is empty. The
+        # accepted values are those of the Go reader (internal/daemon/recovery.go).
+        total = resp.get(total_key)
+        if total is None:
+            continue
+        if type(total) is not int or not 0 <= total <= 100000:
+            raise RuntimeError(f"invalid {total_key}={total!r} for {cascade_id}")
         items = list(traj.get(field) or [])
-        while total and len(items) < total:
+        if len(items) > total:
+            raise RuntimeError(f"{field} has {len(items)} items, more than {total_key}={total} for {cascade_id}")
+        while len(items) < total:
             page_req: dict[str, Any] = {"cascadeId": cascade_id, offset_key: len(items)}
-            if full or field != "steps":
+            if field == "steps" and full:
                 page_req["trajectoryVerbosity"] = "CLIENT_TRAJECTORY_VERBOSITY_FULL"
                 page_req["disableRehydration"] = True
+            if field == "generatorMetadata":
+                page_req["includeMessages"] = True
             page = _post_json(base_url, method, page_req, csrf_token=csrf_token)
             chunk = page.get(resp_key) or []
             if not chunk or len(chunk) > total - len(items):
@@ -502,8 +528,6 @@ def _fetch_trajectory(
                     f"{method} returned invalid page length {len(chunk)} at offset {len(items)} of {total} for {cascade_id}"
                 )
             items.extend(chunk)
-        if total and len(items) != total:
-            raise RuntimeError(f"{method} assembled {len(items)} items, want {total} for {cascade_id}")
         if items:
             traj[field] = items
     return traj
@@ -744,30 +768,37 @@ class Scrubber:
             out = out.replace(hp, "/home/fixture")
         out = CLEANROOM_HOME_RE.sub("/home/fixture", out)
         out = TMP_HOME_RE.sub("/home/fixture", out)
-        out = HOME_PATH_RE.sub(
-            lambda m: m.group(0) if m.group(1) == "fixture" else "/home/fixture", out
-        )
-        out = EMAIL_RE.sub(
+        # Each rule is applied here as it is met. The second round below repeats
+        # them from right after an escape: run last, it can only add to the first.
+        rules: list[tuple[re.Pattern[str], Any]] = []
+
+        def apply(pat: re.Pattern[str], repl: Any) -> None:
+            nonlocal out
+            rules.append((pat, repl))
+            out = pat.sub(repl, out)
+
+        apply(HOME_PATH_RE, lambda m: m.group(0) if m.group(1) == "fixture" else "/home/fixture")
+        apply(
+            EMAIL_RE,
             lambda m: m.group(0) if m.group(2).lower() in ALLOWED_EMAIL_DOMAINS else "fixture@example.com",
-            out,
         )
-        out = PRIVATE_HOST_RE.sub("fixture.example.test", out)
+        apply(PRIVATE_HOST_RE, "fixture.example.test")
         if _is_sensitive_hostname(self.local_hostname):
-            out = re.sub(
-                rf"\b{re.escape(self.local_hostname)}\b",
-                "fixture-host",
-                out,
-            )
-        out = IPV4_RE.sub(self._scrub_ip, out)
+            apply(re.compile(rf"\b{re.escape(self.local_hostname)}\b"), "fixture-host")
+        apply(IPV4_RE, self._scrub_ip)
         out = _scrub_system_prompt(out)
         for _, pat in REAL_SECRET_PATTERNS:
-            out = pat.sub(
+            apply(
+                pat,
                 lambda m: m.group(0)
                 if (self.allow_synthetic_secrets and SYNTHETIC_MARKER in m.group(0))
                 else "fixture-redacted",
-                out,
             )
-        out = UUID_RE.sub(lambda m: self.map_uuid(m.group(0)), out)
+        apply(UUID_RE, lambda m: self.map_uuid(m.group(0)))
+        for pat, repl in rules:
+            anchored = _anchored_after_escape(pat)
+            if anchored:
+                out = anchored.sub(repl, out)
         return out
 
     @staticmethod
@@ -830,6 +861,37 @@ def _iter_strings(obj: Any, path: str = "$"):
             yield from _iter_strings(v, f"{path}.{k}")
 
 
+def _iter_split_replies(obj: Any):
+    """Yield each reply saved in several text pieces, joined as the reader shows it.
+
+    A value cut between two pieces is in none of the strings on its own. The
+    order is that of PlannerResponse.ReplyText in internal/daemon/types.go. Only
+    a plannerResponse field of a step is a reply: a tool argument may have the
+    same name and any shape.
+    """
+    if not isinstance(obj, dict):
+        return
+    # A saved response holds its steps at the top or under "trajectory".
+    for prefix, holder in (("$", obj), ("$.trajectory", obj.get("trajectory"))):
+        steps = holder.get("steps") if isinstance(holder, dict) else None
+        for n, step in enumerate(steps if isinstance(steps, list) else []):
+            planner = step.get("plannerResponse") if isinstance(step, dict) else None
+            replies = planner.get("steps") if isinstance(planner, dict) else None
+            for i, reply in enumerate(replies if isinstance(replies, list) else []):
+                if not isinstance(reply, dict):
+                    continue
+                holders = []
+                for name in ("content", "modelOutput"):
+                    block = reply.get(name)
+                    items = block.get("content") if isinstance(block, dict) else None
+                    if isinstance(items, list):
+                        holders += [x.get("text") for x in items if isinstance(x, dict)]
+                holders.append(reply.get("text"))
+                pieces = [h["text"] for h in holders if isinstance(h, dict) and isinstance(h.get("text"), str)]
+                if len(pieces) > 1:
+                    yield f"{prefix}.steps[{n}].plannerResponse.steps[{i}]<joined>", "".join(pieces)
+
+
 def _is_private_or_tailnet_ip(match: re.Match[str]) -> bool:
     octets = [int(match.group(i)) for i in range(1, 5)]
     if any(o > 255 for o in octets):
@@ -855,7 +917,30 @@ def check_privacy_text(
     label: str = "<input>",
     forbidden_tokens: tuple[str, ...] = (),
 ) -> list[str]:
-    """Check raw text for private paths, hosts, IPs, emails, secrets, and bad UUIDs."""
+    """Check raw text for private paths, hosts, IPs, emails, secrets, and bad UUIDs.
+
+    The text is searched as it is, and again with its JSON escapes decoded to
+    line breaks.
+    """
+    options: dict[str, Any] = {
+        "allow_synthetic_secrets": allow_synthetic_secrets,
+        "label": label,
+        "forbidden_tokens": forbidden_tokens,
+    }
+    issues = _search_privacy(text, **options)
+    decoded = JSON_ESCAPE_RE.sub("\n", text)
+    if decoded != text:
+        issues += [i for i in _search_privacy(decoded, **options) if i not in issues]
+    return issues
+
+
+def _search_privacy(
+    text: str,
+    *,
+    allow_synthetic_secrets: bool,
+    label: str,
+    forbidden_tokens: tuple[str, ...],
+) -> list[str]:
     issues: list[str] = []
     for m in HOME_PATH_RE.finditer(text):
         if m.group(1) != "fixture":
@@ -896,16 +981,31 @@ def check_privacy_json(
     forbidden_tokens: tuple[str, ...] = (),
 ) -> list[str]:
     issues: list[str] = []
-    for path, s in _iter_strings(obj):
-        issues.extend(
-            check_privacy_text(
-                s,
-                allow_synthetic_secrets=allow_synthetic_secrets,
-                label=f"{label}:{path}",
-                forbidden_tokens=forbidden_tokens,
+    try:
+        for path, s in (*_iter_strings(obj), *_iter_split_replies(obj)):
+            issues.extend(
+                check_privacy_text(
+                    s,
+                    allow_synthetic_secrets=allow_synthetic_secrets,
+                    label=f"{label}:{path}",
+                    forbidden_tokens=forbidden_tokens,
+                )
             )
-        )
+    except Exception as error:
+        # What could not be checked is refused, whatever stopped the check.
+        issues.append(f"{label}: could not be checked ({type(error).__name__})")
     return issues
+
+
+def _unflagged_marker_issues(text: str, label: str) -> list[str]:
+    """Refuse planted secrets in a file that no syntheticSecrets case lists.
+
+    The MCP redaction test loads only flagged cases, so without this a planted
+    value that matches no credential pattern drops out of that test unnoticed.
+    """
+    if SYNTHETIC_MARKER not in text:
+        return []
+    return [f"{label}: holds {SYNTHETIC_MARKER} values but no case sets syntheticSecrets for it"]
 
 
 def check_privacy_corpus(corpus_dir: Path) -> list[str]:
@@ -929,6 +1029,8 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
             fpath = corpus_dir / rel
             checked_files.add(fpath.resolve())
             raw = fpath.read_text(encoding="utf-8")
+            if not allow_syn:
+                issues.extend(_unflagged_marker_issues(raw, rel))
             obj = json.loads(raw)
             issues.extend(
                 check_privacy_json(obj, allow_synthetic_secrets=allow_syn, label=rel)
@@ -943,6 +1045,8 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
             bpath = corpus_dir / bin_rel
             checked_files.add(bpath.resolve())
             bin_text = bpath.read_bytes().decode("utf-8", errors="ignore")
+            if not allow_syn:
+                issues.extend(_unflagged_marker_issues(bin_text, bin_rel))
             issues.extend(
                 check_privacy_text(
                     bin_text,
@@ -956,7 +1060,15 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
             continue
         rel = extra.relative_to(corpus_dir).as_posix()
         text = extra.read_bytes().decode("utf-8", errors="ignore")
+        issues.extend(_unflagged_marker_issues(text, rel))
         issues.extend(check_privacy_text(text, allow_synthetic_secrets=False, label=rel))
+        try:
+            for path, reply in _iter_split_replies(json.loads(text)):
+                issues.extend(check_privacy_text(reply, label=f"{rel}:{path}"))
+        except ValueError:
+            pass  # not JSON, so it saves no reply in pieces
+        except Exception as error:
+            issues.append(f"{rel}: could not be checked ({type(error).__name__})")
     return issues
 
 
@@ -979,20 +1091,41 @@ def scrub_directory(
         corpus_dir = input_dir / "corpus"
         full_dir = input_dir / "full"
         manifest_path = input_dir / "manifest.json"
+        corpus_ids = {p.name.removesuffix(".trajectory.json") for p in corpus_dir.glob("*.trajectory.json")}
+        full_ids = {p.name.removesuffix(".full.json") for p in full_dir.glob("*.full.json")}
+        # A sweep that failed part way lists only the sessions that succeeded, so
+        # the list alone would drop the failed one without a word.
         if manifest_path.is_file():
             sweep = json.loads(manifest_path.read_text(encoding="utf-8"))
-            file_ids = [s["fileId"] for s in sweep.get("sessions", []) if isinstance(s, dict) and s.get("fileId")]
+            if sweep.get("complete") is not True or sweep.get("failedId"):
+                raise RuntimeError(f"refusing incomplete audit-sweep manifest under {input_dir}; rerun the sweep")
+            sessions = sweep.get("sessions")
+            if not isinstance(sessions, list):
+                raise RuntimeError(f"invalid audit-sweep manifest sessions under {input_dir}")
+            file_ids = []
+            for s in sessions:
+                fid = s.get("fileId") if isinstance(s, dict) else None
+                if not isinstance(fid, str) or not fid:
+                    raise RuntimeError(f"invalid audit-sweep session entry under {input_dir}")
+                file_ids.append(fid)
+            if "selected" in sweep and sweep["selected"] != len(set(file_ids)):
+                raise RuntimeError(
+                    f"audit-sweep manifest selected={sweep['selected']} disagrees with "
+                    f"{len(set(file_ids))} sessions under {input_dir}"
+                )
+            expected_ids = set(file_ids)
         else:
-            file_ids = sorted(
-                p.name.removesuffix(".trajectory.json")
-                for p in corpus_dir.glob("*.trajectory.json")
-                if p.is_file()
+            expected_ids = corpus_ids | full_ids
+            file_ids = sorted(expected_ids)
+        unmatched = sorted((corpus_ids ^ expected_ids) | (full_ids ^ expected_ids))
+        if unmatched:
+            raise RuntimeError(
+                f"incomplete audit-sweep --save-full pair or unlisted file under {input_dir}: "
+                + ", ".join(unmatched)
             )
         for fid in file_ids:
             def_p = corpus_dir / f"{fid}.trajectory.json"
             full_p = full_dir / f"{fid}.full.json"
-            if not def_p.is_file() or not full_p.is_file():
-                raise RuntimeError(f"incomplete audit-sweep --save-full pair for {fid} under {input_dir}")
             pairs.append((fid, full_p, def_p))
     else:
         for child in sorted(input_dir.iterdir()):

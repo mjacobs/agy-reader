@@ -162,6 +162,7 @@ func RunAuditSweepTo(ctx context.Context, args []string, out io.Writer) error {
 	client.HTTP.Timeout = *timeout
 	returned := map[string]string{}
 	for _, s := range sessions {
+		var fullTraj *daemon.Trajectory
 		fetchCtx, cancel := context.WithTimeout(ctx, *timeout)
 		t, fetchErr := fetchSweepPresentation(fetchCtx, client, s)
 		cancel()
@@ -176,7 +177,8 @@ func RunAuditSweepTo(ctx context.Context, args []string, out io.Writer) error {
 		}
 		if fetchErr == nil && *saveFull {
 			fullCtx, fullCancel := context.WithTimeout(ctx, *timeout)
-			fullTraj, fullErr := fetchSweepFull(fullCtx, client, s, t.CascadeID)
+			var fullErr error
+			fullTraj, fullErr = fetchSweepFull(fullCtx, client, s, t.CascadeID)
 			fullCancel()
 			if fullErr != nil {
 				fetchErr = fmt.Errorf("fetch full response: %w", fullErr)
@@ -195,7 +197,13 @@ func RunAuditSweepTo(ctx context.Context, args []string, out io.Writer) error {
 			return fmt.Errorf("audit-sweep: %s: %w; incomplete corpus retained at %s (do not use --corpus-swept)", s.CascadeID, fetchErr, *dest)
 		}
 		entry := SweepSession{FileID: s.CascadeID, CascadeID: t.CascadeID, Steps: len(t.Steps)}
-		if qualifyErr := qualifySweepSession(ctx, client, s, *timeout, &entry); qualifyErr != nil {
+		qualifyErr := qualifySweepSession(ctx, client, s, *timeout, &entry)
+		// Qualification compares its own fetch with the source, so a verified
+		// result says nothing yet about the two responses saved above.
+		if qualifyErr == nil && *saveFull && entry.ReaderSync == ReaderSyncVerified {
+			qualifyErr = checkSavedPair(ctx, s, *timeout, fullTraj, t, filepath.Join(fullDir, s.CascadeID+".full.json"), &entry)
+		}
+		if qualifyErr != nil {
 			m.FailedID = s.CascadeID
 			m.Finished = time.Now().UTC()
 			if err := WriteSweepManifest(*dest, m); err != nil {
@@ -307,6 +315,41 @@ func qualifySweepSession(ctx context.Context, client *daemon.Client, s discovery
 	default:
 		entry.ReaderSync = string(completeness.Unknown)
 		entry.ReaderSyncReason = "verification fetch failed: " + err.Error()
+	}
+	return nil
+}
+
+// checkSavedPair holds the saved responses of a verified session to the same
+// check against the source. If they fail it, the session is recorded as not
+// verified and the full response is removed: what is left is no pair, and the
+// fixture scrubber refuses the sweep.
+func checkSavedPair(ctx context.Context, s discovery.Session, timeout time.Duration, full, presentation *daemon.Trajectory, fullPath string, entry *SweepSession) error {
+	readCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	snap, err := completeness.ReadSyncSnapshot(readCtx, s.PBPath)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	var result completeness.Result
+	switch {
+	case err != nil:
+		result = completeness.Result{State: completeness.Unknown, Reason: err.Error()}
+	case snap.Digest != entry.SourceDigest:
+		result = completeness.Result{State: completeness.Incomplete, Reason: "persisted source changed since they were saved"}
+	case full.AgyReader != nil || full.CompactionInfo != nil || presentation.AgyReader != nil || presentation.CompactionInfo != nil:
+		result = completeness.Result{State: completeness.Unknown, Reason: "daemon response carried reader-only trajectory metadata"}
+	default:
+		_, result = snap.VerifyResponses(full.RawJSON, presentation.RawJSON)
+	}
+	if result.State == completeness.Verified {
+		return nil
+	}
+	entry.ReaderSync = string(result.State)
+	entry.ReaderSyncReason = "saved responses failed verification, full response not kept: " + result.Reason
+	entry.SourceDigest = ""
+	entry.Profile = ""
+	if err := os.Remove(fullPath); err != nil {
+		return fmt.Errorf("remove unverified full response: %w", err)
 	}
 	return nil
 }

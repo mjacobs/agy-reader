@@ -64,6 +64,9 @@ sidecars are not modified. Daemon loads can update the source store's own
 state. Pass `--save-full` to also write full raw daemon responses under
 `full/<id>.full.json` alongside `corpus/`, which keeps manifest version 5 and
 feeds clean-room fixture capture described in [Validation](validation.md).
+If a verified conversation's two saved responses fail that same verification, the
+manifest records it as not verified and its full response is removed; the fixture
+scrubber then refuses the directory.
 Any fetch, render, or write failure exits nonzero; a failed or interrupted
 run leaves an incomplete manifest and possibly a partial corpus. Do not assert
 `--corpus-swept` for that directory. Fix the cause and rerun into a new directory.

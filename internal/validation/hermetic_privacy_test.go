@@ -11,8 +11,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/mjacobs/agy-reader/internal/daemon"
 )
 
 const (
@@ -29,6 +32,7 @@ var (
 	privacyHostRe      = regexp.MustCompile(`(?i)\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:ts\.net|tailnet|local|lan|home\.arpa|internal)\b`)
 	privacyIPv4Re      = regexp.MustCompile(`\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b`)
 	privacyEmailRe     = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@(localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b`)
+	privacyEscapeRe    = regexp.MustCompile(`\\(?:[nrtfb]|u[0-9a-fA-F]{4})`)
 
 	privacyAllowedLinuxHomes = map[string]bool{
 		"fixture": true,
@@ -127,7 +131,76 @@ func privacyLoadSyntheticSecretFiles(validationDir string) (map[string]bool, err
 	return allowed, nil
 }
 
+// privacyScanBytes scans data as it is, again with its JSON escapes turned into
+// line breaks, and then each reply that is saved in several text pieces. A value
+// still serialized as JSON writes a line break as backslash-n, and that n hides
+// the start of whatever follows it.
 func privacyScanBytes(path string, data []byte, allowSyntheticSecrets bool) []string {
+	var findings []string
+	for _, text := range append([][]byte{data}, privacySplitReplies(data)...) {
+		views := [][]byte{text}
+		if unfolded := privacyEscapeRe.ReplaceAll(text, []byte("\n")); !bytes.Equal(unfolded, text) {
+			views = append(views, unfolded)
+		}
+		for _, view := range views {
+			for _, f := range privacyScanText(path, view, allowSyntheticSecrets) {
+				if !slices.Contains(findings, f) {
+					findings = append(findings, f)
+				}
+			}
+		}
+	}
+	return findings
+}
+
+// privacySplitReplies returns each reply step of the JSON values in data, joined
+// as the reader shows it. A value cut between two pieces of a reply is in none of
+// the bytes on their own. Data that is not JSON has none.
+func privacySplitReplies(data []byte) [][]byte {
+	var replies [][]byte
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case []any:
+			for _, item := range v {
+				walk(item)
+			}
+		case map[string]any:
+			for key, item := range v {
+				walk(item)
+				if key != "plannerResponse" {
+					continue
+				}
+				raw, err := json.Marshal(item)
+				if err != nil {
+					continue
+				}
+				var planner struct {
+					Steps []daemon.PlannerStep `json:"steps"`
+				}
+				if json.Unmarshal(raw, &planner) != nil {
+					continue
+				}
+				for _, step := range planner.Steps {
+					one := daemon.PlannerResponse{Steps: []daemon.PlannerStep{step}}
+					if reply := one.ReplyText(); reply != "" {
+						replies = append(replies, []byte(reply))
+					}
+				}
+			}
+		}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	for {
+		var v any
+		if decoder.Decode(&v) != nil {
+			return replies
+		}
+		walk(v)
+	}
+}
+
+func privacyScanText(path string, data []byte, allowSyntheticSecrets bool) []string {
 	var findings []string
 	normalized := bytes.ReplaceAll(data, []byte(`\/`), []byte(`/`))
 
@@ -174,21 +247,23 @@ func privacyScanBytes(path string, data []byte, allowSyntheticSecrets bool) []st
 	return findings
 }
 
-func TestCommittedTestdataPrivacy(t *testing.T) {
-	syntheticFiles, err := privacyLoadSyntheticSecretFiles(privacyValidationDir)
+// privacyScanRoots scans every file under roots and returns one line for each
+// finding. Only files under validationDir can be listed as synthetic by its
+// manifest, and only there is an unlisted FAKE_TEST_ value a finding: the MCP
+// redaction test loads the listed cases alone.
+func privacyScanRoots(validationDir string, roots []string) (findings []string, scanned int, err error) {
+	syntheticFiles, err := privacyLoadSyntheticSecretFiles(validationDir)
 	if err != nil {
-		t.Fatal(err)
+		return nil, 0, err
 	}
-	roots := []string{
-		privacyValidationDir,
-		privacyCompletenessDir,
-		privacyRenderDir,
+	absValidation, err := filepath.Abs(validationDir)
+	if err != nil {
+		return nil, 0, err
 	}
-	scanned := 0
 	for _, root := range roots {
 		absRoot, err := filepath.Abs(root)
 		if err != nil {
-			t.Fatal(err)
+			return nil, 0, err
 		}
 		err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
@@ -202,24 +277,74 @@ func TestCommittedTestdataPrivacy(t *testing.T) {
 				return err
 			}
 			scanned++
+			rel := path
+			if r, err := filepath.Rel(absRoot, path); err == nil {
+				rel = filepath.Join(filepath.ToSlash(root), filepath.ToSlash(r))
+			}
 			allowSynthetic := syntheticFiles[filepath.Clean(path)]
+			if absRoot == absValidation && !allowSynthetic && path != filepath.Join(absValidation, "manifest.json") &&
+				bytes.Contains(data, []byte(privacySyntheticMarker)) {
+				findings = append(findings, fmt.Sprintf("%s: holds %s values but no case sets syntheticSecrets for it", rel, privacySyntheticMarker))
+			}
 			for _, f := range privacyScanBytes(path, data, allowSynthetic) {
-				rel := path
-				if r, err := filepath.Rel(absRoot, path); err == nil {
-					rel = filepath.Join(filepath.ToSlash(root), filepath.ToSlash(r))
-				}
-				t.Errorf("%s: %s", rel, f)
+				findings = append(findings, fmt.Sprintf("%s: %s", rel, f))
 			}
 			return nil
 		})
 		if err != nil {
-			t.Fatalf("walk %s: %v", root, err)
+			return nil, 0, fmt.Errorf("walk %s: %w", root, err)
 		}
+	}
+	return findings, scanned, nil
+}
+
+func TestCommittedTestdataPrivacy(t *testing.T) {
+	roots := []string{
+		privacyValidationDir,
+		privacyCompletenessDir,
+		privacyRenderDir,
+	}
+	findings, scanned, err := privacyScanRoots(privacyValidationDir, roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range findings {
+		t.Error(f)
 	}
 	if scanned == 0 {
 		t.Fatal("privacy scan visited 0 files")
 	}
 	t.Logf("privacy scan checked %d files across %d testdata roots", scanned, len(roots))
+}
+
+func TestPlantedSecretsRequireSyntheticFlag(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(privacyValidationDir)); err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := filepath.Join(dir, "manifest.json")
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flag := []byte(`"syntheticSecrets": true`)
+	if !bytes.Contains(raw, flag) {
+		t.Fatal("manifest has no synthetic case to unflag")
+	}
+	raw = bytes.ReplaceAll(raw, flag, []byte(`"syntheticSecrets": false`))
+	if err := os.WriteFile(manifestPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	findings, _, err := privacyScanRoots(dir, []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"full.json", "default.json"} {
+		want := filepath.Join(dir, "cases", "syn-synthetic-secrets", name) + ": holds " + privacySyntheticMarker
+		if !slices.ContainsFunc(findings, func(f string) bool { return strings.HasPrefix(f, want) }) {
+			t.Errorf("no finding for the unflagged %s in %d findings", name, len(findings))
+		}
+	}
 }
 
 func TestPrivacyScannerRules(t *testing.T) {
@@ -271,6 +396,16 @@ func TestPrivacyScannerRules(t *testing.T) {
 		{"google refresh token", "a.json", "1//0" + strings.Repeat("a", 30), true, true},
 		{"google oauth token", "a.json", `{"t":"ya29.` + strings.Repeat("a", 24) + `"}`, true, true},
 		{"google client secret", "a.json", `{"t":"GOCSPX-` + strings.Repeat("b", 20) + `"}`, true, true},
+		{"real token on a second line", "a.json", `{"c":"first line\nghp_ABCDEFGHIJKLMNOP"}`, false, true},
+		{"real token on a second line of serialized arguments", "a.json", `{"argumentsJson":"{\"Content\":\"first line\\nghp_ABCDEFGHIJKLMNOP\"}"}`, false, true},
+		{"real token after a unicode escape", "a.json", `{"c":"first\u000aghp_ABCDEFGHIJKLMNOP"}`, false, true},
+		{"ip on a second line", "a.json", `{"c":"line\n192.168.1.42"}`, false, true},
+		{"home on a second line", "a.json", `{"c":"line\n/home/realperson/file"}`, false, true},
+		{"synthetic token on a second line allowed with flag", "a.json", `{"c":"line\nghp_FAKE_TEST_012345"}`, true, false},
+		{"token split between two reply pieces", "a.json", `{"steps":[{"plannerResponse":{"steps":[{"content":{"content":[{"text":{"text":"ghp_ABC"}},{"text":{"text":"DEFGHIJKLMNOP"}}]}}]}}]}`, false, true},
+		{"token split between a reply block and its text", "a.json", `{"plannerResponse":{"steps":[{"modelOutput":{"content":[{"text":{"text":"ghp_ABC"}}]},"text":{"text":"DEFGHIJKLMNOP"}}]}}`, false, true},
+		{"synthetic token split between pieces allowed with flag", "a.json", `{"plannerResponse":{"steps":[{"content":{"content":[{"text":{"text":"ghp_FAKE"}},{"text":{"text":"_TEST_012345"}}]}}]}}`, true, false},
+		{"backslash in a path before a token", "a.json", `C:\keys\tskey-auth-` + strings.Repeat("a", 20), false, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
