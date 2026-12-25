@@ -478,6 +478,42 @@ class TestPrivacyGate(unittest.TestCase):
                 issues = cpc.check_privacy_corpus(corpus)
                 self.assertTrue(any("<joined>: secret pattern" in i for i in issues), issues)
 
+    def test_an_argument_named_like_a_reply_is_only_an_argument(self) -> None:
+        cid = "10000000-0000-4000-8000-000000000001"
+        pieces = [{"text": {"text": "ghp_" + "ABC"}}, {"text": {"text": "DEFGHIJKLMNOP"}}]
+        shapes: list = [None, 1, "x", [1], [], {}]
+        for inner in (None, 1, True, "x", {}, [1], [None]):
+            shapes.append({"steps": inner})
+            shapes.append({"steps": [{"content": inner, "modelOutput": inner, "text": inner}]})
+            shapes.append({"steps": [{"content": {"content": inner}, "text": {"text": inner}}]})
+        shapes.append({"steps": [{"content": {"content": pieces}}]})
+        arguments = [{"plannerResponse": shape} for shape in shapes]
+        arguments.append({"steps": [{"plannerResponse": shapes[-1]}]})
+        for argument in arguments:
+            with self.subTest(argument=argument), tempfile.TemporaryDirectory() as td:
+                step = {"type": "CORTEX_STEP_TYPE_RPC_ACTION", "rpcAction": {"arguments": argument}}
+                raw = Path(td) / "raw" / "odd"
+                raw.mkdir(parents=True)
+                for name in ("full.json", "default.json"):
+                    (raw / name).write_text(json.dumps({"cascadeId": cid, "steps": [step]}), encoding="utf-8")
+                cpc.scrub_directory(raw.parent, Path(td) / "out")
+                self.assertEqual(cpc.check_privacy_json({"steps": [step]}), [])
+        # The same shapes where a reply stands do not stop the check either.
+        for shape in shapes[:-1]:
+            with self.subTest(reply=shape):
+                self.assertEqual(cpc.check_privacy_json({"steps": [{"plannerResponse": shape}]}), [])
+        wrapped = {"trajectory": {"steps": [{"plannerResponse": shapes[-1]}]}}
+        self.assertTrue(cpc.check_privacy_json(wrapped))
+
+    def test_a_check_that_crashes_refuses(self) -> None:
+        with mock.patch.object(cpc, "_iter_split_replies", side_effect=TypeError("boom")):
+            self.assertEqual(cpc.check_privacy_json({}, label="t"), ["t: could not be checked (TypeError)"])
+            with tempfile.TemporaryDirectory() as td:
+                corpus = Path(td)
+                (corpus / "manifest.json").write_text('{"cases": []}', encoding="utf-8")
+                (corpus / "extra.json").write_text("{}", encoding="utf-8")
+                self.assertIn("extra.json: could not be checked (TypeError)", cpc.check_privacy_corpus(corpus))
+
     def test_scrub_from_inside_a_single_conversation_directory(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             conv = Path(td) / "one"
