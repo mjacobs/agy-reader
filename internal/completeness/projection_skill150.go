@@ -20,9 +20,10 @@ const (
 	skillQuoted1530                // quoted fields and trailing directives
 	skillUnnumbered161             // lines saved without their numbers
 	skillSlashFlag164              // the same with disable-slash-command
+	skillFrontmatter164            // Agent Skills metadata keys and folded blocks
 )
 
-const skillNewest = skillSlashFlag164
+const skillNewest = skillFrontmatter164
 
 func skillMetadata150(historical proto.Message) proto.Message {
 	out, _ := skillMetadata(historical, skillNewest)
@@ -208,9 +209,21 @@ func skillFrontmatter(content string, rules skillRules) (map[string]string, skil
 	// The 1.5.12 daemon also presents a complete timestamped literal block.
 	// Antigravity desktop presents a timestamped folded read cut at the byte
 	// limit as well (observed with 2.38.0 and the build before it).
-	if timestamped && body[1] != "description: >-" && (partial || body[1] != "description: |") {
-		return nil, used, false
+	if !timestamped || body[1] == "description: >-" || (!partial && body[1] == "description: |") {
+		if values, blockUsed, ok := legacyBlockOrFlowSkill(body, partial, timestamped, rules); ok {
+			return values, max(used, blockUsed), true
+		}
 	}
+	if !hinted && rules >= skillFrontmatter164 {
+		if values, ok := agentSkillFrontmatter164(body, partial); ok {
+			return values, max(used, skillFrontmatter164), true
+		}
+	}
+	return nil, used, false
+}
+
+func legacyBlockOrFlowSkill(body []string, partial, timestamped bool, rules skillRules) (map[string]string, skillRules, bool) {
+	var used skillRules
 	name, ok := strings.CutPrefix(body[0], "name: ")
 	if !ok || !plainSkillScalar150(name) {
 		return nil, used, false
@@ -246,6 +259,155 @@ func skillFrontmatter(content string, rules skillRules) (map[string]string, skil
 		return nil, used, false
 	}
 	return map[string]string{"name": name, "description": description}, used, true
+}
+
+// agentSkillFrontmatter164 parses bounded Agent Skills SKILL.md frontmatter
+// with optional standard metadata keys (allowed-tools, version, author,
+// license, compatibility, disable-slash-command, and nested metadata blocks),
+// single- or multi-line folded description blocks (>- and >), and literal
+// description blocks (|). Only name and description contribute to skillMetadata.
+func agentSkillFrontmatter164(body []string, partial bool) (map[string]string, bool) {
+	seen := make(map[string]bool, len(body))
+	var name, description string
+	descKind := ""
+	for i := 0; i < len(body); {
+		line := body[i]
+		if line == "" || line[0] == ' ' || line[0] == '\t' {
+			return nil, false
+		}
+		key, rest, ok := strings.Cut(line, ":")
+		if !ok || key == "" || strings.ContainsAny(key, " \t\r") || seen[key] {
+			return nil, false
+		}
+		seen[key] = true
+		i++
+		switch key {
+		case "name":
+			if seen["description"] {
+				return nil, false
+			}
+			val, hasSpace := strings.CutPrefix(rest, " ")
+			if !hasSpace || !plainSkillScalar150(val) {
+				return nil, false
+			}
+			name = val
+		case "description":
+			if !seen["name"] {
+				return nil, false
+			}
+			val, hasSpace := strings.CutPrefix(rest, " ")
+			if !hasSpace {
+				return nil, false
+			}
+			switch val {
+			case ">-", ">":
+				start := i
+				for i < len(body) && strings.HasPrefix(body[i], "  ") {
+					i++
+				}
+				parsed, ok := foldedSkillBlock164(body[start:i])
+				if !ok {
+					return nil, false
+				}
+				description, descKind = parsed, val
+			case "|":
+				if partial {
+					return nil, false
+				}
+				start := i
+				for i < len(body) && (body[i] == "" || strings.HasPrefix(body[i], "  ")) {
+					i++
+				}
+				block := body[start:i]
+				parsed, ok := blockSkillScalar150(block, false)
+				if !ok {
+					parsed, ok = literalSkillScalarNoBlank(block)
+				}
+				if !ok {
+					return nil, false
+				}
+				description, descKind = parsed, "|"
+			default:
+				if partial {
+					if !plainSkillScalar150(val) {
+						return nil, false
+					}
+					description, descKind = val, "plain"
+				} else {
+					parsed, ok := singleLineSkillScalar164(val)
+					if !ok {
+						return nil, false
+					}
+					description, descKind = parsed, "scalar"
+				}
+			}
+		case "allowed-tools", "version", "author", "license", "compatibility":
+			val, hasSpace := strings.CutPrefix(rest, " ")
+			if !hasSpace {
+				return nil, false
+			}
+			if _, ok := singleLineSkillScalar164(val); !ok {
+				return nil, false
+			}
+		case "disable-slash-command":
+			if rest != " true" {
+				return nil, false
+			}
+		case "metadata":
+			if rest != "" {
+				return nil, false
+			}
+			start := i
+			for i < len(body) && strings.HasPrefix(body[i], "  ") {
+				if strings.TrimSpace(body[i]) == "" || strings.ContainsAny(body[i], "\r\t") {
+					return nil, false
+				}
+				i++
+			}
+			if i == start {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+	}
+	if !seen["name"] || !seen["description"] {
+		return nil, false
+	}
+	if seen["disable-slash-command"] && descKind == "|" {
+		return nil, false
+	}
+	return map[string]string{"name": name, "description": description}, true
+}
+
+func singleLineSkillScalar164(s string) (string, bool) {
+	if val, ok := flowSkillScalar150(s); ok {
+		return val, true
+	}
+	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+		inner := s[1 : len(s)-1]
+		if inner == "" || strings.TrimSpace(inner) != inner ||
+			strings.ContainsAny(strings.ReplaceAll(inner, "''", ""), "'\r\t") {
+			return "", false
+		}
+		return strings.ReplaceAll(inner, "''", "'"), true
+	}
+	return "", false
+}
+
+func foldedSkillBlock164(block []string) (string, bool) {
+	if len(block) < 1 {
+		return "", false
+	}
+	texts := make([]string, len(block))
+	for i, line := range block {
+		text, ok := strings.CutPrefix(line, "  ")
+		if !ok || text == "" || text[0] == ' ' || strings.TrimRight(text, " ") != text || strings.ContainsAny(text, "\r\t") {
+			return "", false
+		}
+		texts[i] = text
+	}
+	return strings.Join(texts, " "), true
 }
 
 // plainSkillFields150 reads the skill150 form: exactly two lines, a name and a
