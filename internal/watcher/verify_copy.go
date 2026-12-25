@@ -252,15 +252,37 @@ func (p *preparedCopy) snapshotForArchivedSource(ctx context.Context) (*complete
 	if err != nil {
 		return nil, err
 	}
-	if !after.unchangedSince(state) {
+	if err := p.sameSinceRead(ctx, state, after, snapshot); err != nil {
 		after.close()
-		return nil, errors.New("persisted source changed while its archive was read")
+		return nil, err
 	}
 	if p.checked != nil {
 		p.checked.close()
 	}
 	p.checked = after
 	return snapshot, nil
+}
+
+// sameSinceRead fails unless after shows what was read as snapshot from before.
+// The one move it allows is that of the log, from the original path to a place
+// beside the archived database where no log was. A moved log keeps its file,
+// size and time, and is read again so that its contents are compared too.
+func (p *preparedCopy) sameSinceRead(ctx context.Context, before, after *archivedState, snapshot *completeness.Snapshot) error {
+	changed := errors.New("persisted source changed while its archive was read")
+	if after.unchangedSince(before) {
+		return nil
+	}
+	if before.moved != nil || !after.logFollowedSince(before) {
+		return changed
+	}
+	again, err := p.readArchivedSource(ctx, after)
+	if err != nil {
+		return err
+	}
+	if again.Profile != snapshot.Profile || again.Digest != snapshot.Digest {
+		return changed
+	}
+	return nil
 }
 
 // recheckArchivedSource looks at the archive again just before the transcript

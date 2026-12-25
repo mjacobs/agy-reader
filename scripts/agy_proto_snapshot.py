@@ -726,6 +726,21 @@ def verify_unrecorded(directory, anchors):
     return len(anchors)
 
 
+def recorded_program(record):
+    """The directory prefix for the program a record identifies.
+
+    The name of the binary that was read tells the two programs apart. A name
+    not listed here is refused rather than guessed from the release number.
+    """
+    source = Path(record["binary"]["source_name"]).name
+    if source == "ls-ide":
+        return "ide"
+    # "antigravity" is the command-line program's name in the 1.0.x archives.
+    if source in ("agy", f"agy-{record['agy']['version']}") or (source == "antigravity" and "archive" in record["provenance"]):
+        return "agy"
+    raise SnapshotError(f"snapshot.json names a binary of an unknown program: {source!r}")
+
+
 def verify_all(root):
     """Check every snapshot under root; yield (name, summary or None, error or None)."""
     require_protobuf()
@@ -748,8 +763,9 @@ def verify_all(root):
                 # The name says which release and program this is; the record must agree.
                 record = json.loads((entry / "snapshot.json").read_text())
                 recorded = f"{record['agy']['version']}-{record['binary']['sha256'][:12]}"
-                if entry.name not in (f"agy-{recorded}", f"ide-{recorded}"):
-                    raise SnapshotError(f"the directory name does not match the recorded release {recorded}")
+                named = f"{recorded_program(record)}-{recorded}"
+                if entry.name != named:
+                    raise SnapshotError(f"the directory name does not match the recorded program and release {named}")
                 yield entry.name, summary, None
         except SnapshotError as error:
             yield entry.name, None, str(error)
