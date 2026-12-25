@@ -569,7 +569,7 @@ def run_live_capture(
         create_synthetic_workspace(workspace)
 
         if not setup_cleanroom_home(temp_home, symlink_oauth=True):
-            raise RuntimeError("missing ~/.gemini/antigravity-cli/antigravity-oauth-token")
+            raise RuntimeError("missing ~/.gemini/antigravity-cli/antigravity-oauth-token; sign in to agy first")
 
         raw_dir = keep_raw if keep_raw is not None else (root / "raw")
         if not raw_dir.exists():
@@ -1065,13 +1065,17 @@ def main(argv: list[str] | None = None) -> int:
         selected = tuple(e for e in DEFAULT_EXERCISES if e.slug in want)
         if not selected:
             ap.error(f"no exercises matched --only={args.only}")
-    summary = run_live_capture(
-        args.out,
-        keep_raw=args.keep_raw,
-        exercises=selected,
-        timeout_override=args.timeout,
-        id_start=args.id_start,
-    )
+    try:
+        summary = run_live_capture(
+            args.out,
+            keep_raw=args.keep_raw,
+            exercises=selected,
+            timeout_override=args.timeout,
+            id_start=args.id_start,
+        )
+    except RuntimeError as error:
+        print(f"capture failed: {error}", file=sys.stderr)
+        return 1
     print(json.dumps(summary, indent=2))
     return 0 if summary.get("captured", 0) > 0 else 1
 

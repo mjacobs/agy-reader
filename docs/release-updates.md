@@ -31,6 +31,20 @@ belong in the repository.
 
 ## 1. Set up
 
+Install these first:
+
+- Go 1.25 or later from [go.dev](https://go.dev/dl/). Ubuntu's own Go package
+  leaves out a license file that one of the tests needs.
+- Git, `make`, Python 3 and the `sqlite3` command.
+- A C compiler with its headers, such as `build-essential` on Ubuntu or the Xcode
+  command line tools on macOS.
+- agy, using the command in
+  [its README](https://github.com/google-antigravity/antigravity-cli#installation).
+  If your shell cannot find `agy` afterwards, add `~/.local/bin` to your `PATH`.
+
+Start `agy` once and sign in. Over SSH it prints a link to open in a browser on
+another computer.
+
 Read the last qualified version in [`COMPATIBILITY.md`](../COMPATIBILITY.md) and
 its report in [`docs/compatibility/`](compatibility/). Then read every newer
 release block in `agy changelog` and note what could change a saved conversation:
@@ -127,6 +141,9 @@ definitions inside the new program and compare them with the last snapshot in
 `artifacts/proto-snapshots/`. It needs Python protobuf, `grpcio-tools` and Go, and
 never runs the program. For the desktop app, use its bundled `language_server`.
 
+If the folder already has a snapshot of the same program, the tool refuses to
+overwrite it. Use that one; there is nothing to add.
+
 A new definition shows what agy could save. It does not show that any conversation
 contains it.
 
@@ -164,7 +181,8 @@ Before you run it, note that:
 - it skips agy's permission prompts, so tools run as you without asking. The
   temporary folders do not confine them, so use only harmless prompts;
 - it needs the sign-in file
-  `~/.gemini/antigravity-cli/antigravity-oauth-token`, and stops if there is none;
+  `~/.gemini/antigravity-cli/antigravity-oauth-token`, and stops if there is none, as
+  when agy keeps your sign-in in the macOS keychain;
 - it covers the CLI's `agy -p` mode only, not the desktop app or interactive
   actions such as `/compact`.
 
@@ -202,8 +220,12 @@ go test -race -count=1 ./...
 
 `$py` is a Python with the
 [snapshot tool's packages](../skills/agy-proto-snapshot/SKILL.md#requirements).
-`make check` also needs [golangci-lint](https://golangci-lint.run/). If you lack
+`make check` also needs [golangci-lint](https://golangci-lint.run/), built with a
+Go version at least as new as yours; 2.16.0 works with Go 1.27. If you lack
 either, run `make validate` and `make test`, and let CI do the rest.
+
+Run the two suites one after the other, because some tests depend on timing. Each
+takes about 10 minutes on four cores.
 
 Put a snapshot in its own commit. Leave `COMPATIBILITY.md` alone: the reader uses
 it to tell people which release was fully checked, so the maintainer records it

@@ -14,7 +14,7 @@ same tools used by the `agy-format-audit` skill.
 
 ## Prerequisites
 
-Use a Git checkout of this repository, Go 1.24+, Bash, Python 3, and the
+Use a Git checkout of this repository, Go 1.25+, Bash, Python 3, and the
 `sqlite3` command-line tool. Python uses only its standard library. `jq` is
 optional and improves the latest-sidecar step-count display. The shell helper
 uses Python for timestamp selection and SHA-256 hashing, so GNU `find` and

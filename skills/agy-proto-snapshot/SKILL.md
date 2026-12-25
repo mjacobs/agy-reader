@@ -55,6 +55,15 @@ A private environment that does not touch the repository:
 venv="${TMPDIR:-/tmp}/agy-proto-venv"
 uv venv --python 3.12 "$venv"
 uv pip install --python "$venv/bin/python" protobuf==7.36.2 grpcio-tools==1.84.0
+py="$venv/bin/python"
+```
+
+Without `uv`, replace its two lines with these. On Debian and Ubuntu, install
+`python3-venv` first.
+
+```sh
+python3 -m venv "$venv"
+"$venv/bin/pip" install protobuf==7.36.2 grpcio-tools==1.84.0
 ```
 
 ## Workflow

@@ -99,7 +99,7 @@ systemctl --user enable  --now agy-reader.path      # arm the trigger
 `agy-reader.service` deliberately has **no `[Install]` section** — it is started
 by `agy-reader.path`, not at boot.
 
-The build needs Go 1.24+ and Make. `go install` normally writes to `~/go/bin`,
+The build needs Go 1.25+ and Make. `go install` normally writes to `~/go/bin`,
 which differs from the supplied service's `~/.local/bin` path; either use the
 installation command above or adjust `ExecStart`. No tmux session, agent
 harness, or token-refresh service is needed. Keep agy open and follow the

@@ -8,6 +8,9 @@
 /bin/
 /dist/
 
+# Python bytecode
+__pycache__/
+
 # Test binaries and coverage
 *.test
 *.out
