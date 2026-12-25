@@ -91,15 +91,17 @@ list behind its fingerprint. Use its comparison procedure for a broad baseline
 after an upgrade. The newest paired sidecar is a spot check; an empty trace does
 not exercise the step payloads that a broad corpus covers.
 
-For a new Antigravity CLI release, use the
-[`agy-release-update` skill](../skills/agy-release-update/SKILL.md). It drives a
-live agy exercise and checks that the new reader exports the saved transcripts.
-It calls [`agy-proto-snapshot`](../skills/agy-proto-snapshot/SKILL.md) to compare
-the released schemas and [`agy-format-audit`](../skills/agy-format-audit/SKILL.md)
-to qualify and record compatibility. Run `make install-skills` to expose all
-three skills in this checkout to Claude Code and Codex. After landing, a full
-release update installs the reader locally, restores the watcher, and verifies
-the release transcripts in the live CLI store.
+To update the reader for a new agy or Antigravity desktop release, follow
+[Updating the reader for a new agy release](release-updates.md). Anyone can do
+those steps, and they end with a pull request.
+
+The [`agy-release-update` skill](../skills/agy-release-update/SKILL.md) has an
+agent do the same steps. For the maintainer, it adds the private history check,
+the compatibility record, landing and the local install. It calls
+[`agy-proto-snapshot`](../skills/agy-proto-snapshot/SKILL.md) to compare the
+released schemas and [`agy-format-audit`](../skills/agy-format-audit/SKILL.md) to
+qualify and record compatibility. Run `make install-skills` to expose all three
+skills in this checkout to Claude Code and Codex.
 
 ## Releasing
 

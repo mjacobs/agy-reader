@@ -1,16 +1,44 @@
 ---
 name: agy-release-update
-description: Update agy-reader for a new Antigravity CLI release. Drive a paired self-analysis, qualify transcript and schema changes, install the landed reader locally, restore the watcher, and verify the release transcripts live.
+description: Update agy-reader for a new Antigravity CLI or desktop release. Contributors exercise the release, fix the reader and open a pull request. The maintainer also rechecks private history, records compatibility, lands the change, installs the reader and verifies release transcripts live.
 ---
 
 # Update agy-reader for a new agy release
 
-Start with the last qualified version in `COMPATIBILITY.md` and its report in
-`docs/compatibility/`. The [1.5.18 report](../../docs/compatibility/agy-1.5.18.md)
-shows how a child that had already finished produced new data only after
-compaction. Use the current changelog to choose this release's exercise.
+The work has two parts:
+
+1. **Contributor steps**, in [Updating the reader for a new agy
+   release](../../docs/release-updates.md). Anyone can do them. They end with a
+   pull request.
+2. **Maintainer steps**, in the rest of this file. They need the maintainer's
+   private history, review tools and installed reader.
+
+Read the contributor guide in full first, in both cases. Then decide which part
+applies. The maintainer is someone who can push to `mjacobs/agy-reader`:
+
+```sh
+gh api repos/mjacobs/agy-reader --jq .permissions.push
+```
+
+- **`true`:** do both parts by default. Where they differ, this file wins.
+  Honor an explicitly narrower request.
+- **`false` or `null`:** do the contributor steps only and stop at the
+  pull request. Do not stop other processes, record compatibility, or replace an
+  installed reader. `wu`, `slam-dunk` and `squash-local-history` are the
+  maintainer's own tools, and a contributor does not need them.
+- **An error, or no `gh`:** ask the user which part applies.
+
+When a contributor has already opened a pull request for the release, start from
+its exercise, fixtures and findings. Read its whole diff, including scripts and
+tests, before you build or run it here: this machine holds private conversations
+and an agy sign-in. Check its claims again before recording them.
 
 ## Establish the baseline and start the pair
+
+Do this in place of [step 1](../../docs/release-updates.md#1-set-up) of the guide.
+Start with the last qualified version in `COMPATIBILITY.md` and its report in
+`docs/compatibility/`, and use the current changelog to choose this release's
+exercise.
 
 1. Identify the repository, target branch, current upstream, worktree status and
    any existing release issue or PR. Build a baseline reader at the unmodified
@@ -61,28 +89,21 @@ compaction. Use the current changelog to choose this release's exercise.
 
 ## Drive the agy self-analysis
 
-Prepare small, named fixtures and a distinctive marker. Adapt the following
-prompt to the release notes, then send it through the pair's interactive agy
-session. Ask for actions the installed CLI actually supports.
+Use the prompt in [step 2](../../docs/release-updates.md#2-exercise-the-release)
+of the guide, adapted to the release notes, and send it through the pair's
+interactive agy session. The
+[1.5.18 report](../../docs/compatibility/agy-1.5.18.md) shows how a child that had
+already finished produced new data only after compaction. Ask for actions the
+installed CLI actually supports.
 
-> Read the current release block in `agy changelog` and the supplied scratch
-> fixtures. Identify the changes since the previously qualified release that
-> could affect a saved conversation. Exercise [specific release behavior]
-> using [named fixtures and ordinary native tools]. Read the marker file
-> afterwards so we can check that the conversation continued. Describe which
-> tools you actually invoked, what each returned, and which changes you
-> could not exercise here. Limit this session to these fixtures and benign
-> local actions. Leave security fixes, account changes, remote operations,
-> and system configuration outside the exercise.
+Capture distinct conversation IDs and label multiple states of the same
+conversation. Verify a completed response and tool outcomes before using agy's
+write-up. Pass that report, fixture expectations and IDs to the Codex audit.
+Treat its claims as leads until the native source and reader outputs confirm them.
 
-Use a follow-up turn, a child, or an interactive action such as `/compact`
-when the release behavior needs it. Capture distinct conversation IDs and
-label multiple states of the same conversation. Verify a completed response
-and tool outcomes before using agy's write-up. Pass that report, fixture
-expectations and IDs to the Codex audit. Treat its claims as leads until
-the native source and reader outputs confirm them.
+## Recheck the release and the private history
 
-## Establish what the reader can recover
+Do these in addition to steps 3 to 6 of the guide.
 
 - Use [agy-proto-snapshot](../agy-proto-snapshot/SKILL.md) on the selected
   release binary. Verify the snapshot against the same binary, check the

@@ -93,7 +93,8 @@ clears `ANTIGRAVITY_DAEMON_URL` and `ANTIGRAVITY_CSRF_TOKEN`.
 
 Never commit files copied from a personal Antigravity store. When a new `agy`
 release adds fields, step types, or failure modes, capture them in a clean-room
-store with synthetic prompts:
+store with synthetic prompts. [Updating the reader for a new agy
+release](release-updates.md) shows where this fits in the whole update:
 
 1. Run the new `agy` release against a fresh temporary `--root` containing only
    synthetic conversations (see [Auditing an agy upgrade](format-audits.md)).

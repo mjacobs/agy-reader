@@ -353,6 +353,7 @@ Details: [Sidecar contract](docs/sidecar-contract.md) and
 | [How sync verifies a transcript](docs/verification.md) | you need to know what "verified" means |
 | [Supported formats and limits](docs/completeness.md) | checking exactly which session shapes are accepted |
 | [Running a test pair](docs/test-pair.md) | pairing one `agy` with a reader from this checkout |
+| [Updating for a new agy release](docs/release-updates.md) | a new agy release is out and you want to help support it |
 | [Development](docs/development.md) | running tests or re-verifying after an agy upgrade |
 
 ## Configuration
@@ -380,8 +381,8 @@ was verified against, and `agy-reader doctor` reports when your agy differs
 from it. Release audits going back to agy 1.2.5 are under
 [`docs/compatibility/`](docs/compatibility/), and
 [`CHANGELOG.md`](CHANGELOG.md) lists what each update added.
-[Development](docs/development.md#compatibility) describes how to re-verify
-after an upgrade.
+[Updating for a new agy release](docs/release-updates.md) has the steps that
+anyone can follow to check a new release and send a fix.
 
 ## Status
 
