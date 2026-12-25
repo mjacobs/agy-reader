@@ -21,7 +21,8 @@ func qualifyRunningCommand1411(step, generic, result protoreflect.Message) error
 	}
 	if _, timed := genericArg(generic, "NotificationTimeoutSeconds"); timed {
 		// During the 1.5.17 command's wakeup, full and ordinary RPC retained
-		// the complete running wrapper, including its background task ID.
+		// the complete running wrapper, including its background task ID. agy
+		// 1.6.4 does the same before the command moves to the background.
 		if !uncompletedNotificationTask(step, generic) {
 			return unsupported
 		}
@@ -41,10 +42,25 @@ func qualifyRunningCommand1411(step, generic, result protoreflect.Message) error
 // agy 1.5.31 did the same for bypass commands, with or without an explicit
 // IsDaemon false. That flag alone, without BypassSandbox, was not observed.
 // ACP's running task has an additional wait and resume for its approval.
+// On agy 1.6.4 a running command has no task until WaitMsBeforeAsync passes,
+// and keeps the bare allow of a PreToolUse hook before and after that. Neither
+// was observed with BypassSandbox, IsDaemon or an approval.
 func uncompletedNotificationTask(step, generic protoreflect.Message) bool {
 	args, ok := readNotificationCommandArgs(step, generic)
 	meta := tool143Get(step, "metadata").Message()
-	if !ok || (args.foreground && !args.bypass) || !notificationBackgroundTask(step) || meta.Has(meta.Descriptor().Fields().ByName("completed_at")) {
+	if !ok || (args.foreground && !args.bypass) || meta.Has(meta.Descriptor().Fields().ByName("completed_at")) {
+		return false
+	}
+	hooked := tool143Get(meta, "pre_tool_hook_results").List().Len() != 0
+	if hooked && args.bypass {
+		return false
+	}
+	if !step.Has(step.Descriptor().Fields().ByName("task_details")) {
+		return !args.bypass && statusName(step) == "CORTEX_STEP_STATUS_RUNNING" &&
+			onlyFields(step, fieldSet("type", "status", "metadata", "generic")) &&
+			historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING")
+	}
+	if !notificationBackgroundTask(step) {
 		return false
 	}
 	if onlyFields(step, fieldSet("type", "status", "metadata", "generic", "task_details")) {
@@ -53,7 +69,7 @@ func uncompletedNotificationTask(step, generic protoreflect.Message) bool {
 	// T3's ACP daemon keeps the running wrapper unchanged, including task
 	// progress and the approval it waited for. With no command result yet,
 	// the request is the source of the shell name.
-	if args.bypass || !onlyFields(step, fieldSet("type", "status", "metadata", "generic", "task_details", "permissions", "completed_interactions")) ||
+	if args.bypass || hooked || !onlyFields(step, fieldSet("type", "status", "metadata", "generic", "task_details", "permissions", "completed_interactions")) ||
 		!historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_WAITING", "CORTEX_STEP_STATUS_RUNNING") ||
 		!notificationResponseMatchesStep(step, meta) {
 		return false

@@ -49,6 +49,10 @@
   `allowed-tools`, `version`, `license` or `metadata`, or with a `>` or one-line
   description. The reader refused them. Contributed by @nabil-boutaleb-sf. See
   [`skillfrontmatter164`](docs/completeness.md#supported-representation).
+- Sync a conversation while a command runs in agy 1.6.4. The reader refused it until
+  agy moved the command to the background, often 5 or 10 seconds, and until the
+  command finished if a PreToolUse hook had allowed it. See
+  [`running164`](docs/completeness.md#supported-representation).
 
 ## v0.2.0 (2026-12-24)
 
