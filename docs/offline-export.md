@@ -90,7 +90,9 @@ be decoded, omitted executor records, and a file named for one conversation that
 holds another.
 
 Values that look like secrets are replaced with `[REDACTED]` by the rules of the
-[MCP server](../README.md#mcp-server). They work by pattern, so read a transcript
+[MCP server](../README.md#mcp-server), also in file names and store paths. A
+conversation whose id is masked opens by its real id, the start of that, or the
+masked id in quotes. The rules work by pattern, so read a transcript
 before you share it. `show` contacts no daemon and writes nothing to a store.
 Background `implicit/` records are not included.
 

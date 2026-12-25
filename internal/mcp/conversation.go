@@ -25,8 +25,8 @@ const (
 // Conversation is one conversation in one store. Unlike the server's tools,
 // which take the first store's copy, the command line sees every copy.
 type Conversation struct {
-	ID      string
-	Root    string
+	ID      string // as in the file name; pass it through Redact to show it
+	Root    string // likewise
 	Surface string
 
 	// The rest is set by Describe, with redacted text.
@@ -40,8 +40,12 @@ type Conversation struct {
 	entry entry
 }
 
-// Find returns every copy of the conversation with this id or, if there is
-// none, of those whose id starts with it; an empty id returns all. It reads no
+// Redact hides what looks like a secret in text.
+func Redact(text string) string { return redactText(text) }
+
+// Find returns every copy of the conversation with this id, given in full or as
+// Redact shows it, or, if there is none, of those whose id starts with it; an
+// empty id returns all. It reads no
 // conversation. Letter case tells copies apart only inside one store. The
 // problems name what could not be listed.
 func (s *Store) Find(id string) (found []Conversation, problems []string) {
@@ -49,7 +53,7 @@ func (s *Store) Find(id string) (found []Conversation, problems []string) {
 	for i, p := range problems {
 		problems[i] = redactText(p)
 	}
-	match := func(e entry) bool { return strings.EqualFold(e.id, id) }
+	match := func(e entry) bool { return strings.EqualFold(e.id, id) || id != "" && redactText(e.id) == id }
 	if !slices.ContainsFunc(copies, match) {
 		match = func(e entry) bool { return strings.HasPrefix(strings.ToLower(e.id), strings.ToLower(id)) }
 	}
