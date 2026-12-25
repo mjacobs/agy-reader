@@ -11,7 +11,6 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/mcp"
 )
 
@@ -138,7 +137,7 @@ func findSaved(ctx context.Context, store *mcp.Store, name string, msg io.Writer
 		if err := store.Describe(ctx, found); err != nil {
 			return mcp.Conversation{}, err
 		}
-		id, err := latestSaved(ctx, found, msg)
+		id, err := latestSaved(found, msg)
 		if err != nil {
 			return mcp.Conversation{}, err
 		}
@@ -165,19 +164,13 @@ func findSaved(ctx context.Context, store *mcp.Store, name string, msg io.Writer
 
 // latestSaved returns the id of the newest conversation the user started, given
 // the newest first.
-func latestSaved(ctx context.Context, found []mcp.Conversation, msg io.Writer) (string, error) {
+func latestSaved(found []mcp.Conversation, msg io.Writer) (string, error) {
 	for _, c := range found {
 		if c.State == mcp.StateUnreadable {
 			fmt.Fprintf(msg, "warning: skipping %s, which could not be read: %s\n", c.ID, c.Problem)
 			continue
 		}
-		// Older subagents name their parent only where readOpening looks.
-		source, sidecar := c.Files()
-		o, err := readOpening(ctx, discovery.Session{PBPath: source, SidecarPath: sidecar})
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-		if !c.Subagent && (err != nil || !o.Subagent) {
+		if !c.Subagent {
 			return c.ID, nil
 		}
 	}
