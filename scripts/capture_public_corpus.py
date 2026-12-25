@@ -110,6 +110,7 @@ SCRUB_STRING_KEYS = {
     "deviceId": "fixture-device",
     "device_id": "fixture-device",
     "sessionToken": "fixture-redacted",
+    "sessionID": "0",
     "userId": "fixture-user",
     "user_id": "fixture-user",
     "gaiaId": "fixture-gaia",
@@ -588,6 +589,10 @@ def run_live_capture(
             raw_dir.mkdir(parents=True, mode=0o700)
 
         env = build_clean_env(temp_home, agy)
+        # agy 1.6.4 looks for the "unified" sign-in files only in an SSH session.
+        # Without this placeholder it says that authentication is required.
+        if not (temp_home / ".gemini" / "antigravity-cli" / SIGN_IN_FILES[0]).exists():
+            env["SSH_CONNECTION"] = "127.0.0.1 1 127.0.0.1 22"
         seen_ids: set[str] = set()
         exercise_results: list[dict[str, Any]] = []
         id_to_slug: dict[str, str] = {}
