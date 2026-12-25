@@ -7,13 +7,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mjacobs/agy-reader/internal/completeness"
 	"github.com/mjacobs/agy-reader/internal/daemon"
+	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/session"
+	"github.com/mjacobs/agy-reader/internal/testfixture"
 	"github.com/mjacobs/agy-reader/internal/vcache"
 )
 
@@ -82,31 +85,31 @@ func TestStaleCopyWaitEndsOnChanges(t *testing.T) {
 	}
 }
 
-// Only the same early copy lengthens the wait. One with more steps is a daemon
-// catching up, and any other failure in between ends the streak.
+// Only the same early copy lengthens the wait. Another copy from the same daemon
+// means it is catching up, and any other failure in between ends the streak.
 func TestStaleCopyWaitGrowsOnlyForTheSameCopy(t *testing.T) {
 	_, s, _ := completeFixture(t)
-	copyOf := func(steps int) error {
+	copyOf := func(digest string) error {
 		return &session.CompletenessError{
-			Result:    completeness.Result{State: completeness.Incomplete, Reason: completeness.StaleDaemonCopy},
-			CopySteps: steps,
+			Result: completeness.Result{State: completeness.Incomplete, Reason: completeness.StaleDaemonCopy},
+			Copies: map[string]string{"endpoint": digest},
 		}
 	}
 	m := RefusalMemo{}
-	try := func(steps int) (time.Duration, bool) {
-		logged := m.HoldStaleCopy(s, "endpoint", copyOf(steps), m.takeMismatch(s.PBPath), false)
+	try := func(digest string) (time.Duration, bool) {
+		logged := m.HoldStaleCopy(s, "endpoint", copyOf(digest), m.takeMismatch(s.PBPath), false)
 		return m[s.PBPath].RetryAt.Sub(m[s.PBPath].TriedAt), logged
 	}
 	for i, want := range append(staleCopyDelays[:], staleCopyDelays[len(staleCopyDelays)-1]) {
-		if got, logged := try(1); got != want || logged != (i == 0) {
+		if got, logged := try("first"); got != want || logged != (i == 0) {
 			t.Fatalf("try %d waits %v (logged %v), want %v", i+1, got, logged, want)
 		}
 	}
-	if got, logged := try(2); got != mismatchRetryDelay || logged {
-		t.Fatalf("a longer copy waits %v (logged %v), want %v", got, logged, mismatchRetryDelay)
+	if got, logged := try("second"); got != mismatchRetryDelay || logged {
+		t.Fatalf("another copy waits %v (logged %v), want %v", got, logged, mismatchRetryDelay)
 	}
-	if got, _ := try(2); got != staleCopyDelays[1] {
-		t.Fatalf("the repeated longer copy waits %v, want %v", got, staleCopyDelays[1])
+	if got, _ := try("second"); got != staleCopyDelays[1] {
+		t.Fatalf("the repeated second copy waits %v, want %v", got, staleCopyDelays[1])
 	}
 	// A try that fails some other way, such as a dropped connection, records
 	// no hold.
@@ -114,7 +117,7 @@ func TestStaleCopyWaitGrowsOnlyForTheSameCopy(t *testing.T) {
 	if m.Holds(s, "endpoint") {
 		t.Fatal("a try without the early copy left it held")
 	}
-	if got, logged := try(2); got != mismatchRetryDelay || logged {
+	if got, logged := try("second"); got != mismatchRetryDelay || logged {
 		t.Fatalf("the copy after another failure waits %v (logged %v), want %v", got, logged, mismatchRetryDelay)
 	}
 	// A transcript keeps its own delay, neither shorter nor longer.
@@ -287,5 +290,93 @@ func TestReturnedDaemonEndsStaleCopyWait(t *testing.T) {
 	w.Tick()
 	if r := session.Completeness(s); r.State != completeness.Verified {
 		t.Fatalf("the returned daemon was not asked: %+v\n%s", r, logs.String())
+	}
+}
+
+const (
+	copyInput    = `{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"userResponse":"fixture"}}`
+	copyFirst    = `{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"first","thinking":"first thought"}}`
+	copyCanceled = `{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_CANCELED","plannerResponse":{"thinking":"first"}}`
+	copySecond   = `{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"second"}}`
+)
+
+func copyWith(steps ...string) []byte {
+	return []byte(`{"cascadeId":"` + completeID + `","metadata":{},"steps":[` + strings.Join(steps, ",") + `]}`)
+}
+
+// A daemon whose early copy moves on is catching up, so the wait starts again
+// at its shortest delay: also when no step was added, and when the daemon is
+// not the one the watcher asks first.
+func TestStaleCopyThatMovesOnRestartsTheWait(t *testing.T) {
+	isolateTestHome(t)
+	for _, tc := range []struct {
+		name           string
+		earlier, later []byte
+		second         bool
+	}{
+		{"canceled step finishes", copyWith(copyInput, copyCanceled), copyWith(copyInput, copyFirst), false},
+		{"second daemon gets another step", copyWith(copyInput), copyWith(copyInput, copyFirst), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			advance, now := refusalClock(t)
+			root := t.TempDir()
+			path := filepath.Join(root, "conversations", completeID+".db")
+			testfixture.Source(t, path, copyWith(copyInput, copyFirst, copySecond))
+			catching := newPayloadDaemon(t, tc.earlier)
+			first := catching
+			if tc.second {
+				first = newPayloadDaemon(t, copyWith())
+				advertiseCLIDaemon(t, root, catching.URL)
+			}
+			var logs bytes.Buffer
+			w := heldWatcher(t, root, first.URL, &logs)
+			w.UrlPinned = !tc.second
+			for i, want := range staleCopyDelays[:2] {
+				w.Tick()
+				if got := w.Held[path].RetryAt.Sub(now()); got != want {
+					t.Fatalf("try %d waits %v, want %v\n%s", i+1, got, want, logs.String())
+				}
+				advance(want)
+			}
+			catching.serve(tc.later, tc.later)
+			w.Tick()
+			if got := w.Held[path].RetryAt.Sub(now()); got != mismatchRetryDelay {
+				t.Fatalf("the wait after the copy moved on is %v, want %v\n%s", got, mismatchRetryDelay, logs.String())
+			}
+			full := copyWith(copyInput, copyFirst, copySecond)
+			catching.serve(full, full)
+			advance(mismatchRetryDelay)
+			w.Tick()
+			if _, err := os.Stat(strings.TrimSuffix(path, ".db") + ".trajectory.json"); err != nil {
+				t.Fatalf("not saved after the daemon caught up: %v\n%s", err, logs.String())
+			}
+		})
+	}
+}
+
+// Discovery can lose sight of a daemon that still runs. It is new only if it
+// stopped in between, even at the same address and with the same token.
+func TestReturningDaemonIsNewOnlyAfterItStopped(t *testing.T) {
+	advance, now := refusalClock(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	conns := []discovery.Connection{{BaseURL: "http://" + listener.Addr().String(), Token: "token"}}
+	var d daemonSightings
+	d.note(conns)
+	tried := now()
+	advance(time.Minute)
+	d.note(nil)
+	d.note(conns)
+	if d.newSince(tried) {
+		t.Fatal("a daemon that kept running counts as new")
+	}
+	_ = listener.Close()
+	d.note(nil)
+	d.note(conns)
+	if !d.newSince(tried) {
+		t.Fatal("a daemon that stopped and returned does not count as new")
 	}
 }

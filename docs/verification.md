@@ -56,8 +56,8 @@ compared for this label. Watch asks again after 30 seconds, then 2 minutes, then
 every 10 minutes, for as long as it gets the same copy, and logs it only once
 until the daemon endpoint, the source, the sidecar or the profile changes
 (agy-reader#fzpd). Any of those changes ends the wait at once, and the next
-refusal waits 30 seconds again. A retry that gets a copy with a different number
-of steps also starts again at 30 seconds. See [Watch mode](watch-mode.md) for
+refusal waits 30 seconds again. A retry that gets different steps from a daemon
+also starts again at 30 seconds. See [Watch mode](watch-mode.md) for
 what else ends a longer wait. A conversation large enough to be fetched as a transcript
 is refused earlier, when the daemon's record totals differ from the source.
 There watch fetches the daemon's own transcript at the daemon's totals,

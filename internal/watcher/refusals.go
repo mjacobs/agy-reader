@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
@@ -61,9 +63,10 @@ type HeldRefusal struct {
 	// StaleTotals are the record totals of a logged early transcript copy; a
 	// later totals refusal repeats it only with the same totals.
 	StaleTotals daemon.TranscriptTotalsError
-	// StaleSteps is the step count of an early copy served in a full response.
-	// A copy with another count is a daemon catching up, not the same copy.
-	StaleSteps int
+	// StaleCopies identifies the early copy that each daemon served in a full
+	// response (session.CompletenessError.Copies). A daemon whose copy changed
+	// is catching up, so its next copy may be the full one.
+	StaleCopies map[string]string
 	// An expired mismatch survives until its next attempt. Only the same
 	// refusal on unchanged inputs advances the delay.
 	MismatchReason  string
@@ -361,7 +364,8 @@ func retryInputs(s discovery.Session, endpoint string) HeldRefusal {
 // differed keeps captureRetryDelay. A copy from a full response waits
 // mismatchRetryDelay at first and longer, through staleCopyDelays, each time
 // the same copy is refused again with nothing changed since prev, the entry
-// taken for this try. restart begins at the first delay again.
+// taken for this try. A daemon whose copy moved on, or restart, begins at the
+// first delay again.
 //
 // Other daemons are still tried on each fetch as before. It reports whether to
 // log the refusal: only the first time for this endpoint, source, sidecar and
@@ -379,10 +383,10 @@ func (m RefusalMemo) HoldStaleCopy(s discovery.Session, endpoint string, err err
 	}
 	var refusal *session.CompletenessError
 	if errors.As(err, &refusal) {
-		held.StaleSteps = refusal.CopySteps
+		held.StaleCopies = refusal.Copies
 	}
 	held.MismatchAttempt = 1
-	if !restart && prev.StaleCopyLogged && prev.StaleSteps == held.StaleSteps && held.sameInputs(prev) {
+	if !restart && prev.StaleCopyLogged && !copyChanged(prev.StaleCopies, held.StaleCopies) && held.sameInputs(prev) {
 		held.MismatchAttempt = min(prev.MismatchAttempt+1, len(staleCopyDelays))
 	}
 	held.RetryAt = held.TriedAt.Add(staleCopyDelays[held.MismatchAttempt-1])
@@ -436,6 +440,16 @@ func staleDaemonCopy(err error) bool {
 		contentErr.Result.Reason == completeness.StaleDaemonCopy
 }
 
+// copyChanged reports whether a daemon in both tries served another copy.
+func copyChanged(prev, now map[string]string) bool {
+	for daemonURL, digest := range now {
+		if old, ok := prev[daemonURL]; ok && old != digest {
+			return true
+		}
+	}
+	return false
+}
+
 // staleCopySchedule describes for the log when HoldStaleCopy's holds expire.
 func staleCopySchedule(err error) string {
 	if errors.Is(err, daemon.ErrRecovery) {
@@ -455,12 +469,25 @@ type daemonSightings struct {
 
 type daemonSighting struct{ url, token string }
 
+// note records a discovery's result. A daemon it no longer lists is forgotten
+// once nothing listens at its address, so that one started there later is new. A
+// listening one is remembered: discovery loses sight of an agy whose token shows
+// only while it runs a command, and that agy is no new daemon when it runs the
+// next one.
 func (d *daemonSightings) note(conns []discovery.Connection) {
 	if d == nil {
 		return
 	}
+	listed := make(map[daemonSighting]bool, len(conns))
 	for _, conn := range conns {
-		key := daemonSighting{conn.BaseURL, conn.Token}
+		listed[daemonSighting{conn.BaseURL, conn.Token}] = true
+	}
+	for key := range d.seen {
+		if !listed[key] && !listening(key.url) {
+			delete(d.seen, key)
+		}
+	}
+	for key := range listed {
 		if d.seen[key] {
 			continue
 		}
@@ -470,6 +497,20 @@ func (d *daemonSightings) note(conns []discovery.Connection) {
 		d.seen[key] = true
 		d.newest = refusalNow()
 	}
+}
+
+// listening reports whether a local daemon URL accepts connections.
+func listening(daemonURL string) bool {
+	u, err := url.Parse(daemonURL)
+	if err != nil {
+		return false
+	}
+	conn, err := net.DialTimeout("tcp", u.Host, 150*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
 }
 
 // newSince reports whether a daemon was first found after t.
