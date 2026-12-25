@@ -354,6 +354,39 @@ func TestStaleCopyThatMovesOnRestartsTheWait(t *testing.T) {
 	}
 }
 
+// A second daemon that has the full record while its ordinary response still
+// lacks steps can be right at the next try, so it keeps the shortest wait. One
+// whose ordinary response differs in content does not.
+func TestSecondDaemonCatchingUpKeepsShortStaleCopyWait(t *testing.T) {
+	isolateTestHome(t)
+	for _, tc := range []struct {
+		name         string
+		presentation []byte
+		want         time.Duration
+	}{
+		{"fewer steps", earlierCopyPayload(), staleCopyDelays[0]},
+		{"other content", completePayload("wrong presentation"), staleCopyDelays[1]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			advance, now := refusalClock(t)
+			root, s, _ := completeFixture(t)
+			first := newPayloadDaemon(t, earlierCopyPayload())
+			second := newPayloadDaemon(t, completePayload("current"))
+			second.serve(completePayload("current"), tc.presentation)
+			advertiseCLIDaemon(t, root, second.URL)
+			var logs bytes.Buffer
+			w := heldWatcher(t, root, first.URL, &logs)
+			w.UrlPinned = false
+			w.Tick()
+			advance(mismatchRetryDelay)
+			w.Tick()
+			if got := w.Held[s.PBPath].RetryAt.Sub(now()); second.calls.Load() == 0 || got != tc.want {
+				t.Fatalf("the second try waits %v, want %v\n%s", got, tc.want, logs.String())
+			}
+		})
+	}
+}
+
 // Discovery can lose sight of a daemon that still runs. It is new only if it
 // stopped in between, even at the same address and with the same token.
 func TestReturningDaemonIsNewOnlyAfterItStopped(t *testing.T) {

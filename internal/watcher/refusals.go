@@ -64,8 +64,8 @@ type HeldRefusal struct {
 	// later totals refusal repeats it only with the same totals.
 	StaleTotals daemon.TranscriptTotalsError
 	// StaleCopies identifies the early copy that each daemon served in a full
-	// response (session.CompletenessError.Copies). A daemon whose copy changed
-	// is catching up, so its next copy may be the full one.
+	// response (session.CompletenessError.Copies). A daemon whose copy changed,
+	// or whose digest is empty, is catching up: its next one may be the full copy.
 	StaleCopies map[string]string
 	// An expired mismatch survives until its next attempt. Only the same
 	// refusal on unchanged inputs advances the delay.
@@ -364,7 +364,7 @@ func retryInputs(s discovery.Session, endpoint string) HeldRefusal {
 // differed keeps captureRetryDelay. A copy from a full response waits
 // mismatchRetryDelay at first and longer, through staleCopyDelays, each time
 // the same copy is refused again with nothing changed since prev, the entry
-// taken for this try. A daemon whose copy moved on, or restart, begins at the
+// taken for this try. A daemon that is catching up, or restart, begins at the
 // first delay again.
 //
 // Other daemons are still tried on each fetch as before. It reports whether to
@@ -440,10 +440,11 @@ func staleDaemonCopy(err error) bool {
 		contentErr.Result.Reason == completeness.StaleDaemonCopy
 }
 
-// copyChanged reports whether a daemon in both tries served another copy.
+// copyChanged reports whether a daemon in both tries served another copy, or one
+// answers now with a mismatch that can pass by itself.
 func copyChanged(prev, now map[string]string) bool {
 	for daemonURL, digest := range now {
-		if old, ok := prev[daemonURL]; ok && old != digest {
+		if old, ok := prev[daemonURL]; digest == "" || ok && old != digest {
 			return true
 		}
 	}

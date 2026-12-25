@@ -34,7 +34,9 @@ type CompletenessError struct {
 	SourceDigest string
 	// Copies holds a digest of the steps each daemon served, by its URL, when
 	// Result names an earlier daemon copy (completeness.StaleDaemonCopy). With
-	// FetchCandidatesContext it also covers the other daemons that served one.
+	// FetchCandidatesContext it also covers the other daemons that served one. An
+	// empty digest stands for a mismatch that can pass without the source or the
+	// daemon's steps changing, such as an ordinary response still catching up.
 	Copies map[string]string
 	// SourceDir and SourceFile record the source directory and file identity
 	// observed when the snapshot was read, so unverified capture can detect a
@@ -421,7 +423,12 @@ func FetchCandidatesContext(ctx context.Context, client *daemon.Client, root str
 		}
 		var nextContent *CompletenessError
 		if incomplete && contentErr.Copies != nil && errors.As(nextErr, &nextContent) {
-			maps.Copy(contentErr.Copies, nextContent.Copies)
+			switch {
+			case nextContent.Copies != nil:
+				maps.Copy(contentErr.Copies, nextContent.Copies)
+			case nextContent.Result.State == completeness.Incomplete && nextContent.Result.Reason != completeness.PresentationDiffers:
+				contentErr.Copies[next.BaseURL] = ""
+			}
 		}
 		// Keep the reachable-but-incomplete diagnosis: an alternative endpoint's
 		// failure must not turn a content problem into an idle/unreachable state.

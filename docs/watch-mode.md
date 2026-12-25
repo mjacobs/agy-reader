@@ -52,7 +52,8 @@ seconds have passed since the last try, when
 If a daemon that was already running replaces its early copy with the full one
 and nothing else changes, the conversation can take up to 10 minutes to sync.
 Early copies of conversations too large for a full response are still retried
-every 5 minutes.
+every 5 minutes. The wait does not grow while another daemon for the store is
+still catching up on the conversation.
 
 Only one watch process syncs a session root at a time. It holds an operating
 system lock on `<root>/.agy-reader-watch.lock` until it exits or the root leads
