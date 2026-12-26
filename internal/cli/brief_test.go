@@ -64,7 +64,7 @@ func TestBriefSample(t *testing.T) {
 	lacks(t, "sample", out, "I'll make it", "db.PingContext", "0.012s", "canceled", "after the last check")
 	contains(t, "fallback", msg, "session file is gone")
 	for _, step := range []int{1, 3, 4, 5} {
-		contains(t, "link", out, fmt.Sprintf("agy-reader show --around %d %s", step, shSample))
+		contains(t, "link", out, showStep(step, shellWord(root), shSample))
 	}
 	for _, name := range []string{"last", shSample, "2222"} {
 		again, _, err := brief(name, "--root", root)
@@ -351,7 +351,7 @@ func TestBriefQuotesStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	contains(t, "quoted root", out, `--root='`+strings.ReplaceAll(root, "'", `'\''`)+`'`)
+	contains(t, "quoted root", out, `--root '`+strings.ReplaceAll(root, "'", `'\''`)+`'`)
 }
 
 func TestBriefProposalsWithoutExecution(t *testing.T) {
@@ -505,7 +505,7 @@ func TestBriefControlCharactersInNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	lacks(t, "terminal controls", out+msg, "\x1b", "\nCheck", "store\n")
-	contains(t, "escaped link", out, `\x1b[31m\nCheck`, `store\n\'資料`)
+	contains(t, "escaped link", out, `\0033[31m\0012Check`, `store\0012'\''資料`)
 }
 
 func TestBriefTwoSavedCopies(t *testing.T) {

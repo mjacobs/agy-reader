@@ -107,6 +107,7 @@ type cachedSummary struct {
 	latest   time.Time
 	subagent bool
 	unsure   bool // subagent is false, but the evidence is damaged or missing
+	skipped  int  // steps the renderer cannot decode
 	err      error
 }
 
@@ -190,15 +191,27 @@ func (s *Store) copies() (out []entry, problems []string) {
 			}
 			path := filepath.Join(dir, id+cache.NewerSuffix)
 			info, err := os.Stat(path)
-			if err != nil || !info.Mode().IsRegular() {
+			if errors.Is(err, fs.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
 				continue
+			}
+			// Keep a newer copy we cannot stat in the normal fallback order.
+			// Otherwise its older neighbor would look current. It has no time
+			// of its own, so date the conversation by that neighbor.
+			var stamp fileStamp
+			if err != nil {
+				problems = append(problems, fmt.Sprintf("read %s: %v", path, err))
+				if i >= 0 {
+					stamp = out[i].sidecarStamp
+				}
+			} else {
+				stamp = fileStamp{mod: info.ModTime(), size: info.Size()}
 			}
 			if i < 0 {
 				i = len(out)
 				out = append(out, entry{id: id, root: root, surface: surface, blocked: blocked[id]})
 			}
 			out[i].older, out[i].sidecar = out[i].sidecar, path
-			out[i].sidecarStamp = fileStamp{mod: info.ModTime(), size: info.Size()}
+			out[i].sidecarStamp = stamp
 		}
 	}
 	return out, problems
@@ -554,12 +567,20 @@ func (doc *summaryDoc) unclear(omitted int) bool {
 }
 
 type summaryStep struct {
-	Metadata struct {
-		CreatedAt string `json:"createdAt"`
-	} `json:"metadata"`
-	UserInput struct {
-		UserResponse string `json:"userResponse"`
-	} `json:"userInput"`
+	createdAt, message string
+	unreadable         bool
+}
+
+// Check the same shape the renderer reads before search can skip a step
+// based on the query. A warning must not reveal which words a bad step held.
+func (s *summaryStep) UnmarshalJSON(data []byte) error {
+	var step daemon.Step
+	s.unreadable = !isObject(data) || json.Unmarshal(data, &step) != nil
+	s.createdAt = step.Metadata.CreatedAt
+	if step.UserInput != nil {
+		s.message = step.UserInput.UserResponse
+	}
+	return nil
 }
 
 // stepList decodes a list of steps. A field of an unexpected type costs only
@@ -608,17 +629,20 @@ func parseSummary(data []byte) (cachedSummary, error) {
 	for _, g := range doc.GeneratorMetadata {
 		for _, name := range []any{g.ChatModel.ModelDisplayName, g.ChatModel.ResponseModel, g.ChatModel.Model, g.ChatModel.Usage.Model} {
 			if text, ok := name.(string); ok && text != "" {
-				addUnique(&sum.Models, text)
+				addUnique(&sum.Models, redactText(text))
 				break
 			}
 		}
 	}
 	c.created, _ = time.Parse(time.RFC3339Nano, doc.Metadata.CreatedAt)
 	for _, step := range doc.Steps {
-		if sum.Title == "" {
-			sum.Title = title(step.UserInput.UserResponse)
+		if step.unreadable {
+			c.skipped++
 		}
-		at, err := time.Parse(time.RFC3339Nano, step.Metadata.CreatedAt)
+		if sum.Title == "" {
+			sum.Title = title(step.message)
+		}
+		at, err := time.Parse(time.RFC3339Nano, step.createdAt)
 		if err != nil {
 			continue
 		}

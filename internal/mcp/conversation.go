@@ -69,6 +69,20 @@ func (s *Store) Find(id string) (found []Conversation, problems []string) {
 	return found, problems
 }
 
+// state describes the files behind a readable listing or search hit.
+func (e entry) state(from string) string {
+	switch {
+	case e.blocked || from == "stale-sidecar":
+		return StateOlderCopy
+	case from == "offline":
+		return StateOriginal
+	case e.source == "":
+		return StateCopyOnly
+	default:
+		return StateBoth
+	}
+}
+
 // Describe fills in what a listing shows and sorts the most recently active
 // first. Like the server's listing, it reads a saved copy where there is one.
 func (s *Store) Describe(ctx context.Context, found []Conversation) error {
@@ -76,21 +90,14 @@ func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 		c := &found[i]
 		e, sum := c.entry, s.summarize(ctx, c.entry)
 		c.Title, c.Active, c.Subagent, c.Unsure = sum.summary.Title, sum.latest, sum.subagent, sum.unsure
-		switch {
-		case sum.err != nil:
+		if sum.err != nil {
 			c.State = StateUnreadable
 			c.Problem = redactText(sum.err.Error())
-		case e.blocked || sum.summary.Source == "stale-sidecar":
-			c.State = StateOlderCopy
-		case sum.summary.Source == "offline":
-			c.State = StateOriginal
-			if e.sidecar != "" {
-				c.Problem = "the saved copy " + filepath.Base(e.sidecar) + " could not be read; the session file was read instead"
-			}
-		case e.source == "":
-			c.State = StateCopyOnly
-		default:
-			c.State = StateBoth
+			return
+		}
+		c.State = e.state(sum.summary.Source)
+		if c.State == StateOriginal && e.sidecar != "" {
+			c.Problem = "the saved copy " + filepath.Base(e.sidecar) + " could not be read; the session file was read instead"
 		}
 	})
 	slices.SortStableFunc(found, func(a, b Conversation) int { return b.Active.Compare(a.Active) })

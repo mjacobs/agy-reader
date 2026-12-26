@@ -7,9 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/mjacobs/agy-reader/internal/mcp"
 )
@@ -60,7 +58,8 @@ conversation id. Values that look like secrets show as [REDACTED].
 	}
 	warnDefaultRootProblems(stderr, problems)
 	store := mcp.NewStore(paths)
-	c, err := findSaved(ctx, store, strings.TrimSpace(words[0]), stderr)
+	literal := len(argv) >= 2 && argv[len(argv)-2] == "--"
+	c, err := findSaved(ctx, store, words[0], literal, stderr)
 	if err != nil {
 		return err
 	}
@@ -75,15 +74,11 @@ conversation id. Values that look like secrets show as [REDACTED].
 	for _, warning := range b.Warnings {
 		fmt.Fprintf(stderr, "warning: %s\n", warning)
 	}
-	id := briefWord(b.SessionID)
-	if strings.HasPrefix(b.SessionID, "-") {
-		id = "-- " + id
-	}
 	for i := range b.Events {
 		e := &b.Events[i]
 		e.Text = oneLine(e.Text, 160)
 		if e.Step > 0 {
-			e.Show = fmt.Sprintf("agy-reader show --around %d %s --root=%s", e.Step, id, briefWord(root))
+			e.Show = showStep(e.Step, shellWord(root), b.SessionID)
 		}
 	}
 	if *format == "json" {
@@ -95,20 +90,6 @@ conversation id. Values that look like secrets show as [REDACTED].
 	return err
 }
 
-// briefWord quotes file names and store paths for the shell, including a
-// masked id whose square brackets would otherwise be a glob.
-func briefWord(s string) string {
-	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._/") == "" {
-		return s
-	}
-	if strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
-		// Keep the link on one line even for names containing terminal controls.
-		quoted := strconv.Quote(s)
-		return "$'" + strings.ReplaceAll(quoted[1:len(quoted)-1], "'", "\\'") + "'"
-	}
-	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
-}
-
 func briefText(b mcp.Brief) string {
 	count := func(n int, name string) string {
 		if n != 1 {
@@ -117,7 +98,7 @@ func briefText(b mcp.Brief) string {
 		return fmt.Sprintf("%d %s", n, name)
 	}
 	var out strings.Builder
-	fmt.Fprintf(&out, "Session %s · %s", briefWord(b.SessionID), count(b.Steps, "step"))
+	fmt.Fprintf(&out, "Session %s · %s", shellWord(b.SessionID), count(b.Steps, "step"))
 	if b.Duration != "" {
 		fmt.Fprintf(&out, " · %s", b.Duration)
 	}

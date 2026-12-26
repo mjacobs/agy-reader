@@ -91,7 +91,9 @@ JSON copy remains. Values that look like secrets show as [REDACTED].
 		explicitRoots := len(rootFlags) > 0 || os.Getenv("ANTIGRAVITY_CLI_ROOT") != ""
 		return listSaved(ctx, store, roots, explicitRoots, stdout, stderr)
 	}
-	c, err := findSaved(ctx, store, strings.TrimSpace(words[0]), stderr)
+	// Search puts -- before the exact id, which may itself be "last".
+	literal := len(argv) >= 2 && argv[len(argv)-2] == "--"
+	c, err := findSaved(ctx, store, words[0], literal, stderr)
 	if err != nil {
 		return err
 	}
@@ -145,8 +147,11 @@ func listSaved(ctx context.Context, store *mcp.Store, roots []string, explicitRo
 
 // findSaved returns the one copy that name means. When several fit, it shows
 // them and fails rather than choose.
-func findSaved(ctx context.Context, store *mcp.Store, name string, msg io.Writer) (mcp.Conversation, error) {
-	latest := strings.EqualFold(name, "latest") || strings.EqualFold(name, "last") // "last" as in export
+func findSaved(ctx context.Context, store *mcp.Store, name string, literal bool, msg io.Writer) (mcp.Conversation, error) {
+	if !literal {
+		name = strings.TrimSpace(name)
+	}
+	latest := !literal && (strings.EqualFold(name, "latest") || strings.EqualFold(name, "last"))
 	query := name
 	if latest {
 		query = ""
