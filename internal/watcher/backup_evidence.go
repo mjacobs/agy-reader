@@ -111,7 +111,7 @@ func hashOpenFile(ctx context.Context, src *openedFile) (sum [sha256.Size]byte, 
 }
 
 // sqliteSeesWholeWAL returns nil only if SQLite's readers already see every
-// frame that wal holds for its current generation.
+// commit that wal holds for its current generation.
 //
 // A writer commits by writing frames to the log and then publishing them in the
 // shared-memory index. If it stops between the two, the log holds a committed
@@ -177,14 +177,23 @@ func sqliteSeesWholeWAL(ctx context.Context, path string, wal *openedFile) error
 	if end > wal.info.Size() {
 		return errors.New("WAL is shorter than its index")
 	}
-	var next [walFrameHeader]byte
-	switch _, err := wal.file.ReadAt(next[:], end); {
-	case errors.Is(err, io.EOF):
-		return nil // nothing, or too little for a frame, follows
-	case err != nil:
-		return fmt.Errorf("read WAL frame: %w", err)
-	case bytes.Equal(next[8:16], salts):
-		return errors.New("WAL holds frames that its index does not")
+	// A rolled-back write can leave frames after the published ones. When SQLite
+	// rebuilds the index it stops at the first frame of an older log, and it keeps
+	// only frames up to the last one that ends a commit.
+	for ; ; end += walFrameHeader + pageSize {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var next [walFrameHeader]byte
+		switch _, err := wal.file.ReadAt(next[:], end); {
+		case errors.Is(err, io.EOF):
+			return nil // nothing, or too little for a frame, follows
+		case err != nil:
+			return fmt.Errorf("read WAL frame: %w", err)
+		case !bytes.Equal(next[8:16], salts):
+			return nil
+		case binary.BigEndian.Uint32(next[4:]) != 0:
+			return errors.New("WAL holds a commit that its index does not")
+		}
 	}
-	return nil
 }

@@ -68,7 +68,8 @@
   between retries to 30 seconds. Reported and fixed by @nabil-boutaleb-sf.
 - Watch mode could leave a conversation without a transcript when agy archived it
   while the watcher checked a private copy, although nothing in it had changed.
-  This happened when an empty database log reached `archive/` after the database.
+  This happened when an empty database log reached `archive/` after the database,
+  or when a canceled write had made the log too large for the folder of that copy.
 - Sync conversations that read a `SKILL.md` with more header fields, such as
   `allowed-tools`, `version`, `license` or `metadata`, or with a `>` or one-line
   description. The reader refused them. Contributed by @nabil-boutaleb-sf. See
