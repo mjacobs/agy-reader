@@ -1,5 +1,8 @@
 # Features in detail
 
+- **[Search saved conversations](offline-export.md#search-saved-conversations)**
+  with `agy-reader search`. Each matching step has an excerpt and a command
+  to open it in context, even when only a saved JSON copy remains.
 - **CLI connection discovery**: on Linux, matches the active `agy` process's
   HTTP listener to its explicit launch token or credentials exported to tools.
   Older daemons fall back to `cli.log`.

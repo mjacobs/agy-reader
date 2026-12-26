@@ -8,6 +8,10 @@
   else running: `export last`, the start of an id, or words from its first message
   or project folder. When several match, it lists them and exports nothing. See
   [Export by name](docs/offline-export.md#export-by-name).
+- `agy-reader search "health check"` finds steps that mention both words in
+  saved conversations, even with Antigravity closed. Each match includes a
+  snippet and a `show --around` command to read it in context. See
+  [Search saved conversations](docs/offline-export.md#search-saved-conversations).
 - `agy-reader show` lists and opens saved conversations with Antigravity closed,
   also when agy has deleted the session file and only the JSON copy remains.
   `show --list` gives each one's title, last activity, store and source state;

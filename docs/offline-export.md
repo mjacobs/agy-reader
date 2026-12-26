@@ -43,6 +43,52 @@ select the copy in the first store.
 
 Flags can come before or after the name.
 
+## Search saved conversations
+
+`agy-reader search` looks through messages, commands, output and file edits.
+It uses the [MCP server's](../README.md#mcp-server) matching and masking rules.
+All words must appear in the same step, in any order and letter case. Keep
+double quotes in the query to match a phrase. The outer single quotes in
+the second command keep the shell from removing them.
+
+```bash
+agy-reader search health check
+agy-reader search '"health check"' --workspace=shop --since=2026-01-01
+agy-reader search handler.go --limit=5 --format=json
+```
+
+Each conversation shows its title, store, [source state](#read-saved-conversations)
+and number of matching steps. Each excerpt comes with a `show --around`
+command for that step in that store. Run it from the same directory if you
+gave a relative path. If the store path itself was masked, set
+`ANTIGRAVITY_CLI_ROOT` to that store before running the command.
+
+Flags can come before or after the query. To search for a command with flags,
+put `--` before it, as in `agy-reader search -- test --verbose`.
+
+| Flag | What it selects |
+| --- | --- |
+| `--root=PATH` | A store to search. Repeat for several. The default is the same as `--list`. |
+| `--workspace=TEXT`, `--model=TEXT` | Part of a workspace path or model name, ignoring case. Both filters apply when given together. |
+| `--since=TIME` | Conversations active at or after this local date (`YYYY-MM-DD`) or RFC 3339 time. |
+| `--until=TIME` | Conversations started by the end of this local date or before this RFC 3339 time. |
+| `--limit=N` | Matching conversations per page, most recently active first. Default 10, maximum 50. |
+| `--offset=N` | Matching conversations to skip. Repeat the search with the offset printed at the end of the page. |
+| `--matches-per-session=N` | First matching steps to show in each conversation. Default 3, maximum 20. |
+| `--format=text\|json` | Text by default. JSON gives `sessions`, `warnings` when present and `next_offset` when another page is available. Each session has `matching_steps` and `matches` with a step number, snippet and `open` command. |
+
+Search reads the saved JSON copy when possible, otherwise the session file.
+When stores share an id, the first store with a session file wins, or the
+first with a copy if none has the file. Search writes no index, changes
+nothing in the stores and contacts no daemon.
+
+A search with no matches succeeds with `No matches.` or an empty `sessions`
+array. An empty query is an error. Check stderr or the JSON warnings even
+on an empty page. Unreadable conversations or steps are skipped, and an
+older copy may lack recent steps or the model you filtered by. The
+`show` command prefers the session file, so you may see newer text when
+you open a match. A failure to list a store you named exits with status 1.
+
 ## Read saved conversations
 
 `agy-reader show` prints a conversation from whatever is left of it on disk. Use
@@ -79,7 +125,8 @@ saved data is too damaged to tell, the list marks it `[subagent?]`, and `latest`
 shows that row and opens nothing. If several
 conversations fit, or two stores hold the same id, `show` lists them with their
 store paths and opens none. Give more of the id, or name the store with
-`--root=PATH`.
+`--root=PATH`. Use `show -- last` or `show -- latest` if the id itself is
+`last` or `latest`.
 
 `show` reads the session file first, whatever the list used. It falls back to
 the saved copy when that file is gone or cannot be read, and the `Source` line
