@@ -93,6 +93,8 @@ type preparedCopy struct {
 	origWAL     *os.File
 	// evidence is nil when the backup cannot be tied to exact file contents.
 	evidence *backupEvidence
+	// noEvidence says why evidence is nil.
+	noEvidence error
 	// checked is the archive as it was when its content was last accepted. Its
 	// files stay open so that no new file can take their identity.
 	checked *archivedState
@@ -163,9 +165,17 @@ func prepareCopy(ctx context.Context, config verifierConfig, source discovery.Se
 		return nil, fmt.Errorf("back up conversation: %w", err)
 	}
 	// SQLite opened the source by its path; the record is of the open files.
-	if backedUp, err := os.Stat(source.PBPath); evidenceErr == nil && err == nil && os.SameFile(backedUp, origInfo) {
+	backedUp, err := os.Stat(source.PBPath)
+	switch {
+	case evidenceErr != nil:
+		p.noEvidence = evidenceErr
+	case err != nil:
+		p.noEvidence = err
+	case !os.SameFile(backedUp, origInfo):
+		p.noEvidence = errors.New("another file took the original path during the backup")
+	default:
 		// A backup that cannot be read is refused when it is verified.
-		if evidence.snapshot, err = completeness.ReadSyncSnapshot(ctx, copySession.PBPath); err == nil {
+		if evidence.snapshot, p.noEvidence = completeness.ReadSyncSnapshot(ctx, copySession.PBPath); p.noEvidence == nil {
 			p.evidence = evidence
 		}
 	}
@@ -297,6 +307,13 @@ func (p *preparedCopy) recheckArchivedSource() error {
 	if p == nil || p.checked == nil {
 		return errors.New("archived source was not checked")
 	}
+	// Another filesystem may keep times too coarsely to show a write that came
+	// right after the copy, so compare its bytes once more.
+	if p.checked.copied != nil {
+		if err := p.matchArchivedCopy(context.Background(), p.checked); err != nil {
+			return err
+		}
+	}
 	for range 2 {
 		now, err := p.archivedState()
 		if err != nil {
@@ -311,10 +328,31 @@ func (p *preparedCopy) recheckArchivedSource() error {
 	return nil
 }
 
+// matchArchivedCopy fails, and says which proof is missing, unless the other
+// file in archive/ is an exact copy of what was backed up.
+func (p *preparedCopy) matchArchivedCopy(ctx context.Context, state *archivedState) error {
+	var err error
+	if p.evidence == nil {
+		err = fmt.Errorf("no record of the backed-up bytes: %w", p.noEvidence)
+	} else {
+		err = p.evidence.matchesCopy(ctx, state)
+	}
+	if err != nil {
+		return fmt.Errorf("archive holds a different file, not proven to be a copy of the one backed up: %w", err)
+	}
+	return nil
+}
+
 func (p *preparedCopy) readArchivedSource(ctx context.Context, state *archivedState) (*completeness.Snapshot, error) {
 	usesWAL := isWALHeader(p.origHdr) || isWALHeader(state.header) || state.left != nil || state.moved != nil || state.captured != nil
 	if usesWAL && !state.located {
 		return nil, errors.New("persisted WAL source is not in archive")
+	}
+	if state.copied != nil {
+		if err := p.matchArchivedCopy(ctx, state); err != nil {
+			return nil, err
+		}
+		return p.evidence.snapshot, nil
 	}
 	if same, err := p.evidence.matches(ctx, state); err != nil {
 		return nil, fmt.Errorf("compare archived source with its backup: %w", err)

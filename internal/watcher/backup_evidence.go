@@ -83,6 +83,48 @@ func (e *backupEvidence) matches(ctx context.Context, a *archivedState) (bool, e
 	return err == nil && sum == e.mainSum, err
 }
 
+// matchesCopy returns nil only if archive/ holds, in other files, exactly the
+// bytes that were backed up. Another file has no identity to go by, so it is
+// accepted only while everything else is as recorded: the deleted originals did
+// not change, and the log is beside the copy or there was none. A log left at the
+// original path may be older than a database that has the same bytes.
+func (e *backupEvidence) matchesCopy(ctx context.Context, a *archivedState) error {
+	switch {
+	case !sameStat(a.main.info, e.main):
+		return errors.New("the original database changed after the backup")
+	case !a.left.empty():
+		return errors.New("a write-ahead log is still at the original path")
+	case e.wal == nil && !a.captured.empty():
+		return errors.New("the original write-ahead log changed after the backup")
+	case e.wal == nil && !a.moved.empty():
+		return errors.New("the archive has a write-ahead log that was not backed up")
+	case e.wal != nil && a.moved.empty():
+		return errors.New("the write-ahead log is not in the archive")
+	}
+	check := func(name string, file *openedFile, want [sha256.Size]byte) error {
+		sum, err := hashOpenFile(ctx, file)
+		if err != nil {
+			return fmt.Errorf("read the %s: %w", name, err)
+		}
+		if sum != want {
+			return fmt.Errorf("the %s does not hold the bytes that were backed up", name)
+		}
+		return nil
+	}
+	if e.wal != nil {
+		if err := check("original write-ahead log", a.captured, e.walSum); err != nil {
+			return err
+		}
+		if err := check("archived write-ahead log", a.moved, e.walSum); err != nil {
+			return err
+		}
+	}
+	if err := check("original database", &a.main, e.mainSum); err != nil {
+		return err
+	}
+	return check("archived database", a.copied, e.mainSum)
+}
+
 func hashOpenFile(ctx context.Context, src *openedFile) (sum [sha256.Size]byte, err error) {
 	h := sha256.New()
 	buf := make([]byte, 1<<20)
