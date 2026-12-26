@@ -516,6 +516,7 @@ func TestMCPSessionStdioRedactionAndImmutability(t *testing.T) {
 	}
 
 	// Exercise search_sessions and stale freshness honesty.
+	checkCLI := searchCLIParity(t, cliRoot, ideRoot, secrets)
 	for query, wantID := range map[string]string{
 		"beacon-parent":     idParent,
 		"wal-walrus-marker": idWAL,
@@ -524,6 +525,7 @@ func TestMCPSessionStdioRedactionAndImmutability(t *testing.T) {
 	} {
 		var out mcpSearchOutput
 		c.decode("search_sessions/"+query, "search_sessions", map[string]any{"query": query, "matches_per_session": 20}, &out)
+		checkCLI(query, out)
 		found := slices.ContainsFunc(out.Sessions, func(h mcpSearchHit) bool { return h.ID == wantID })
 		if !found {
 			t.Errorf("search_sessions(%q) did not include %s: %+v", query, wantID, out.Sessions)
@@ -532,6 +534,7 @@ func TestMCPSessionStdioRedactionAndImmutability(t *testing.T) {
 
 	var staleSearch mcpSearchOutput
 	c.decode("search_sessions/stale-sidecar-marker", "search_sessions", map[string]any{"query": "stale-sidecar-marker"}, &staleSearch)
+	checkCLI("stale-sidecar-marker", staleSearch)
 	if len(staleSearch.Sessions) != 1 || staleSearch.Sessions[0].ID != idStaleReadable || staleSearch.Sessions[0].Source != "stale-sidecar" {
 		t.Errorf("stale search hit = %+v", staleSearch.Sessions)
 	}
@@ -541,6 +544,7 @@ func TestMCPSessionStdioRedactionAndImmutability(t *testing.T) {
 
 	var freshSearch mcpSearchOutput
 	c.decode("search_sessions/fresh-db-marker", "search_sessions", map[string]any{"query": "fresh-db-marker"}, &freshSearch)
+	checkCLI("fresh-db-marker", freshSearch)
 	if len(freshSearch.Sessions) != 0 {
 		t.Errorf("search_sessions read newer .db behind stale sidecar: %+v", freshSearch.Sessions)
 	}
@@ -549,6 +553,7 @@ func TestMCPSessionStdioRedactionAndImmutability(t *testing.T) {
 	for _, s := range secrets {
 		var out mcpSearchOutput
 		c.decode("search_oracle/"+s.name, "search_sessions", map[string]any{"query": s.value, "matches_per_session": 20}, &out)
+		checkCLI(s.value, out)
 		if len(out.Sessions) != 0 {
 			t.Errorf("search oracle hit for %s: returned %d session(s)", s.name, len(out.Sessions))
 		}

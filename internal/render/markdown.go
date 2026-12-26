@@ -226,10 +226,12 @@ func renderStep(buf *bytes.Buffer, num int, s daemon.Step, hasChild bool, compac
 		if s.RunCommand != nil {
 			rc := s.RunCommand
 			cmd := rc.CommandLine
-			if cmd == "" {
+			if cmd == "" && rc.ProposedCommandLine != "" {
 				cmd = rc.ProposedCommandLine
+				buf.WriteString("### Proposed Command\n")
+			} else {
+				buf.WriteString("### Command Execution\n")
 			}
-			buf.WriteString("### Command Execution\n")
 			fmt.Fprintf(buf, "**Directory:** `%s`\n", rc.Cwd)
 			fmt.Fprintf(buf, "**Command:** `%s`\n", cmd)
 			exit := "unknown"
