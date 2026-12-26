@@ -46,8 +46,10 @@ type archivedState struct {
 	// up, by inode, unless copied is set.
 	located bool
 	// copied is the file in archive/ when it is another one, as it is after a move
-	// to another filesystem. main is then the deleted original.
-	copied *openedFile
+	// to another filesystem. main is then the deleted original. copiedHeader is
+	// the start of copied, which every commit without a write-ahead log changes.
+	copied       *openedFile
+	copiedHeader [100]byte
 	// left and moved are the write-ahead logs at the original path and beside
 	// the archived database; captured is the one open since prepareCopy, which
 	// may be either of them or already unlinked. Each is nil when absent.
@@ -64,7 +66,7 @@ func (a *archivedState) unchangedSince(b *archivedState) bool {
 	same := func(x, y *openedFile) bool {
 		return x == nil && y == nil || x.isFile(y) && sameStat(x.info, y.info)
 	}
-	return a.located == b.located && a.header == b.header && sameStat(a.main.info, b.main.info) &&
+	return a.located == b.located && a.header == b.header && a.copiedHeader == b.copiedHeader && sameStat(a.main.info, b.main.info) &&
 		same(a.copied, b.copied) && same(a.left, b.left) && same(a.moved, b.moved) && same(a.captured, b.captured)
 }
 
@@ -140,6 +142,9 @@ func (p *preparedCopy) archivedState() (_ *archivedState, err error) {
 	if a.copied != nil {
 		if a.copied.info, err = a.copied.file.Stat(); err != nil {
 			return nil, fmt.Errorf("stat archived source: %w", err)
+		}
+		if _, err = a.copied.file.ReadAt(a.copiedHeader[:], 0); err != nil && !errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("read archived source header: %w", err)
 		}
 	}
 	if a.main.info, err = p.origFile.Stat(); err != nil {

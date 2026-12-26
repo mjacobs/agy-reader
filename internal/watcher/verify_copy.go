@@ -303,18 +303,23 @@ func (p *preparedCopy) sameSinceRead(ctx context.Context, before, after *archive
 // SQLite writers are not locked out, so a reply committed after the last look
 // for a log, and before the sidecar is linked into place, is still missed. That
 // leaves a few system calls, not the time to check, encode and sync.
+//
+// Another filesystem may keep times too coarsely to show a write that came right
+// after the copy. Without a write-ahead log, the database header shows it. With
+// one it need not: a reply can be moved from a new log to the database, and the
+// log deleted, between the two looks. So the bytes of a copy are compared between
+// them. Such a reply is missed only if all of that happens once its page has been
+// compared, before the second look, and within one step of the file time.
 func (p *preparedCopy) recheckArchivedSource() error {
 	if p == nil || p.checked == nil {
 		return errors.New("archived source was not checked")
 	}
-	// Another filesystem may keep times too coarsely to show a write that came
-	// right after the copy, so compare its bytes once more.
-	if p.checked.copied != nil {
-		if err := p.matchArchivedCopy(context.Background(), p.checked); err != nil {
-			return err
+	for look := range 2 {
+		if look == 1 && p.checked.copied != nil {
+			if err := p.matchArchivedCopy(context.Background(), p.checked); err != nil {
+				return err
+			}
 		}
-	}
-	for range 2 {
 		now, err := p.archivedState()
 		if err != nil {
 			return err
