@@ -53,7 +53,7 @@ func (s *Store) Find(id string) (found []Conversation, problems []string) {
 	for i, p := range problems {
 		problems[i] = redactText(p)
 	}
-	match := func(e entry) bool { return strings.EqualFold(e.id, id) || id != "" && redactText(e.id) == id }
+	match := func(e entry) bool { return id == "" || strings.EqualFold(e.id, id) || redactText(e.id) == id }
 	if !slices.ContainsFunc(copies, match) {
 		match = func(e entry) bool { return strings.HasPrefix(strings.ToLower(e.id), strings.ToLower(id)) }
 	}
@@ -61,6 +61,9 @@ func (s *Store) Find(id string) (found []Conversation, problems []string) {
 		if match(e) {
 			found = append(found, Conversation{ID: e.id, Root: e.root, Surface: string(e.surface), entry: e})
 		}
+	}
+	if id == "" { // An unnamed copy must not turn a listing into an exact lookup.
+		return found, problems
 	}
 	exact := slices.IndexFunc(found, func(c Conversation) bool { return c.ID == id })
 	if exact >= 0 && !slices.ContainsFunc(found, func(c Conversation) bool { return c.Root != found[exact].Root }) {
@@ -104,7 +107,8 @@ func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 	return err
 }
 
-// readSaved keeps original-first reads and provenance identical for show and brief.
+// readSaved selects the same transcript and reports the same fallback evidence
+// for show, brief and history. Its steps still need redaction.
 func (s *Store) readSaved(ctx context.Context, c Conversation) (t transcript, source string, warnings []string, err error) {
 	e := c.entry
 	original, saved := e, e
@@ -130,6 +134,13 @@ func (s *Store) readSaved(ctx context.Context, c Conversation) (t transcript, so
 			return transcript{}, "", nil, ctx.Err()
 		}
 		if err != nil {
+			// A file name can itself be an assignment. Mask it as a
+			// whole before it becomes part of a longer diagnostic.
+			for _, name := range []string{e.root, e.id} {
+				if masked := redactText(name); masked != name {
+					err = errors.New(strings.ReplaceAll(err.Error(), name, masked))
+				}
+			}
 			errs = append(errs, err)
 			continue
 		}
@@ -167,9 +178,10 @@ func (s *Store) readSaved(ctx context.Context, c Conversation) (t transcript, so
 	if about.id == "" && from != "offline" {
 		warn("the saved copy does not say which conversation it holds")
 	} else if about.id != "" && !strings.EqualFold(about.id, e.id) {
-		warn("the file is named for conversation %s but holds conversation %s", e.id, about.id)
+		warn("the file is named for conversation %s but holds conversation %s", redactText(e.id), redactText(about.id))
 	}
 	warnings = append(warnings, t.endingWarnings...)
+	t.summary.ID = about.id
 	return t, source, warnings, nil
 }
 
@@ -192,7 +204,7 @@ func (s *Store) Read(ctx context.Context, c Conversation, around, margin int) (t
 		first, last = max(first, around-margin), min(last, around+margin)
 	}
 	var b strings.Builder
-	b.WriteString(t.header(e.id, [2]string{"Store", e.root}, [2]string{"Source", source}))
+	b.WriteString(t.header(redactText(e.id), [2]string{"Store", redactText(e.root)}, [2]string{"Source", source}))
 	if last == 0 {
 		b.WriteString("- Steps: none\n")
 		return b.String(), warnings, nil

@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"encoding/json"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -1128,6 +1129,12 @@ func revealingField(key string, v any) bool {
 	switch t := v.(type) {
 	case map[string]any:
 		for name, child := range t {
+			if k == "workspaceuristorelativepaths" {
+				// A secrets path can span both the workspace and the file.
+				if rel, ok := child.(string); ok && secretFileRe.MatchString(filepath.Join(name, rel)) {
+					return true
+				}
+			}
 			if !withheldKeys[strings.ToLower(name)] && revealingField(name, child) {
 				return true
 			}
@@ -1163,12 +1170,29 @@ func revealingField(key string, v any) bool {
 	return false
 }
 
+// redactPaths masks a map from workspace folders to paths inside them. The keys
+// are folders, not setting names: one called design-token holds no token.
+func redactPaths(v any) any {
+	paths, ok := v.(map[string]any)
+	if !ok {
+		return redactValue(v, false)
+	}
+	out := make(map[string]any, len(paths))
+	for dir, rel := range paths {
+		out[redactText(dir)] = redactValue(rel, false)
+	}
+	return out
+}
+
 func redactValue(v any, hide bool) any {
 	switch t := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for key, child := range t {
 			switch {
+			case strings.EqualFold(key, "workspaceUrisToRelativePaths"):
+				// Like absoluteUri, these paths name the action itself.
+				out[key] = redactPaths(child)
 			case envKeyRe.MatchString(key):
 				out[redactText(key)] = blank(child, redacted)
 			case sensitiveNameRe.MatchString(key) && !isScalarFlag(child):

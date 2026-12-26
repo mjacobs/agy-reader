@@ -196,6 +196,54 @@ check with a known exit always appears, even if five later checks have no
 exit. The report gives the number of omitted items. Totals cover the entire
 available session.
 
+## Trace a file change
+
+Use `history` to find the requests and commands around recorded writes to one
+file. It reads the same stores as [show](#read-saved-conversations), with the
+same masking and warnings. It never opens the project file or contacts a daemon.
+
+```bash
+agy-reader history internal/health/handler.go
+agy-reader history --workspace=/workspace internal/health/handler.go
+agy-reader history /workspace/internal/health/handler.go --format=json
+agy-reader history --root=/backup/store internal/health/handler.go
+```
+
+`--root` selects a session store and can be repeated. `--workspace` gives the
+project directory for a relative path. Without it, an exact match under the
+current directory wins. Otherwise the path must identify one file relative to
+a workspace named by the action or conversation. If several paths fit, the
+command lists them and fails. Use an absolute path when the saved conversation
+doesn't name a workspace.
+
+Each entry shows the preceding request, the completed file action and its
+diff when available. Commands and agent replies follow in step order up to
+the next request. Copy the `agy-reader show --around` command to read that
+part of the original session. If the store path was masked, substitute the
+real path locally.
+
+- A change needs a completed code action with an edit result. Reads, mentions,
+  failed writes and steps inherited from another session don't count. A shell
+  command that writes a file leaves no such record on its own. When several
+  stores hold the same change, the first readable match supplies the entry.
+- A proposal may never have run. A refused command can still have a command
+  line. Missing exit codes stay unknown. If exit 0 conflicts with an error or
+  cancellation, the command is marked unconfirmed. Even exit 0 cannot tell you whether
+  the command tested the change, whether anyone committed it, or what the
+  file contains now.
+- Check stderr for unreadable sessions, missing steps and older copies before
+  drawing conclusions from an empty result. If a step has lost its type, it
+  could be a new request, so the reader stops linking later commands to the
+  earlier change. If no conversation could be read because of errors, the command fails.
+
+`--format=json` returns `changes`, `warnings` and `limits`. Each change has
+a one-based `step`, `sessionId`, `root` and an `open` command. A missing
+`request` is null and an unavailable `diff` is empty. For an edit a
+subagent made before any message of its own, the request is the prompt that
+started it, without a `step`. The `after` list
+distinguishes `proposal`, `unconfirmed`, `command` and `claim`. Only a recorded
+exit has an `exitCode`, including zero.
+
 ## Export a session file
 
 With `export-offline`, flags precede the path. Both formats default to stdout; Markdown is the default

@@ -22,6 +22,7 @@ type transcript struct {
 	endingWarnings []string
 	duration       time.Duration
 	olderCopy      bool
+	prompt         string // what started a subagent; not yet masked
 }
 
 func parseTranscript(data []byte) (transcript, error) {
@@ -44,6 +45,7 @@ func parseSteps(data []byte) (transcript, error) {
 	var doc struct {
 		Steps          stepList[json.RawMessage] `json:"steps"`
 		Executors      json.RawMessage           `json:"executorMetadatas"`
+		Metadata       json.RawMessage           `json:"metadata"`
 		CompactionInfo struct {
 			Indices []int `json:"compactedAtStepIndices"`
 		} `json:"compactionInfo"`
@@ -56,6 +58,13 @@ func parseSteps(data []byte) (transcript, error) {
 		return transcript{}, err
 	}
 	t := transcript{steps: doc.Steps, compacted: map[int]bool{}}
+	var meta struct {
+		SubagentSpec struct {
+			InitialPrompt string `json:"initialPrompt"`
+		} `json:"subagentSpec"`
+	}
+	_ = json.Unmarshal(doc.Metadata, &meta)
+	t.prompt = meta.SubagentSpec.InitialPrompt
 	var damaged bool
 	t.endings, damaged = render.EarlyEndings(doc.Executors, len(t.steps))
 	if damaged {
