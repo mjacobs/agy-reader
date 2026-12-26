@@ -785,6 +785,27 @@
         "rejected"
       ],
       "notes": "Invented command with a notification timeout, refused at a prompt nobody could answer"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000e71",
+      "slug": "syn-saved164",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "synthetic",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/syn-saved164/full.json",
+      "defaultFile": "cases/syn-saved164/default.json",
+      "features": [
+        "run_command",
+        "call_mcp_tool",
+        "read_file",
+        "manage_task",
+        "saved164",
+        "approved",
+        "canceled",
+        "rejected"
+      ],
+      "notes": "Invented steps in forms that earlier releases saved, most of them approved in T3 Code"
     }
   ]
 }

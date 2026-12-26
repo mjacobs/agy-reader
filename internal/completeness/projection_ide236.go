@@ -303,7 +303,7 @@ func desktopFailedRead(step, generic protoreflect.Message) (proto.Message, bool)
 		}
 		contentBytes, err := strconv.ParseUint(parts[1], 10, 64)
 		last, ok := positiveCommandDuration(parts[3])
-		if err != nil || value <= contentBytes || !ok || last < a || last > 1<<32 || (hasEnd && last != b) {
+		if err != nil || value <= contentBytes || !ok || last < a || last > 1<<32 || (hasEnd && last > b) {
 			return nil, false
 		}
 		// With no EndLine the error names the last available line, but

@@ -11,7 +11,7 @@ partial or same-step stale response.
 
 ## Supported representation
 
-Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530-rejected1530-desktop2401-sendrunning1531-skillquoted1530-sources1532-config160-reads161-retained161-config162-edits162-skillunnumbered161-media163-subagentstop163-desktop243-failedread163-headless164-failedinvoke164-rejectedread164-mediawindow164-question164-workbook164-webview164-hookallowed164-prompts164-skillfrontmatter164-running164-unknownboard164-timedprompt164` supports SQLite
+Profile `sqlite-v1-format0-agy-1.3.4-5b93565c5f04-planner50-permission2-prompt23-tools143-permission1-tools144-skill1-history2-ide225-options145-compaction146-skill146-finish147-replay147-failedread146-subagents148-media149-tools149-sendmessage149-files1411-media1410-parentmsgs1410-paths1410-denied1412-cwd1412-unrun1412-config150-skill150-frontmatter150-bgcancel150-readlines150-config152-tools153-tools154-tools155-images155-tools156-retained156-legacychoices156-runtime157-planexecute157-tools158-workflow159-schedule1510-policy1510-refs1511-tools1512-killall1512-boardpost157-features1513-config1514-snapshot1515-sandboxhosts159-uniquejson-steps1516-notificationcmd-config1517-acp1516-subagents1518-acptools1518-messages1519-edits1522-ide236-safety1523-scope1524-plans1524-skillpartial238-media1524-canceledcmd1523-invalidsummary1523-canceledread238-mcperror1523-desktopcmd238-conversion1525-checklist1525-rejected1525-approval1525-workflow1526-desktopyakm-savedshapes5rmg1xmt-clisearch1526-relativeread1530-rejected1530-desktop2401-sendrunning1531-skillquoted1530-sources1532-config160-reads161-retained161-config162-edits162-skillunnumbered161-media163-subagentstop163-desktop243-failedread163-headless164-failedinvoke164-rejectedread164-mediawindow164-question164-workbook164-webview164-hookallowed164-prompts164-skillfrontmatter164-running164-unknownboard164-timedprompt164-saved164` supports SQLite
 `user_version=1`, the seven known tables and their exact columns, contiguous
 zero-based indices, and `step_format=0`. All persisted protobuf fields and enum
 values must be known, except the declared source-only fields below.
@@ -2728,3 +2728,48 @@ the kept tool call repeats. The response shows an unrun command without either, 
 the request and the error. One headless run showed this form. The same call with
 `BypassSandbox`, `IsDaemon` or a hook answer is still refused, and so is one canceled while
 its prompt was open.
+
+`saved164` accepts steps that earlier `agy` releases saved and `agy` 1.6.4 presents. They
+came from 46 real conversations that the reader had refused, 40 of them from T3 Code. The
+tests use made-up steps with the same structure.
+
+Commands:
+
+- A command that T3 Code approved may have a `NotificationTimeoutSeconds` when it finishes
+  in the foreground. With `IsDaemon` false it must have moved to the background. The
+  response shows its wait.
+- A command that T3 Code approved, and that was canceled in the background, may have saved
+  its output and exit code -1, with or without a timeout. If it saved only its title, it may
+  have a timeout, and it may lack both a completion time and the canceled transition, as when
+  `agy` was closed while the command ran.
+- A timed command with `BypassSandbox` may have a wait of 1000 ms.
+- A timed background command canceled with its output may have one PreToolUse hook answer, a
+  bare `allow`.
+
+MCP calls that T3 Code approved:
+
+- The text of an `mcp_` call may lack the two timestamp lines. The response keeps the step
+  unchanged.
+- A `call_mcp_tool` may have been approved through the default fallback, with no
+  description in the request. Its result may be a link in place of text, and must then be
+  the step's own output file.
+
+File reads:
+
+- A read of a path alone may fail because the file is protected. The error may name another
+  file than the call, as it does for a link.
+- A read with a `ByteOffset` past the content may ask for a later end line than the error
+  names. The response shows the requested end line.
+- A read of a line range may be canceled after its prompt or before it started.
+- A completed read may have `..` in its path. The response keeps the path as it was asked for.
+
+Other steps:
+
+- `agy` refused `read_file` and `manage_task` for an extra `toolSummary`, and
+  `exit_plan_mode` as an unknown tool. The response keeps these steps unchanged.
+- A timer that ended early within a second may give its duration in tenths of a second. One
+  that fired may count its duration from the call instead of from its start.
+- `kill_all` may name any number of subagents.
+
+Every approval must be for the exact call, be answered for the same step, and store no
+permanent rule. Other error texts, histories, hook answers and arguments are still refused.

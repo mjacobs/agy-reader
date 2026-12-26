@@ -72,8 +72,9 @@ func projectDefineSubagent158(step, generic, result, payload protoreflect.Messag
 }
 
 // Modern MCP payloads are presented as native MCP_TOOL steps. Only the observed
-// completed string result and effective-grant approval are qualified. Permission
-// records stay on the same cloned step, so neither copy is silently discarded.
+// completed result, its effective-grant approval and T3 Code's approval are
+// qualified. Permission records stay on the same cloned step, so neither copy
+// is silently discarded.
 func projectMCP158(step, generic, result, payload protoreflect.Message) (proto.Message, error) {
 	unsupported := errors.New("unsupported MCP tool projection")
 	status := statusName(step)
@@ -95,7 +96,17 @@ func projectMCP158(step, generic, result, payload protoreflect.Message) (proto.M
 		return nil, err
 	}
 	m := p.ProtoReflect()
-	if !onlyFields(m, fieldSet("server_name", "tool_call", "result_string")) || !m.Has(m.Descriptor().Fields().ByName("result_string")) {
+	f := step.Descriptor().Fields()
+	hasP, hasI := step.Has(f.ByName("permissions")), step.Has(f.ByName("completed_interactions"))
+	resultField := protoreflect.Name("result_string")
+	// A long result of a call T3 Code approved is only in the output file.
+	if uri := tool143Get(m, "result_uri").String(); uri != "" && hasP && !failed {
+		if uri != tool143Get(result, "full_output_uri").String() || !ownOutput164(step, uri) {
+			return nil, unsupported
+		}
+		resultField = "result_uri"
+	}
+	if !onlyFields(m, fieldSet("server_name", "tool_call", resultField)) || !m.Has(m.Descriptor().Fields().ByName(resultField)) {
 		return nil, unsupported
 	}
 	call := tool143Get(m, "tool_call").Message()
@@ -109,8 +120,6 @@ func projectMCP158(step, generic, result, payload protoreflect.Message) (proto.M
 		!jsonArgumentEqual(json.RawMessage(args), tool143Get(call, "arguments_json").String()) {
 		return nil, unsupported
 	}
-	f := step.Descriptor().Fields()
-	hasP, hasI := step.Has(f.ByName("permissions")), step.Has(f.ByName("completed_interactions"))
 	if failed {
 		resultText := tool143Get(m, "result_string").String()
 		if hasP || hasI || !plainFailure(step) || resultText == "" ||
@@ -126,14 +135,16 @@ func projectMCP158(step, generic, result, payload protoreflect.Message) (proto.M
 		}
 		if hasP || hasI {
 			kind := permissionRecordKind{tool: "call_mcp_tool", action: "mcp", target: server + "/" + name, trigger: "TYPE_EFFECTIVE_GRANT"}
-			if !hasP || !hasI || !approvedGrant(tool143Get(step, "permissions").Message(), kind) || !completedRequest(tool143Get(step, "completed_interactions").List(), kind, true) {
+			effective := resultField == "result_string" && approvedGrant(tool143Get(step, "permissions").Message(), kind) &&
+				completedRequest(tool143Get(step, "completed_interactions").List(), kind, true)
+			if !hasP || !hasI || (!effective && !approvedFallbackMCP164(step, kind.target)) {
 				return nil, unsupported
 			}
 		}
 	}
 	out := proto.Clone(step.Interface())
 	native := tool143Native(out.ProtoReflect(), "MCP_TOOL", "mcp_tool")
-	tool143Copy(native, m, "server_name", "tool_call", "result_string")
+	tool143Copy(native, m, "server_name", "tool_call", resultField)
 	return out, nil
 }
 

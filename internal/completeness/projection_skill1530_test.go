@@ -12,7 +12,7 @@ const skillHeader1530 = "Created At: 2026-01-01T00:00:00Z\nCompleted At: 2026-01
 // Older reads were saved with two timestamp lines. agy 1.5.31 saved synthetic
 // skill reads without them, and its daemon showed the same metadata for both.
 func TestSingleLineSkill1530(t *testing.T) {
-	previous, ok := strings.CutSuffix(Profile, "-skillquoted1530-sources1532-config160-reads161-retained161-config162-edits162-skillunnumbered161-media163-subagentstop163-desktop243-failedread163-headless164-failedinvoke164-rejectedread164-mediawindow164-question164-workbook164-webview164-hookallowed164-prompts164-skillfrontmatter164-running164-unknownboard164-timedprompt164")
+	previous, ok := strings.CutSuffix(Profile, "-skillquoted1530-sources1532-config160-reads161-retained161-config162-edits162-skillunnumbered161-media163-subagentstop163-desktop243-failedread163-headless164-failedinvoke164-rejectedread164-mediawindow164-question164-workbook164-webview164-hookallowed164-prompts164-skillfrontmatter164-running164-unknownboard164-timedprompt164-saved164")
 	if !ok {
 		t.Fatal("missing skill profile change")
 	}

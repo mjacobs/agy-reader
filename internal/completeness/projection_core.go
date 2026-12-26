@@ -432,7 +432,7 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 			}
 			return nil, nil
 		}
-		if invalidOverwrite164(step) {
+		if invalidOverwrite164(step) || rejectedCall164(step, generic) {
 			return nil, nil
 		}
 		// These rejected calls retain their entire generic wrapper. They
@@ -1386,6 +1386,9 @@ func qualifyResultless(step, generic protoreflect.Message) (proto.Message, error
 	case "read_file":
 		if errorStartsWith(step, readPathError) {
 			return projectRelativeRead(step, generic)
+		}
+		if native, ok := protectedRead164(step, generic); ok {
+			return native, nil
 		}
 		return projectDeniedRead1412(step, generic)
 	case "manage_task":

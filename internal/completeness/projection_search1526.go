@@ -189,15 +189,5 @@ func searchDurationBody1526(step protoreflect.Message, text string) (string, boo
 // Both must be saved (two missing times would read as a zero-second run,
 // review rv-pqrd.1), and the completion may not come first.
 func searchRunTime1526(step protoreflect.Message) (time.Duration, bool) {
-	metadata := tool143Get(step, "metadata").Message()
-	fields := metadata.Descriptor().Fields()
-	if !metadata.Has(fields.ByName("started_at")) || !metadata.Has(fields.ByName("completed_at")) {
-		return 0, false
-	}
-	at := func(name protoreflect.Name) time.Time {
-		m := tool143Get(metadata, name).Message()
-		return time.Unix(tool143Get(m, "seconds").Int(), tool143Get(m, "nanos").Int())
-	}
-	ran := at("completed_at").Sub(at("started_at"))
-	return ran, ran >= 0
+	return timeBetween164(step, "started_at", "completed_at")
 }

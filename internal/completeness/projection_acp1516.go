@@ -121,19 +121,26 @@ func acpCommandArgs1516(step, generic protoreflect.Message, offline bool) bool {
 
 // acpCanceledCommand1516 qualifies an approved background command that was
 // later canceled: it waited for its prompt, ran, moved to the background with
-// a 10000 ms wait, and was canceled. The result keeps only render
-// information. The daemon presents it as a command without output or exit
-// code, like the other canceled background commands.
+// a 10000 ms wait or a notification timeout, and was canceled. The result keeps
+// only render information. The daemon presents it as a command without output
+// or exit code, like the other canceled background commands.
 func acpCanceledCommand1516(step, generic, result protoreflect.Message) (proto.Message, bool) {
 	f := step.Descriptor().Fields()
 	metadata := tool143Get(step, "metadata").Message()
 	md := metadata.Descriptor().Fields()
 	if genericToolName(step) != "run_command" || statusName(step) != "CORTEX_STEP_STATUS_CANCELED" ||
 		!onlyFields(step, fieldSet("type", "status", "metadata", "generic", "task_details", "permissions", "completed_interactions")) ||
-		!step.Has(f.ByName("task_details")) || !metadata.Has(md.ByName("completed_at")) ||
-		!onlyFields(result, fieldSet("step_render_info")) || !result.Has(result.Descriptor().Fields().ByName("step_render_info")) ||
-		!hookFreeBackground157(step, generic) ||
-		!historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_WAITING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_CANCELED") {
+		!step.Has(f.ByName("task_details")) ||
+		!onlyFields(result, fieldSet("step_render_info")) || !result.Has(result.Descriptor().Fields().ByName("step_render_info")) {
+		return nil, false
+	}
+	// A command that agy canceled when it loaded the conversation again has
+	// neither a completion time nor a canceled transition.
+	if metadata.Has(md.ByName("completed_at")) {
+		if !promptedHistory164(step, "CORTEX_STEP_STATUS_CANCELED") {
+			return nil, false
+		}
+	} else if !promptedHistory164(step) || !answeredHere164(step) {
 		return nil, false
 	}
 	task := tool143Get(step, "task_details").Message()
@@ -144,7 +151,15 @@ func acpCanceledCommand1516(step, generic, result protoreflect.Message) (proto.M
 	command, _ := genericArg(generic, "CommandLine")
 	wait, _ := genericArg(generic, "WaitMsBeforeAsync")
 	interactions := tool143Get(step, "completed_interactions").List()
-	if wait != "10000" || command == "" || interactions.Len() != 1 {
+	if command == "" || interactions.Len() != 1 {
+		return nil, false
+	}
+	if _, timed := genericArg(generic, "NotificationTimeoutSeconds"); timed {
+		args, ok := readNotificationCommandArgs(step, generic)
+		if !ok || args.bypass || args.foreground || !answeredHere164(step) {
+			return nil, false
+		}
+	} else if wait != "10000" || !hookFreeBackground157(step, generic) {
 		return nil, false
 	}
 	// No payload records the shell; the request names it.
@@ -173,10 +188,11 @@ func acpFailedEdit1516(step, generic, result protoreflect.Message) (proto.Messag
 
 // qualifyMCP1516 qualifies an ACP MCP call (mcp_<server>_<tool>). agy keeps
 // these generic: the presented step is the persisted wrapper, permission
-// records included. A completed call keeps its timestamped text, output URI
-// and render information; a failed one keeps only render information and an
-// error that repeats one message. Every observed call carried toolSummary,
-// and the retained tool call must repeat all arguments.
+// records included. A completed call keeps its text, output URI and render
+// information; older texts open with two timestamp lines. A failed call keeps
+// only render information and an error that repeats one message. Every observed
+// call carried toolSummary, and the retained tool call must repeat all
+// arguments.
 func qualifyMCP1516(step, generic protoreflect.Message) error {
 	unsupported := errors.New("unsupported ACP MCP call")
 	tool := genericToolName(step)
@@ -196,7 +212,8 @@ func qualifyMCP1516(step, generic protoreflect.Message) error {
 			!result.Has(rf.ByName("result")) || !result.Has(rf.ByName("step_render_info")) {
 			return unsupported
 		}
-		if _, ok := timestampedBody159(tool143Get(result, "result").String()); !ok {
+		if _, ok := timestampedBody159(tool143Get(result, "result").String()); !ok &&
+			(!answeredHere164(step) || !hookFree164(step) || !promptedHistory164(step, "CORTEX_STEP_STATUS_DONE")) {
 			return unsupported
 		}
 	case "CORTEX_STEP_STATUS_ERROR":

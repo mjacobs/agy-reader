@@ -32,12 +32,12 @@ a new `agy` release that committed fixtures cannot know about yet.
    WAL, legacy `.pb`, implicit `.pb`, source-only, unknown-field, and shadowed
    fixtures via `internal/testfixture` and replays daemon RPCs through the
    in-process Connect-RPC replay daemon. Automated mutation controls apply
-   758 RPC and SQLite mutations across 44 verified cases and require 100%
+   775 RPC and SQLite mutations across 45 verified cases and require 100%
    refusal with zero minted attestations.
 2. **Offline parity, sidecar contract, and shape floor.** Verifies that offline
    exports, Draft 2020-12 contract checks, and `shape-fingerprint` stay aligned
-   with the committed corpus (48 cases: 10 clean-room `agy 1.6.4`, 20 promoted,
-   and 18 synthetic) and pins canonical path coverage at `minCorpusShapePaths = 1732`
+   with the committed corpus (49 cases: 10 clean-room `agy 1.6.4`, 20 promoted,
+   and 19 synthetic) and pins canonical path coverage at `minCorpusShapePaths = 1732`
    so coverage regressions fail CI.
 3. **Multi-surface lifecycle and audit pipeline.** Exercises CLI, IDE, and ACP
    store discovery, `doctor`, `audit-sweep`, `audit-qualify`, and watch-mode
