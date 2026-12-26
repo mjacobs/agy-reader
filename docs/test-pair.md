@@ -24,6 +24,12 @@ written to an already archived conversation in the instant after that last look
 is missing from the sidecar. The reply stays in the archived database:
 `export-offline` shows it, and moving the conversation back updates the sidecar.
 
+If `archive/` is on another filesystem, moving the conversation there makes a new
+file. The watcher accepts it only if it holds exactly the bytes that were backed
+up, with the write-ahead log beside it if that log had any content. If the log
+arrives there only after the watcher has looked, it exports nothing. It logs what
+is missing, and moving the conversation back updates the sidecar.
+
 agy writes that log to `log/cli-pair-<time>-<random>.log` under `--root`, the
 place where agy-reader's discovery matches an agy to its store. A watcher you
 start separately, such as the systemd service, can therefore find this agy too;

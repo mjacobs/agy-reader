@@ -42,8 +42,12 @@ func (f *openedFile) isFile(other *openedFile) bool {
 type archivedState struct {
 	main   openedFile
 	header [100]byte
-	// located: archive/ holds the database that was backed up, by inode.
+	// located: archive/ holds a regular file. It is the database that was backed
+	// up, by inode, unless copied is set.
 	located bool
+	// copied is the file in archive/ when it is another one, as it is after a move
+	// to another filesystem. main is then the deleted original.
+	copied *openedFile
 	// left and moved are the write-ahead logs at the original path and beside
 	// the archived database; captured is the one open since prepareCopy, which
 	// may be either of them or already unlinked. Each is nil when absent.
@@ -51,16 +55,17 @@ type archivedState struct {
 }
 
 func (a *archivedState) close() {
+	a.copied.close()
 	a.left.close()
 	a.moved.close()
 }
 
 func (a *archivedState) unchangedSince(b *archivedState) bool {
-	sameWAL := func(x, y *openedFile) bool {
+	same := func(x, y *openedFile) bool {
 		return x == nil && y == nil || x.isFile(y) && sameStat(x.info, y.info)
 	}
 	return a.located == b.located && a.header == b.header && sameStat(a.main.info, b.main.info) &&
-		sameWAL(a.left, b.left) && sameWAL(a.moved, b.moved) && sameWAL(a.captured, b.captured)
+		same(a.copied, b.copied) && same(a.left, b.left) && same(a.moved, b.moved) && same(a.captured, b.captured)
 }
 
 // logFollowedSince reports whether the only change since b is that the log left
@@ -95,13 +100,18 @@ func (p *preparedCopy) archivedState() (_ *archivedState, err error) {
 			a.close()
 		}
 	}()
-	if a.left, err = openWAL(p.source.PBPath + "-wal"); err != nil {
+	if a.left, err = openRegular(p.source.PBPath + "-wal"); err != nil {
 		return nil, fmt.Errorf("open source WAL: %w", err)
 	}
 	archivePath := filepath.Join(filepath.Dir(filepath.Dir(p.source.PBPath)), "archive", filepath.Base(p.source.PBPath))
 	if info, statErr := os.Stat(archivePath); statErr == nil {
 		if !os.SameFile(info, p.origInfo) {
-			return nil, errors.New("archive holds a different database than the one backed up")
+			if a.copied, err = openRegular(archivePath); err != nil {
+				return nil, fmt.Errorf("open archived source: %w", err)
+			}
+			if a.copied == nil {
+				return nil, errors.New("archived source moved while it was examined")
+			}
 		}
 		link, err := os.Lstat(archivePath)
 		if err != nil {
@@ -112,7 +122,7 @@ func (p *preparedCopy) archivedState() (_ *archivedState, err error) {
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return nil, fmt.Errorf("stat archived source: %w", statErr)
 	}
-	if a.moved, err = openWAL(archivePath + "-wal"); err != nil {
+	if a.moved, err = openRegular(archivePath + "-wal"); err != nil {
 		return nil, fmt.Errorf("open archived WAL: %w", err)
 	}
 	if archivedLogHook != nil {
@@ -125,6 +135,13 @@ func (p *preparedCopy) archivedState() (_ *archivedState, err error) {
 		}
 		a.captured = &openedFile{p.origWAL, info}
 	}
+	// The databases come after the logs: a reply that was checkpointed meanwhile,
+	// and whose log is gone again, then shows here.
+	if a.copied != nil {
+		if a.copied.info, err = a.copied.file.Stat(); err != nil {
+			return nil, fmt.Errorf("stat archived source: %w", err)
+		}
+	}
 	if a.main.info, err = p.origFile.Stat(); err != nil {
 		return nil, fmt.Errorf("stat open source: %w", err)
 	}
@@ -134,8 +151,8 @@ func (p *preparedCopy) archivedState() (_ *archivedState, err error) {
 	return a, nil
 }
 
-// openWAL returns nil without an error when path does not exist.
-func openWAL(path string) (*openedFile, error) {
+// openRegular returns nil without an error when path does not exist.
+func openRegular(path string) (*openedFile, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
