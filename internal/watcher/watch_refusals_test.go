@@ -412,6 +412,102 @@ func TestRestartPromotesFirstCaptureWithUnchangedSource(t *testing.T) {
 	}
 }
 
+// A conversation the reader stops recognizing keeps its verified transcript, and
+// its later steps are saved beside it until a verified one can hold them.
+func TestRefusedUpdateIsSavedBesideVerifiedTranscriptUntilVerified(t *testing.T) {
+	root, s, db := completeFixture(t)
+	d := newPayloadDaemon(t, completePayload("current"))
+	var logs bytes.Buffer
+	heldWatcher(t, root, d.URL, &logs).Tick()
+	verified, err := os.ReadFile(s.SidecarPath)
+	if err != nil {
+		t.Fatal(err, logs.String())
+	}
+	var original []byte
+	if err := db.QueryRow("SELECT step_payload FROM steps WHERE idx=0").Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	newer := cache.NewerPath(s.SidecarPath)
+	saved := func() string {
+		data, err := os.ReadFile(newer)
+		if err != nil {
+			t.Fatal(err, logs.String())
+		}
+		if a := completeness.ReadAttestation(data); a == nil || a.State != "unverified" {
+			t.Fatal(a)
+		}
+		if now, err := os.ReadFile(s.SidecarPath); err != nil || !bytes.Equal(now, verified) {
+			t.Fatal("the verified transcript changed", err)
+		}
+		return string(data)
+	}
+	w := heldWatcher(t, root, d.URL, &logs)
+	for i, text := range []string{"current, later", "current, much later"} {
+		testfixture.Exec(t, db, "UPDATE steps SET step_payload=? WHERE idx=0", append(bytes.Clone(original), 0xf8, 0x7f, byte(i+1)))
+		payload := completePayload(text)
+		d.full.Store(&payload)
+		d.presentation.Store(&payload)
+		w.Tick()
+		if got := saved(); !strings.Contains(got, `"`+text+`"`) {
+			t.Fatalf("newer transcript lacks %q: %s\n%s", text, got, logs.String())
+		}
+		calls := d.calls.Load()
+		w.Tick()
+		if d.calls.Load() != calls {
+			t.Fatalf("unchanged refused conversation was fetched again:\n%s", logs.String())
+		}
+	}
+
+	// The conversation can be verified again, first unchanged from the verified
+	// transcript and then with new content.
+	testfixture.Exec(t, db, "UPDATE steps SET step_payload=? WHERE idx=0", original)
+	payload := completePayload("current")
+	d.full.Store(&payload)
+	d.presentation.Store(&payload)
+	w.Tick()
+	if _, err := os.Stat(newer); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("superseded transcript remains: %v\n%s", err, logs.String())
+	}
+	if got := session.Completeness(s); got.State != completeness.Verified {
+		t.Fatal(got, logs.String())
+	}
+}
+
+// Without the database, a fork's sidecar verifies against the .pb from before
+// the fork. That must not delete the saved copy of the later history.
+func TestForkWithoutDatabaseKeepsNewerTranscript(t *testing.T) {
+	root := t.TempDir()
+	pb := seedPB(t, root, "conversations", completeID, time.Now().Add(-time.Hour))
+	attestLegacyFixture(t, pb)
+	base := strings.TrimSuffix(pb, ".pb")
+	db := testfixture.Source(t, base+".db", unsupportedProjectionPayload("first"))
+	s := mkSession(completeID, base+".db", base+".trajectory.json", time.Now())
+	d := newPayloadDaemon(t, unsupportedProjectionPayload("first"))
+	var logs bytes.Buffer
+	w := heldWatcher(t, root, d.URL, &logs)
+	w.Tick()
+	newer := cache.NewerPath(s.SidecarPath)
+	if _, err := os.Stat(newer); err != nil {
+		t.Fatal(err, logs.String())
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if err := os.Remove(s.PBPath + suffix); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	w.Tick()
+	attestLegacyFixture(t, pb) // what a one-shot sync writes
+	if !strings.Contains(logs.String(), "1 up-to-date") {
+		t.Fatalf("the original file was not checked:\n%s", logs.String())
+	}
+	if _, err := os.Stat(newer); err != nil {
+		t.Fatalf("later history deleted: %v\n%s", err, logs.String())
+	}
+}
+
 func TestFailedFirstCaptureBacksOffAndRecovers(t *testing.T) {
 	root, s, _ := unsupportedProjectionFixture(t)
 	dir := filepath.Dir(s.SidecarPath)

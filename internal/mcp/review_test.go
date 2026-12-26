@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mjacobs/agy-reader/internal/cache"
 )
 
 func emptyRoot(t *testing.T) (root, dir string) {
@@ -87,6 +89,75 @@ func TestSessionFileBeatsLeftoverCopy(t *testing.T) {
 	c.decode("search_sessions", map[string]any{"query": "walrus"}, &found)
 	if len(found.Sessions) != 1 {
 		t.Errorf("found %+v", found)
+	}
+}
+
+// Once agy has deleted the session file, the unverified transcript saved beside
+// an older sidecar is the only copy of the later steps.
+func TestNewerUnverifiedTranscriptIsReadWithoutSessionFile(t *testing.T) {
+	root, dir := emptyRoot(t)
+	write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", message(1, "early words")), day(1))
+	write(t, dir, idNew+cache.NewerSuffix, session(idNew, "/w", "m", stamp(1), "", message(1, "early words"), message(2, "later words")), day(2))
+	write(t, dir, idOld+cache.NewerSuffix, session(idOld, "/w", "m", stamp(1), "", message(1, "no sidecar left")), day(1))
+	c := connect(t, root)
+	var list listOutput
+	c.decode("list_sessions", nil, &list)
+	if list.Total != 2 {
+		t.Errorf("listed %+v", list.Sessions)
+	}
+	for id, want := range map[string]string{idNew: "later words", idOld: "no sidecar left"} {
+		if text, failed := c.call("get_session", map[string]any{"session_id": id}); failed || !strings.Contains(text, want) {
+			t.Errorf("%s: got %s", id, text)
+		}
+	}
+
+	// It also stands in for a session file that cannot be read.
+	write(t, dir, idNew+".db", "not a database", day(3))
+	if text, failed := c.call("get_session", map[string]any{"session_id": idNew}); failed || !strings.Contains(text, "later words") {
+		t.Errorf("got %s", text)
+	}
+
+	// Access lost and restored must not leave the older copy in the listing.
+	newer := filepath.Join(dir, idNew+cache.NewerSuffix)
+	c = connect(t, root)
+	for _, step := range []struct {
+		mode  os.FileMode
+		steps int
+	}{{0, 1}, {0o600, 2}} {
+		if err := os.Chmod(newer, step.mode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.ReadFile(newer); err == nil && step.mode == 0 {
+			break // this process can read mode 000
+		}
+		fresh := listOutput{}
+		c.decode("list_sessions", nil, &fresh)
+		for _, s := range fresh.Sessions {
+			if s.ID == idNew && s.Steps != step.steps {
+				t.Errorf("mode %o: listed %+v", step.mode, s)
+			}
+		}
+	}
+	if err := os.Chmod(newer, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, idNew+".db")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Syncing a fork's original file gives the older transcript a later time.
+	if err := os.Chtimes(filepath.Join(dir, idNew+sidecarSuffix), day(9), day(9)); err != nil {
+		t.Fatal(err)
+	}
+	if text, _ := c.call("get_session", map[string]any{"session_id": idNew}); !strings.Contains(text, "later words") {
+		t.Errorf("got %s", text)
+	}
+
+	// A damaged newer transcript must not hide the older one.
+	write(t, dir, idNew+cache.NewerSuffix, `{"steps":[`, day(3))
+	text, failed := c.call("get_session", map[string]any{"session_id": idNew})
+	if failed || !strings.Contains(text, "early words") || !strings.Contains(text, "may miss the most recent steps") {
+		t.Errorf("got %s", text)
 	}
 }
 

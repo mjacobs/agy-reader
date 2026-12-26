@@ -104,7 +104,7 @@ func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 func (s *Store) Read(ctx context.Context, c Conversation, around, margin int) (text string, warnings []string, err error) {
 	e := c.entry
 	original, saved := e, e
-	original.sidecar, saved.source = "", ""
+	original.sidecar, original.older, saved.source = "", "", ""
 	tries := []entry{original, saved}
 	if e.blocked { // source is at best a file that the blocked one replaced
 		slices.Reverse(tries)
@@ -147,6 +147,8 @@ func (s *Store) Read(ctx context.Context, c Conversation, around, margin int) (t
 	case from != "offline":
 		source = "saved copy, " + about.evidence()
 		switch {
+		case from == "stale-sidecar" && e.source == "":
+			warn("the newest saved copy could not be read; showing an older one, which may miss the latest steps")
 		case e.source == "" && !e.blocked:
 			warn("the session file is gone; showing the saved copy, %s", about.evidence())
 		case e.stale():

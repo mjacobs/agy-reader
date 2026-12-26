@@ -46,6 +46,10 @@ It checks the following:
 - **sidecars** — SQLite and legacy encrypted `.pb` sessions are verified,
   incomplete, or unknown using native source checks, as in watch mode. Legacy
   files must authenticate and decode before their daemon responses can qualify.
+- **transcripts** — shown only when there is something to report: transcripts
+  saved unverified, newer versions saved unverified beside an older transcript
+  (`*.trajectory.unverified.json`, see the
+  [sidecar contract](sidecar-contract.md)), and files that cannot be read.
 - **watch** — On Linux, `running` means a watcher holds the exact store lock
   and its recorded polling path still reaches that store. The record lives in
   the watch process and is linked to the locked descriptor. Doctor reads the

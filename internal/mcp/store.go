@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mjacobs/agy-reader/internal/cache"
 	"github.com/mjacobs/agy-reader/internal/completeness"
 	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
@@ -47,6 +48,7 @@ type entry struct {
 
 	sidecar      string // "" when there is none
 	sidecarStamp fileStamp
+	older        string // the sidecar to read when a newer unverified one cannot be
 	source       string // .db or .pb, "" once agy has removed it
 	sourceStamp  fileStamp
 	// blocked marks an entry with a session file that exists but cannot be
@@ -147,7 +149,12 @@ func (s *Store) copies() (out []entry, problems []string) {
 		}
 		dir := filepath.Join(root, "conversations")
 		names, _ := os.ReadDir(dir) // a failure was reported above, unless the store is absent
+		var newer []string
 		for _, d := range names {
+			if id, ok := strings.CutSuffix(d.Name(), cache.NewerSuffix); ok {
+				newer = append(newer, id)
+				continue
+			}
 			id, ok := strings.CutSuffix(d.Name(), sidecarSuffix)
 			if !ok {
 				continue
@@ -167,6 +174,28 @@ func (s *Store) copies() (out []entry, problems []string) {
 				out = append(out, entry{id: id, root: root, surface: surface, blocked: blocked[id]})
 			}
 			out[i].sidecar = path
+			out[i].sidecarStamp = fileStamp{mod: info.ModTime(), size: info.Size()}
+		}
+		// An unverified transcript saved beside a sidecar holds later steps. The
+		// session file is still preferred over either where a tool reads it. Watch
+		// removes this file once the sidecar holds the same steps, so it is the
+		// newer one whatever their times say: a sync of a fork's original file
+		// stamps the sidecar with the time of the sync.
+		for _, id := range newer {
+			i, found := byID[id]
+			if !found {
+				i = slices.IndexFunc(out, func(e entry) bool { return e.root == root && e.id == id })
+			}
+			path := filepath.Join(dir, id+cache.NewerSuffix)
+			info, err := os.Stat(path)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			if i < 0 {
+				i = len(out)
+				out = append(out, entry{id: id, root: root, surface: surface, blocked: blocked[id]})
+			}
+			out[i].older, out[i].sidecar = out[i].sidecar, path
 			out[i].sidecarStamp = fileStamp{mod: info.ModTime(), size: info.Size()}
 		}
 	}
@@ -281,6 +310,15 @@ func (s *Store) load(ctx context.Context, e entry, latest bool, parse func([]byt
 		}
 		errs = append(errs, err)
 	}
+	if e.older != "" {
+		if info, err := os.Stat(e.older); err == nil {
+			e.sidecar, e.sidecarStamp = e.older, fileStamp{mod: info.ModTime(), size: info.Size()}
+			if err = sidecar(); err == nil {
+				return "stale-sidecar", nil
+			}
+			errs = append(errs, err)
+		}
+	}
 	return "", errors.Join(errs...)
 }
 
@@ -374,7 +412,15 @@ func (s *Store) summarize(ctx context.Context, e entry) cachedSummary {
 	c.err = err
 	c.complete(e, from)
 	// Repairing a file's permissions does not change its stamp.
-	if ctx.Err() == nil && !errors.Is(err, fs.ErrPermission) {
+	// Nor does it when an older copy was read in the meantime.
+	fellBack := false
+	if e.older != "" {
+		f, openErr := os.Open(e.sidecar)
+		if fellBack = openErr != nil; !fellBack {
+			_ = f.Close()
+		}
+	}
+	if ctx.Err() == nil && !errors.Is(err, fs.ErrPermission) && !fellBack {
 		s.mu.Lock()
 		s.summaries[e.key()] = c
 		s.mu.Unlock()

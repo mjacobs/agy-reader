@@ -882,16 +882,16 @@ func (f *lockedFolder) subdirFor(path string) (*os.Root, string, error) {
 	return sub, filepath.Base(rel), nil
 }
 
-func (f *lockedFolder) exists(sidecarPath string) bool {
+// removeNewer deletes the unverified transcript beside a sidecar verified
+// against a source last changed at source.
+func (f *lockedFolder) removeNewer(sidecarPath string, source time.Time) {
 	if f == nil {
-		return cache.Exists(sidecarPath)
+		cache.RemoveNewer(sidecarPath, source)
+		return
 	}
-	sub, name, err := f.subdirFor(sidecarPath)
-	if err != nil {
-		return false
+	if sub, name, err := f.subdirFor(sidecarPath); err == nil {
+		cache.RemoveNewerIn(sub, name, source)
 	}
-	_, err = sub.Stat(name)
-	return err == nil
 }
 
 func (f *lockedFolder) statSize(sidecarPath string) int64 {
@@ -1983,7 +1983,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		answer := dv.answer
 		captureFailed := false
 		var refusal *session.CompletenessError
-		if errors.As(err, &refusal) && refusal.CaptureID != "" && !locked.exists(dv.s.SidecarPath) {
+		if errors.As(err, &refusal) && refusal.CaptureID != "" {
 			err = captureRefusalLocked(ctx, &dv.client, dv.s, refusal, locked, logger)
 			captureFailed = !errors.Is(err, refusal)
 			if !daemon.Served(answer) {
@@ -2079,6 +2079,9 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 				skipped++
 				continue
 			case vcache.CheckFresh:
+				// The conversation can return to the state its sidecar holds,
+				// for example when agy rewinds it.
+				locked.removeNewer(s.SidecarPath, s.ModTime)
 				upToDate++
 				continue
 			}
@@ -2159,7 +2162,7 @@ func watchTickCachedPolicy(ctx context.Context, client *daemon.Client, root stri
 		}
 		captureFailed := false
 		var refusal *session.CompletenessError
-		if errors.As(err, &refusal) && refusal.CaptureID != "" && !locked.exists(s.SidecarPath) {
+		if errors.As(err, &refusal) && refusal.CaptureID != "" {
 			err = captureRefusalLocked(ctx, client, s, refusal, locked, logger)
 			captureFailed = !errors.Is(err, refusal)
 			if !daemon.Served(answer) {
