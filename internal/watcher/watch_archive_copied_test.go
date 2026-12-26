@@ -1,6 +1,7 @@
 package watcher
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -226,7 +227,7 @@ func TestReplyInArchivedCopyDuringCheckIsNotExported(t *testing.T) {
 		for _, change := range []string{"none", "reply", "reply, then closed", "bytes only"} {
 			for look := 1; look <= 4; look++ {
 				inLog := change == "reply" && tc.name != "rollback journal"
-				if look == 4 && inLog || look > 2 && change == "bytes only" {
+				if look == 4 && (inLog || change == "bytes only") {
 					continue // after the last look for a log, or the last read of the bytes
 				}
 				t.Run(fmt.Sprintf("%s/%s/look %d", tc.name, change, look), func(t *testing.T) {
@@ -264,6 +265,61 @@ func TestReplyInArchivedCopyDuringCheckIsNotExported(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+// agy-reader#rt15. A filesystem with coarse times can show the same time after a
+// reply, and a short reply need not change the size.
+func TestReplyThatFileTimesHideIsNotExported(t *testing.T) {
+	for _, tc := range []struct {
+		name, setup string
+		header      bool // whether a commit shows in the database header
+		looks       int  // the last look that a reply comes before
+	}{
+		{"rollback journal", "PRAGMA journal_mode=DELETE", true, 4},
+		// Look 4 is the last one for a log, and this reply arrives through one.
+		{"closed WAL", "PRAGMA journal_mode=WAL", false, 3},
+	} {
+		for look := 1; look <= tc.looks; look++ {
+			t.Run(fmt.Sprintf("%s/look %d", tc.name, look), func(t *testing.T) {
+				f := newArchiveFixture(t)
+				testfixture.Exec(t, f.db, tc.setup)
+				if err := f.db.Close(); err != nil {
+					t.Fatal(err)
+				}
+				f.age(t)
+				_, export := f.backedUp(t)
+				f.copyAway(t, "")
+				for _, suffix := range []string{"-wal", "-shm"} { // empty, from the backup
+					_ = os.Remove(f.s.PBPath + suffix)
+				}
+				looks := onLogLook(t, look, func() {
+					before, beforeErr := os.ReadFile(f.archived)
+					info, statErr := os.Stat(f.archived)
+					if err := errors.Join(beforeErr, statErr); err != nil {
+						t.Error(err)
+						return
+					}
+					db := reopen(t, f.archived)
+					addReply(t, db)
+					if err := errors.Join(db.Close(), os.Chtimes(f.archived, info.ModTime(), info.ModTime())); err != nil {
+						t.Error(err)
+					}
+					after, err := os.ReadFile(f.archived)
+					if err != nil || len(after) != len(before) || bytes.Equal(after, before) || fileSize(f.archived+"-wal") != -1 {
+						t.Errorf("the reply is not hidden in the database (err %v): %d bytes, then %d", err, len(before), len(after))
+						return
+					}
+					if changed := !bytes.Equal(after[:100], before[:100]); changed != tc.header {
+						t.Errorf("header changed: %v, want %v", changed, tc.header)
+					}
+				})
+				f.requireRefused(t, export)
+				if *looks < look {
+					t.Fatalf("the check looked %d times, want at least %d", *looks, look)
+				}
+			})
 		}
 	}
 }
