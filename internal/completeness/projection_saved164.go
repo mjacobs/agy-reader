@@ -183,9 +183,10 @@ func timeBetween164(step protoreflect.Message, from, to protoreflect.Name) (time
 
 // requestedParentSegments164 reports whether path is the one the call asked for
 // and would be a verbatimURIPath but for its ".." segments. The daemon leaves
-// them in the file URI of a completed read.
+// them in the file URI of a completed read. The read seen needed no approval.
 func requestedParentSegments164(step, generic protoreflect.Message, path string) bool {
-	if requested, _ := genericArg(generic, "Path"); requested != path || !argumentsPresented(generic, step) {
+	if requested, _ := genericArg(generic, "Path"); requested != path || !argumentsPresented(generic, step) ||
+		!onlyFields(step, fieldSet("type", "status", "metadata", "generic")) {
 		return false
 	}
 	segments := strings.Split(path, "/")
