@@ -21,6 +21,10 @@
 - `agy-reader brief latest` summarizes a saved conversation offline. It shows
   recorded check results, flags later edits and gives a command to open each
   step. See [Session brief](docs/offline-export.md#session-brief).
+- `agy-reader history FILE` traces a recorded file change back to the request,
+  shows the diff and the commands that followed, and separates the agent's
+  claims from recorded exit codes. Each entry opens offline with `show --around`.
+  See [Trace a file change](docs/offline-export.md#trace-a-file-change).
 - `--list` shows each conversation's project folder and first message when it
   writes to a terminal. Piped output keeps its format; `--titles` adds the two
   columns there, and `--titles=false` turns them off.
