@@ -200,6 +200,7 @@ func TestApprovedMCP164(t *testing.T) {
 		require1216(t, snapshot1216(t, raw), raw, replace1216(t, raw, `{\"found\":1}`, `{\"found\":2}`), Incomplete)
 		for _, change := range [][2]string{
 			{`"result":"{\"found\":1}",`, ``},
+			{`"fullOutputUri":"file:///fixture/output.txt",`, ``},
 			{`"stepIndex":3,"trajectoryId":"fixture-run"}}`, `"stepIndex":4,"trajectoryId":"fixture-run"}}`},
 			{`{"updatedStatus":"CORTEX_STEP_STATUS_WAITING"},`, ``},
 			{`"toolSource":`, `"preToolHookResults":[{"decision":"deny","reason":"blocked"}],"toolSource":`},
@@ -298,6 +299,11 @@ func TestReadShapes164(t *testing.T) {
 	raw, shown = verify164(t, step, "VIEW_FILE", "viewFile", map[string]any{"absolutePathUri": "file://" + dots, "endLine": 2, "numLines": 3, "numBytes": 13,
 		"lineRangeBytes": 13, "content": "one\ntwo\nthree"})
 	require1216(t, snapshot1216(t, raw), raw, replace1216(t, shown, dots, "/fixture/notes.md"), Incomplete)
+	resource := grant164(step, "read_file", dots)
+	prompt164(step, map[string]any{"resource": resource, "actionDescription": "Analyzing notes.md", "triggerSource": map[string]string{"type": "TYPE_DEFAULT_FALLBACK"}}, map[string]any{"allow": true})
+	approved := desktopTrajectory236(t, step)
+	require1216(t, snapshot1216(t, approved), approved, desktopPresentation236(t, step, "VIEW_FILE", "viewFile", map[string]any{"absolutePathUri": "file://" + dots,
+		"endLine": 2, "numLines": 3, "numBytes": 13, "lineRangeBytes": 13, "content": "one\ntwo\nthree"}), Unknown)
 	bad = replace1216(t, raw, `"path":"`+dots, `"path":"/fixture/../notes.md`)
 	require1216(t, snapshot1216(t, bad), bad, shown, Unknown)
 }

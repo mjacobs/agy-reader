@@ -213,7 +213,7 @@ func qualifyMCP1516(step, generic protoreflect.Message) error {
 			return unsupported
 		}
 		if _, ok := timestampedBody159(tool143Get(result, "result").String()); !ok &&
-			(!answeredHere164(step) || !hookFree164(step) || !promptedHistory164(step, "CORTEX_STEP_STATUS_DONE")) {
+			(!result.Has(rf.ByName("full_output_uri")) || !answeredHere164(step) || !hookFree164(step) || !promptedHistory164(step, "CORTEX_STEP_STATUS_DONE")) {
 			return unsupported
 		}
 	case "CORTEX_STEP_STATUS_ERROR":
