@@ -73,9 +73,9 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 			notificationWait = canceledWait
 		} else if acpApproval {
 			allowed = acpCommandArgs1516(step, generic, offline)
-			// A timed ACP background command retains the wait and the completed
+			// A timed ACP command retains the wait and the completed
 			// approval exchange in its ordinary response, as in strict mode.
-			if !allowed && step.Has(f.ByName("task_details")) {
+			if !allowed {
 				notificationWait, allowed = notificationCommandWait(step, generic, true)
 			}
 		} else if conversationApproval {
@@ -171,7 +171,7 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 		empty := start == 0 && end == 0 && tool143Get(p, "file_num_lines").Uint() == 0 &&
 			tool143Get(p, "file_num_bytes").Uint() == 0 && tool143Get(p, "line_range_bytes").Uint() == 0 &&
 			emptyRead156(tool143Get(result, "result").String())
-		if !verbatimURIPath(path) || (!empty && (start < 1 || end < start)) {
+		if (!verbatimURIPath(path) && !requestedParentSegments164(step, generic, path)) || (!empty && (start < 1 || end < start)) {
 			return nil, unsupported
 		}
 		v := tool143Native(m, "VIEW_FILE", "view_file")
@@ -369,7 +369,7 @@ func qualifiedTimer1510(step, generic, result, payload protoreflect.Message) boo
 	// Timers saved since December 2026 open their result with the time they
 	// ran. A fired timer's result holds nothing else.
 	text := tool143Get(result, "result").String()
-	body, measured := savedDurationBody2401(step, text)
+	body, measured := timerDurationBody164(step, text, tool143Get(payload, "outcome").String())
 	if measured {
 		text = body
 	}
@@ -647,13 +647,22 @@ func tool143Native(m protoreflect.Message, kind protoreflect.Name, field protore
 // readNotificationCommandArgs), while non-notification forms require non-empty.
 func canceledCommandPayloadWait(step, generic, payload protoreflect.Message) (uint64, bool) {
 	if genericToolName(step) != "run_command" || statusName(step) != "CORTEX_STEP_STATUS_CANCELED" ||
-		!onlyFields(step, fieldSet("type", "status", "metadata", "generic", "task_details")) ||
-		!historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN") ||
-		!historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_CANCELED") {
+		!historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN") {
+		return 0, false
+	}
+	background := step.Has(step.Descriptor().Fields().ByName("task_details"))
+	if onlyFields(step, fieldSet("type", "status", "metadata", "generic", "task_details")) {
+		if !historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_CANCELED") {
+			return 0, false
+		}
+	} else if !onlyFields(step, fieldSet("type", "status", "metadata", "generic", "task_details", "permissions", "completed_interactions")) ||
+		!hookFree164(step) || !approvedCanceledCommand164(step, generic, payload) {
 		return 0, false
 	}
 	meta := tool143Get(step, "metadata").Message()
-	if tool143Get(meta, "pre_tool_hook_results").List().Len() != 0 ||
+	_, notified := genericArg(generic, "NotificationTimeoutSeconds")
+	// A hook that only allowed the command was seen on a timed background one.
+	if (!hookFree164(step) && (!notified || !background || !onlyAllowHookResult(step))) ||
 		!meta.Has(meta.Descriptor().Fields().ByName("completed_at")) {
 		return 0, false
 	}

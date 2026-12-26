@@ -65,7 +65,8 @@ func notificationCommandWait(step, generic protoreflect.Message, approved bool) 
 	// An explicit IsDaemon false qualifies only once the command finishes:
 	// beside BypassSandbox, as on the uncompleted task, or without an approval,
 	// in the background from agy 1.5.32 and in the foreground from agy 1.6.4.
-	if args.foreground && (status != "CORTEX_STEP_STATUS_DONE" || !args.bypass && approved) {
+	// T3 Code also approved ones that moved to the background.
+	if args.foreground && (status != "CORTEX_STEP_STATUS_DONE" || !args.bypass && approved && (!background || !answeredHere164(step))) {
 		return 0, false
 	}
 	const pending = "CORTEX_STEP_STATUS_PENDING"
@@ -96,8 +97,8 @@ func notificationCommandWait(step, generic protoreflect.Message, approved bool) 
 		return 0, false
 	}
 	// Foreground and background commands present the wait they asked for.
-	// Bypass commands were observed with 500, 5000 and 10000 ms.
-	if args.bypass && args.wait != 500 && args.wait != 5000 && args.wait != 10000 {
+	// Bypass commands were observed with 500, 1000, 5000 and 10000 ms.
+	if args.bypass && args.wait != 500 && args.wait != 1000 && args.wait != 5000 && args.wait != 10000 {
 		return 0, false
 	}
 	return args.wait, true

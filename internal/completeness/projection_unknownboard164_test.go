@@ -124,7 +124,7 @@ func TestUnknownBoard164Refusals(t *testing.T) {
 }
 
 func TestUnknownBoard164Profile(t *testing.T) {
-	previous, ok := strings.CutSuffix(Profile, "-unknownboard164-timedprompt164")
+	previous, ok := strings.CutSuffix(Profile, "-unknownboard164-timedprompt164-saved164")
 	if !ok || !strings.HasSuffix(previous, "-running164") {
 		t.Fatal("missing unknown board tool profile change")
 	}

@@ -99,6 +99,12 @@
   notification timeout, because nobody could answer the permission prompt. That
   one step blocked the whole conversation. See
   [`timedprompt164`](docs/completeness.md#supported-representation).
+- Verify more conversations that earlier agy versions saved, most of them in T3 Code.
+  One step in a form the reader did not know kept the whole conversation
+  unverified. It now knows approved commands with a notification timeout, more
+  canceled commands, approved MCP calls without timestamps, reads of protected
+  files, and some rejected or canceled calls. See
+  [`saved164`](docs/completeness.md#supported-representation).
 
 ## v0.2.0 (2026-12-24)
 

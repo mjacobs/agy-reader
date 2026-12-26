@@ -63,6 +63,9 @@ func hookFreeBackground157(step, generic protoreflect.Message) bool {
 // default response shows only the requested path, retaining status/metadata.
 func projectCanceledRead157(step, generic protoreflect.Message) (proto.Message, error) {
 	unsupported := errors.New("unsupported canceled read_file")
+	if native, ok := canceledLineRead164(step, generic); ok {
+		return native, nil
+	}
 	metadata := tool143Get(step, "metadata").Message()
 	path, hasPath := genericArg(generic, "Path")
 	hooks := tool143Get(metadata, "pre_tool_hook_results").List()

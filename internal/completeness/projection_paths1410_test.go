@@ -43,6 +43,7 @@ func TestPaths1410Qualified(t *testing.T) {
 		"failed read unicode and spaces": {paths1410FailedReadRaw, paths1410FailedReadShown},
 		"failed edit unicode and spaces": {failedEditRaw, failedEditShownDoc},
 		"image read unicode and spaces":  {imgRaw, imgShown},
+		"read above a folder":            {strings.ReplaceAll(paths1410ReadRaw, "/docs/", "/docs/../"), strings.ReplaceAll(paths1410ReadShown, "/docs/", "/docs/../")},
 		"read # % ? and decomposed":      {punct(paths1410ReadRaw), punct(paths1410ReadShown)},
 		"edit # % ? and decomposed":      {punct(paths1410EditRaw), punct(paths1410EditShown)},
 		"failed read # % ? decomposed":   {punct(paths1410FailedReadRaw), punct(paths1410FailedReadShown)},
@@ -64,7 +65,9 @@ func TestPaths1410RefusesInvalidPaths(t *testing.T) {
 		name, badPath string
 	}{
 		{"relative path", `docs/Project Notes.md`},
-		{"unclean dotdot", `/fixture/docs/../Project Notes.md`},
+		{"dot segment", `/fixture/docs/./Project Notes.md`},
+		{"double slash", `/fixture/docs//Project Notes.md`},
+		{"double slash beside dotdot", `/fixture/docs/..//Project Notes.md`},
 		{"newline control", `/fixture/docs/Project\nNotes.md`},
 		{"del control", `/fixture/docs/Project\u007fNotes.md`},
 	} {
