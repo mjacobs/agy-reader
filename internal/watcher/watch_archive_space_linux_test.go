@@ -47,14 +47,22 @@ func TestArchiveWithLogLargerThanWorkFolder(t *testing.T) {
 	t.Cleanup(func() { _ = unix.Unmount(work, unix.MNT_DETACH) })
 	for _, tc := range []struct {
 		name   string
-		change string // after the backup
-	}{{"unchanged", ""}, {"changed", "PRAGMA application_id=-1"}} {
+		before string // the backup
+		change string // after it
+	}{
+		{"unchanged", "", ""},
+		{"rolled-back write", spill + "; ROLLBACK", ""}, // agy-reader#r8zs
+		{"changed", "", "PRAGMA application_id=-1"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newArchiveFixture(t)
 			f.workDir = work
 			testfixture.Exec(t, f.db, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA synchronous=OFF")
 			for i := range 600 {
 				testfixture.Exec(t, f.db, fmt.Sprintf("PRAGMA application_id=%d", i+1))
+			}
+			if tc.before != "" {
+				testfixture.Exec(t, f.db, tc.before)
 			}
 			f.age(t)
 			wal := fileSize(f.s.PBPath + "-wal")

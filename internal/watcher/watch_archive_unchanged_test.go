@@ -3,6 +3,7 @@ package watcher
 import (
 	"bytes"
 	"database/sql"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,6 +12,28 @@ import (
 )
 
 const quietWAL = "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA application_id=1"
+
+// spill writes changes to the log before the open transaction ends, because they
+// do not fit in the page cache.
+const spill = `PRAGMA cache_size=5; BEGIN;
+	WITH RECURSIVE n(i) AS (SELECT 1000 UNION ALL SELECT i+1 FROM n WHERE i<1199)
+	INSERT INTO battle_mode_infos(idx, data) SELECT i, zeroblob(1024) FROM n`
+
+// walFrames returns, for each frame of the log after offset, whether it belongs
+// to the log's current generation and whether it is the last of a commit.
+func walFrames(t *testing.T, path string, offset int64) (current, commit []bool) {
+	t.Helper()
+	log, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := 24 + int64(binary.BigEndian.Uint32(log[8:]))
+	for ; offset+size <= int64(len(log)); offset += size {
+		current = append(current, bytes.Equal(log[offset+8:offset+16], log[16:24]))
+		commit = append(commit, binary.BigEndian.Uint32(log[offset+4:]) != 0)
+	}
+	return current, commit
+}
 
 // denyScratch keeps the check from making another copy of the archived files.
 func denyScratch(t *testing.T, prepared *preparedCopy) {
@@ -39,6 +62,8 @@ func TestUnchangedArchiveNeedsNoSecondCopy(t *testing.T) {
 		{"empty log", quietWAL + "; PRAGMA wal_checkpoint(TRUNCATE)", false, []string{"", "-wal", "-shm"}},
 		{"closed without a log", quietWAL, true, []string{""}},
 		{"rollback journal", "PRAGMA journal_mode=DELETE", false, []string{""}},
+		// agy-reader#r8zs. The log ends in frames that no commit made valid.
+		{"rolled-back write in the log", quietWAL + "; " + spill + "; ROLLBACK", false, []string{"", "-wal", "-shm"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newArchiveFixture(t)
@@ -187,6 +212,49 @@ func TestReplyMissingFromWALIndexIsNotExported(t *testing.T) {
 			denyScratch(t, prepared)
 			f.requireExported(t, export)
 		}
+	}
+}
+
+// The same when the unpublished commit does not start at its last frame, so that
+// the frame after the published ones looks like one of a rolled-back write.
+func TestLongReplyMissingFromWALIndexIsNotExported(t *testing.T) {
+	for _, end := range []string{"COMMIT", "ROLLBACK"} {
+		t.Run(end, func(t *testing.T) {
+			f := newArchiveFixture(t)
+			testfixture.Exec(t, f.db, quietWAL)
+			published := fileSize(f.s.PBPath + "-wal")
+			shm, err := os.OpenFile(f.s.PBPath+"-shm", os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { shm.Close() })
+			var index [96]byte
+			if _, err := shm.ReadAt(index[:], 0); err != nil {
+				t.Fatal(err)
+			}
+			testfixture.Exec(t, f.db, spill)
+			addReply(t, f.db)
+			testfixture.Exec(t, f.db, "DELETE FROM battle_mode_infos WHERE idx>=1000; "+end)
+			if _, err := shm.WriteAt(index[:], 0); err != nil {
+				t.Fatal(err)
+			}
+			current, commit := walFrames(t, f.s.PBPath+"-wal", published)
+			if len(current) < 2 || !current[0] || commit[0] || commit[len(commit)-1] != (end == "COMMIT") {
+				t.Fatalf("frames after the published ones: current %v, commit %v", current, commit)
+			}
+			f.age(t)
+			prepared, export := f.backedUp(t)
+			f.move(t, "", "-wal", "-shm")
+			if end == "COMMIT" {
+				if prepared.evidence != nil {
+					t.Error("the backup counts as complete without the reply")
+				}
+				f.requireRefused(t, export)
+			} else {
+				denyScratch(t, prepared)
+				f.requireExported(t, export)
+			}
+		})
 	}
 }
 
