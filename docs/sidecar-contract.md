@@ -4,7 +4,21 @@
 
 Watch can also preserve a first transcript whose format the reader cannot yet
 verify. Its `agyReader.completeness` contains `"state": "unverified"` and a
-reason. Doctor counts these files even after agy removes the source.
+reason. Doctor counts these files even after agy removes the source. While the
+format stays unsupported, watch updates the file as the conversation grows.
+
+If the conversation already has a verified transcript, watch never replaces it
+with an unverified one. It saves the newer version beside it as
+`<uuid>.trajectory.unverified.json`, with the same marking, and updates that file
+as the conversation grows. The name does not end in `.trajectory.json`, so a
+program that reads every sidecar in the directory does not see the conversation
+twice. Read the second file when later steps matter more than verification. Watch
+deletes it once `<uuid>.trajectory.json` is verified against the current
+conversation. The daemon can serve an older copy with as many steps as the
+session. A reply with the same number of steps and less content therefore does
+not replace a saved transcript; watch asks again later.
+`agy-reader show` and the MCP server read the second file where they would
+otherwise use the older transcript.
 
 For every syncable `~/.gemini/antigravity-cli/conversations/<uuid>.db` or `.pb`,
 agy-reader writes `<uuid>.trajectory.json` in the same directory. When both

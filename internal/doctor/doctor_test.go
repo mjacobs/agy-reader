@@ -794,6 +794,36 @@ func TestDoctorReportsUnverifiedAfterSourceRemoval(t *testing.T) {
 	}
 }
 
+func TestDoctorReportsNewerUnverifiedTranscript(t *testing.T) {
+	root := t.TempDir()
+	writeFileT(t, filepath.Join(root, "conversations", "a.trajectory.json"), []byte(`{}`))
+	writeFileT(t, filepath.Join(root, "conversations", "a.trajectory.unverified.json"), []byte(`{"agyReader":{"completeness":{"state":"unverified","reason":"x"}}}`))
+	var r Report
+	PopulateSidecarCoverage(&r, root)
+	var out bytes.Buffer
+	if r.SavedNewer != 1 || r.SavedUnverified != 0 || WriteMultiReport(&out, []Report{r}, false) != 1 || !strings.Contains(out.String(), "1 newer, saved unverified") {
+		t.Fatal(r, out.String())
+	}
+	p := filepath.Join(root, "conversations", "a.trajectory.unverified.json")
+	writeFileT(t, p, []byte(`{"steps":[`))
+	r = Report{}
+	PopulateSidecarCoverage(&r, root)
+	if r.SavedNewer != 0 || r.UnreadableSidecars != 1 {
+		t.Fatal(r)
+	}
+	if err := os.Chmod(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(p); err == nil {
+		t.Skip("process can read mode 000")
+	}
+	r = Report{}
+	PopulateSidecarCoverage(&r, root)
+	if r.SavedNewer != 0 || r.UnreadableSidecars != 1 {
+		t.Fatal(r)
+	}
+}
+
 func TestUnreadableSidecarKeepsOtherCounts(t *testing.T) {
 	root := t.TempDir()
 	p := filepath.Join(root, "conversations", "hidden.trajectory.json")

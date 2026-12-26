@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mjacobs/agy-reader/internal/cache"
 	"github.com/mjacobs/agy-reader/internal/completeness"
 	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
@@ -78,6 +79,7 @@ type Report struct {
 	StaleIDs                              []string // up to 5 missing/stale cascade IDs
 	SQLite, Verified, Incomplete, Unknown int
 	SavedUnverified                       int
+	SavedNewer                            int // unverified transcripts kept beside an older sidecar
 	UnreadableSidecars                    int
 	Unsupported                           int
 	UnsupportedSessions                   []string // up to 5 unsupported sessions ("<cascade-id> (<reason>)")
@@ -138,7 +140,7 @@ func WriteMultiReportWithProblems(w io.Writer, reports []Report, explicit bool, 
 				unhealthyPresent++
 			}
 		}
-		authRejected = authRejected || r.AuthRejected || r.Incomplete > 0 || r.Unknown > 0 || r.SavedUnverified > 0 || r.UnreadableSidecars > 0
+		authRejected = authRejected || r.AuthRejected || r.Incomplete > 0 || r.Unknown > 0 || r.SavedUnverified > 0 || r.SavedNewer > 0 || r.UnreadableSidecars > 0
 	}
 	fail := unhealthy == len(reports)
 	// A default root that does not exist yet (such as the CLI root kept for
@@ -284,6 +286,10 @@ func WriteReportBody(w io.Writer, r Report) int {
 	if r.SavedUnverified > 0 {
 		problems++
 		fmt.Fprintf(w, "  transcripts: %d saved unverified (verification needs a supported source and daemon)\n", r.SavedUnverified)
+	}
+	if r.SavedNewer > 0 {
+		problems++
+		fmt.Fprintf(w, "  transcripts: %d newer, saved unverified beside an older transcript (*%s)\n", r.SavedNewer, cache.NewerSuffix)
 	}
 	haveCounts := r.CoverageErr == nil || (discovery.IsPartialList(r.CoverageErr) && r.Total > 0)
 	if r.CoverageErr != nil {
@@ -823,6 +829,17 @@ func PopulateSidecarCoverage(r *Report, root string) {
 		return
 	}
 	for _, entry := range entries {
+		if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), cache.NewerSuffix) {
+			raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+			switch {
+			case errors.Is(err, os.ErrNotExist):
+			case err != nil || completeness.ReadAttestation(raw) == nil:
+				r.UnreadableSidecars++
+			default:
+				r.SavedNewer++
+			}
+			continue
+		}
 		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".trajectory.json") {
 			continue
 		}

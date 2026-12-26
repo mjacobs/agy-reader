@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,7 +27,30 @@ import (
 	"github.com/mjacobs/agy-reader/internal/daemon"
 )
 
-// Capture publishes a provisional transcript only in an empty destination.
+const (
+	sidecarSuffix = ".trajectory.json"
+	// NewerSuffix ends the name of an unverified transcript saved beside a
+	// sidecar it must not replace. It does not end in sidecarSuffix, so programs
+	// that read every sidecar in a directory do not take it for a second
+	// conversation.
+	NewerSuffix = ".trajectory.unverified.json"
+)
+
+// NewerPath names the unverified transcript kept beside sidecarPath.
+func NewerPath(sidecarPath string) string {
+	return strings.TrimSuffix(sidecarPath, sidecarSuffix) + NewerSuffix
+}
+
+// Capture publishes a provisional transcript and reports whether it wrote one.
+// It fills an empty destination and replaces an earlier provisional transcript
+// of the same conversation. Any other existing file, such as a verified
+// transcript of an earlier state, stays as it is; the provisional one goes to
+// NewerPath beside it, unless both hold the same conversation content.
+//
+// stamp is the source's modification time. A daemon can serve an older copy with
+// as many steps as the source, so a transcript with the saved one's number of
+// steps never replaces it with less content. That is an error, so that the
+// caller asks again.
 func Capture(path string, t *daemon.Trajectory, id, reason string, stamp time.Time) (bool, error) {
 	return captureTo(sidecarTarget{path: path}, t, id, reason, stamp)
 }
@@ -65,11 +89,230 @@ func captureTo(dst sidecarTarget, t *daemon.Trajectory, id, reason string, stamp
 	if err := verifySourceDir(dst, t.SourcePath, false); err != nil {
 		return false, err
 	}
-	err = dst.publishAtomic(append(data, '\n'), stamp, dst.chtimes, dst.link)
+	data = append(data, '\n')
+	info, provisional, err := readUnverifiedSnapshotTarget(dst, data)
+	switch {
+	case errors.Is(err, errRefuseSnapshotOverwrite):
+		return captureNewer(dst, top, data, stamp)
+	case err != nil:
+		return false, err
+	}
+	publish := dst.link
+	if provisional {
+		current, err := dst.readFile()
+		if err != nil {
+			return false, err
+		}
+		if bytes.Equal(current, data) {
+			return false, nil
+		}
+		if ok, err := checkReplaceable(info, current, data, stamp); !ok {
+			return false, err
+		}
+		publish = func(tmpPath, dstPath string) error {
+			now, err := dst.lstat()
+			if err != nil || !os.SameFile(info, now) {
+				return fs.ErrExist
+			}
+			return dst.rename(tmpPath, dstPath)
+		}
+	}
+	err = dst.publishAtomic(data, stamp, dst.chtimes, publish)
 	if errors.Is(err, fs.ErrExist) {
+		// Another writer published first. The next poll sees its file.
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// captureNewer saves a provisional transcript beside a sidecar it must not
+// replace.
+func captureNewer(dst sidecarTarget, top map[string]json.RawMessage, data []byte, stamp time.Time) (bool, error) {
+	current, err := dst.readFile()
+	if err != nil {
+		return false, fmt.Errorf("read existing sidecar: %w", err)
+	}
+	newer := dst.newer()
+	info := newer.lstatOrNil()
+	if sameConversation(current, data) {
+		// The sidecar already holds everything this one does. That does not
+		// make an earlier newer transcript outdated: this reply is unverified
+		// and can be an older copy.
+		if info != nil {
+			return false, errOlderReply
+		}
+		return false, nil
+	}
+	if sameOrEmptyCascadeID(current, data) && unfinished(current, data) {
+		return false, errOlderReply
+	}
+	if parent := parentStamp(current); parent != nil && sameOrEmptyCascadeID(current, data) {
+		// The link may be recorded nowhere else.
+		reader := map[string]json.RawMessage{}
+		if err := json.Unmarshal(top["agyReader"], &reader); err != nil {
+			return false, err
+		}
+		reader["parentCascadeId"] = parent
+		if top["agyReader"], err = json.Marshal(reader); err != nil {
+			return false, err
+		}
+		if data, err = json.MarshalIndent(top, "", "  "); err != nil {
+			return false, err
+		}
+		data = append(data, '\n')
+	}
+	if info != nil {
+		saved, err := newer.readFile()
+		if err != nil {
+			return false, fmt.Errorf("read newer transcript: %w", err)
+		}
+		if ok, err := checkReplaceable(info, saved, data, stamp); !ok {
+			return false, err
+		}
+	}
+	_, rewrote, err := newer.writeAtomicWithStamp(data, stamp, newer.chtimes)
+	return rewrote, err
+}
+
+// parentStamp returns the parent link the reader recorded in a sidecar, or nil.
+func parentStamp(sidecar []byte) json.RawMessage {
+	raw, ok := extractReaderMetadata(sidecar)
+	if !ok {
+		return nil
+	}
+	var reader map[string]json.RawMessage
+	if json.Unmarshal(raw, &reader) != nil {
+		return nil
+	}
+	var parent string
+	if json.Unmarshal(reader["parentCascadeId"], &parent) != nil || parent == "" {
+		return nil
+	}
+	return reader["parentCascadeId"]
+}
+
+// errOlderReply makes watch ask again later: the daemon can catch up without the
+// source changing.
+var errOlderReply = errors.New("cache: the daemon's reply holds less than the saved transcript")
+
+// unfinished reports whether data holds as many steps as the saved transcript
+// but less content, as when the daemon still has an earlier version of a step.
+// A conversation shortened within its last step looks the same; it is saved once
+// its number of steps changes.
+func unfinished(saved, data []byte) bool {
+	before, after := conversation(saved), conversation(data)
+	return before != nil && after != nil && stepCount(before) == stepCount(after) && contentSize(after) < contentSize(before)
+}
+
+// checkReplaceable reports whether data, fetched for a source last changed at
+// stamp, may replace the unverified transcript described by info. A source older
+// than the saved one's may not: when a fork's database is gone, only the file
+// from before the fork is left. Nor may a reply that is no longer than the
+// saved one while the source has not changed.
+func checkReplaceable(info os.FileInfo, saved, data []byte, stamp time.Time) (bool, error) {
+	if stamp.Before(info.ModTime()) {
+		return false, nil
+	}
+	if unfinished(saved, data) {
+		return false, errOlderReply
+	}
+	before, after := conversation(saved), conversation(data)
+	unchanged := !stamp.After(info.ModTime()) && before != nil && after != nil &&
+		stepCount(before) == stepCount(after) && contentSize(before) == contentSize(after)
+	return !unchanged, nil
+}
+
+func contentSize(members map[string]string) int {
+	size := 0
+	for _, value := range members {
+		size += len(value)
+	}
+	return size
+}
+
+func stepCount(members map[string]string) int {
+	var steps []json.RawMessage
+	if json.Unmarshal([]byte(members["steps"]), &steps) != nil {
+		return 0
+	}
+	return len(steps)
+}
+
+// sameConversation reports whether two transcripts hold the same daemon-owned
+// members.
+func sameConversation(a, b []byte) bool {
+	first, second := conversation(a), conversation(b)
+	return first != nil && second != nil && maps.Equal(first, second)
+}
+
+// conversation returns the daemon-owned members of a transcript without the
+// differences that saving makes: spacing, and escapes such as \u003c for "<".
+// It returns nil for anything but an object with unique keys.
+func conversation(transcript []byte) map[string]string {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(transcript, &top) != nil || top == nil || !completeness.ObjectKeysUnique(transcript) {
+		return nil
+	}
+	members := make(map[string]string, len(top))
+	for key, value := range top {
+		if key == "agyReader" {
+			continue
+		}
+		var compact, escaped bytes.Buffer
+		if json.Compact(&compact, value) != nil {
+			return nil
+		}
+		json.HTMLEscape(&escaped, compact.Bytes())
+		members[key] = escaped.String()
+	}
+	return members
+}
+
+// RemoveNewer deletes the unverified transcript beside a sidecar that has been
+// verified against the current conversation, whose source last changed at source.
+// A transcript of a later source stays: when a fork's database is gone, its
+// sidecar is checked against the older file from before the fork.
+func RemoveNewer(sidecarPath string, source time.Time) {
+	newer := sidecarTarget{path: sidecarPath}.newer()
+	newer.removeIf(newer.lstatOrNil(), source)
+}
+
+// RemoveNewerIn is RemoveNewer for name inside the pinned directory dir.
+func RemoveNewerIn(dir *os.Root, name string, source time.Time) {
+	if dir == nil {
+		return
+	}
+	newer := sidecarTarget{dir: dir, path: name}.newer()
+	newer.removeIf(newer.lstatOrNil(), source)
+}
+
+func (s sidecarTarget) newer() sidecarTarget {
+	return sidecarTarget{dir: s.dir, path: NewerPath(s.path)}
+}
+
+func (s sidecarTarget) lstatOrNil() os.FileInfo {
+	info, err := s.lstat()
+	if err != nil {
+		return nil
+	}
+	return info
+}
+
+// removeIf removes the target if it is still the file seen describes and does
+// not come from a source changed after source. A file that cannot be removed
+// stays until the next check of the conversation.
+func (s sidecarTarget) removeIf(seen os.FileInfo, source time.Time) {
+	if seen == nil || seen.ModTime().After(source) {
+		return
+	}
+	unlock, err := s.lockDir()
+	if err != nil {
+		return
+	}
+	defer unlock()
+	if now := s.lstatOrNil(); now != nil && os.SameFile(seen, now) {
+		_ = s.remove(s.path)
+	}
 }
 
 // Write atomically writes a trajectory to sidecarPath. Parent dir must
@@ -108,6 +351,24 @@ func ReplaceVerifiedIn(dir *os.Root, name string, t *daemon.Trajectory, verified
 }
 
 func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Time, watch bool) (replaced bool, err error) {
+	// The verified transcript supersedes an unverified one saved before this
+	// check of the source. One saved during it may be newer, so it stays.
+	newer := dst.newer()
+	superseded := newer.lstatOrNil()
+	verified, verifiedSource := false, ""
+	defer func() {
+		if err == nil && verified {
+			source := verifiedAt
+			if filepath.Ext(verifiedSource) == ".pb" {
+				// A one-shot sync passes the current time, which says nothing
+				// about how old a fork's original file is.
+				if info, err := os.Stat(verifiedSource); err == nil {
+					source = info.ModTime()
+				}
+			}
+			newer.removeIf(superseded, source)
+		}
+	}()
 	if t == nil {
 		return false, errors.New("cache: nil trajectory")
 	}
@@ -118,7 +379,7 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 	if sourcePath == "" {
 		// SQLite shadows an older protobuf with the same file ID.
 		for _, ext := range []string{".db", ".pb"} {
-			candidate := strings.TrimSuffix(dst.path, ".trajectory.json") + ext
+			candidate := strings.TrimSuffix(dst.path, sidecarSuffix) + ext
 			if _, err := dst.statPath(candidate); err == nil {
 				if dst.dir != nil {
 					sourcePath = filepath.Join(dst.dir.Name(), candidate)
@@ -162,6 +423,7 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 		if result := snapshot.CheckAttestation(t.RawJSON, t.Verification); result.State != completeness.Verified {
 			return false, fmt.Errorf("cache: completeness %s: %s", result.State, result.Reason)
 		}
+		verified, verifiedSource = true, sourcePath
 	}
 
 	var (

@@ -496,8 +496,9 @@ func TestConcurrentCaptureKeepsVerifiedPublication(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if created, err := cache.Capture(p, traj, "a", "unsupported projection", stamp); err != nil || created {
-		t.Fatal(created, err)
+	// A later capture may save a second file, but never touches this one.
+	if _, err := cache.Capture(p, traj, "a", "unsupported projection", stamp); err != nil {
+		t.Fatal(err)
 	}
 	got, err := os.ReadFile(p)
 	if err != nil || !bytes.Equal(got, verified) {

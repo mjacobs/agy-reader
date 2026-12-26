@@ -44,6 +44,13 @@
 
 ### Fixed
 
+- Watch mode keeps saving a conversation after it gains something the reader
+  cannot verify. It used to leave the last saved transcript as it was, so later
+  messages were missing from it and would be lost if agy deleted the session. The
+  newer version is now saved beside a verified transcript as
+  `<id>.trajectory.unverified.json`, and an unverified transcript is updated in
+  place. `doctor` counts the new files. See the
+  [sidecar contract](docs/sidecar-contract.md).
 - `audit-sweep --save-full` no longer reports a conversation as verified when the
   daemon answered differently the second time and the two saved responses do not
   match the source. It records the conversation as not verified and keeps no full
