@@ -680,6 +680,11 @@ func title(message string) string {
 }
 
 func filePath(uri string) string {
+	// agy prefixes local paths verbatim. Parsing those as URLs would drop
+	// everything after a # or ? and turn a literal %20 into a space.
+	if strings.HasPrefix(uri, "file:///") {
+		return strings.TrimPrefix(uri, "file://")
+	}
 	if u, err := url.Parse(uri); err == nil && u.Scheme == "file" && u.Path != "" {
 		return u.Path
 	}

@@ -213,6 +213,22 @@ separately, and flags turns that ended early. Each numbered item includes a
 files as `show` and makes no model call.
 See [Session brief](docs/offline-export.md#session-brief).
 
+### Trace a file change
+
+To see why a file changed and what ran afterward, use its path in the project.
+If several projects have the same path, choose one with `--workspace`.
+
+```bash
+agy-reader history internal/health/handler.go
+agy-reader history --workspace=/workspace internal/health/handler.go
+```
+
+In the [sample conversation](internal/render/testdata/readme_sample.golden.md),
+you see the request to fix the health check, the diff, and
+`go test ./internal/health` with exit code 0. The agent's claim that the fix
+works appears separately. Each change includes a `show --around` command to
+open that step offline. See [Trace a file change](docs/offline-export.md#trace-a-file-change).
+
 ### Offline export
 
 To export a session file by its path, such as one from a backup, use
