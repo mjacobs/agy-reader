@@ -20,6 +20,7 @@ read, search, commit, or feed to other tools.
 
 ```bash
 agy-reader --list                                 # what you worked on, newest first
+agy-reader search "health check"                  # steps that mention both words
 agy-reader export last                            # the latest one, as Markdown
 agy-reader export --out=chat.md health check      # the one whose first message has these words
 ```
@@ -158,6 +159,23 @@ agy-reader export last --with-children          # with its subagents' transcript
 When several conversations match, it lists them and exports nothing. `last`
 skips subagents, and words match a subagent only when nothing else fits.
 Details: [Export by name](docs/offline-export.md#export-by-name).
+
+### Search saved conversations
+
+If you remember a phrase or a file name, search the steps of saved
+conversations with Antigravity closed. Each match includes a short excerpt
+and a `show --around` command you can copy to read the surrounding steps.
+
+```bash
+agy-reader search "health check"       # both words in one step, in either order
+agy-reader search '"health check"'     # the phrase, with the quotes kept
+agy-reader search handler.go           # the file edit in the sample above
+```
+
+In the [sample conversation](internal/render/testdata/readme_sample.trajectory.json),
+the first search finds steps 1, 3 and 5. The file name finds step 3.
+Search hides likely secrets before matching and warns about unreadable
+conversations and older copies. See [filters, pages and JSON output](docs/offline-export.md#search-saved-conversations).
 
 ### Read a saved conversation
 
@@ -377,7 +395,7 @@ Details: [Sidecar contract](docs/sidecar-contract.md) and
 
 | Topic | Read this when |
 | --- | --- |
-| [Offline export](docs/offline-export.md) | exporting from session files, active sessions, or child conversations, or reading saved copies |
+| [Offline export](docs/offline-export.md) | searching and reading saved conversations, or exporting session files and child conversations |
 | [Features in detail](docs/features.md) | you want to know what a transcript shows |
 | [IDE and T3 Code sessions](docs/surfaces.md) | using the Antigravity 2.0 IDE store, T3 Code, or `--root` |
 | [Watch mode](docs/watch-mode.md) | running the watcher, or authentication is failing |

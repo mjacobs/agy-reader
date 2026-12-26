@@ -49,6 +49,8 @@ type searchOutput struct {
 	Sessions   []SearchHit `json:"sessions" jsonschema:"most recently active first"`
 	NextOffset int         `json:"next_offset,omitempty" jsonschema:"offset of the next page; absent on the last page"`
 	Warnings   []string    `json:"warnings,omitempty"`
+
+	ListingFailed bool `json:"-"` // the CLI treats a failure to list an explicit store as an error
 }
 
 type sessionInput struct {
@@ -174,7 +176,7 @@ func (s *Store) SearchSessions(ctx context.Context, in searchInput) (searchOutpu
 	if err != nil {
 		return searchOutput{}, err
 	}
-	out := searchOutput{Sessions: res.hits, Warnings: warnings}
+	out := searchOutput{Sessions: res.hits, Warnings: warnings, ListingFailed: len(warnings) > 0}
 	if out.Sessions == nil {
 		out.Sessions = []SearchHit{}
 	}
@@ -184,8 +186,11 @@ func (s *Store) SearchSessions(ctx context.Context, in searchInput) (searchOutpu
 	if res.failed > 0 {
 		out.Warnings = append(out.Warnings, fmt.Sprintf("%d session(s) could not be read and were not searched", res.failed))
 	}
+	if res.skipped > 0 {
+		out.Warnings = append(out.Warnings, fmt.Sprintf("%d step(s) could not be decoded and were not searched", res.skipped))
+	}
 	if res.stale > 0 {
-		out.Warnings = append(out.Warnings, fmt.Sprintf("%d session(s) were searched in a saved copy older than the session file, so their latest steps may be missing", res.stale))
+		out.Warnings = append(out.Warnings, fmt.Sprintf("%d session(s) were searched in a saved copy older than the session file or another saved copy, so their latest steps may be missing", res.stale))
 	}
 	return out, nil
 }

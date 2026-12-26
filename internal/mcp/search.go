@@ -9,6 +9,9 @@ import (
 	"sync/atomic"
 )
 
+// SearchInput lets the command line use the same query as search_sessions.
+type SearchInput = searchInput
+
 // Match is one step that holds every search term.
 type Match struct {
 	Step    int    `json:"step" jsonschema:"step number; pass it to get_session as start_step to read around it"`
@@ -21,6 +24,10 @@ type SearchHit struct {
 	Summary
 	MatchingSteps int     `json:"matching_steps"`
 	Matches       []Match `json:"matches" jsonschema:"the first matching steps"`
+
+	// Only the CLI needs the store for show --root. Redact Root before use.
+	Root  string `json:"-"`
+	State string `json:"-"`
 }
 
 // searchTerms splits a query into lower-case terms. Double quotes keep a phrase
@@ -39,9 +46,7 @@ func searchTerms(query string) []string {
 	return terms
 }
 
-// asciiRuns returns the runs of ASCII letters and digits in the terms. JSON
-// never escapes these, so a session that holds the terms holds every run in its
-// encoded bytes, whatever escaping surrounds them.
+// asciiRuns returns the runs of ASCII letters and digits in the terms.
 func asciiRuns(terms []string) []string {
 	var runs []string
 	for _, term := range terms {
@@ -68,7 +73,8 @@ func holdsRuns(data []byte, runs []string) bool {
 	lower := lowerASCII(data)
 	for _, run := range runs {
 		if !bytes.Contains(lower, []byte(run)) && !piecesHoldRun(lower, run) {
-			return foldsToASCII(data)
+			// A JSON writer may spell even an ASCII letter as a Unicode escape.
+			return bytes.Contains(data, []byte(`\u00`)) || foldsToASCII(data)
 		}
 	}
 	return true
@@ -198,7 +204,8 @@ func searchSession(ctx context.Context, data []byte, terms, runs []string, maxMa
 		if !holdsRuns(t.steps[i], runs) {
 			continue
 		}
-		if raw := t.rawMarkdown(i); !containsAll(strings.ToLower(raw), terms) && !containsAll(strings.ToLower(shownNames(raw)), terms) {
+		raw := t.rawMarkdown(i)
+		if raw == unreadableStep(i) || !containsAll(strings.ToLower(raw), terms) && !containsAll(strings.ToLower(shownNames(raw)), terms) {
 			continue
 		}
 		text := t.markdown(i)
@@ -227,11 +234,13 @@ func stepType(text string) string {
 
 // snippet returns the text around term on one line.
 func snippet(text, term string) string {
-	const around = 140
+	const budget = 300 - 2 // leave room for both ellipses
+	width := min(len([]rune(term)), budget)
+	around := min(140, (budget-width)/2)
 	// Lower-casing maps rune to rune, so rune offsets agree.
 	r, lower := []rune(text), strings.ToLower(text)
 	at := len([]rune(lower[:max(strings.Index(lower, term), 0)]))
-	from, to := max(at-around, 0), min(at+len([]rune(term))+around, len(r))
+	from, to := max(at-around, 0), min(at+width+around, len(r))
 	out := strings.Join(strings.Fields(string(r[from:to])), " ")
 	if from > 0 {
 		out = "…" + out
@@ -243,10 +252,11 @@ func snippet(text, term string) string {
 }
 
 type searchResult struct {
-	hits   []SearchHit
-	more   bool
-	failed int // could not be read
-	stale  int // searched in a copy older than the session file
+	hits    []SearchHit
+	more    bool
+	failed  int // could not be read
+	skipped int // steps that could not be decoded
+	stale   int // searched in a copy older than the session file
 }
 
 // search scans sessions, the most recently active first, and stops once it has
@@ -258,7 +268,7 @@ func (s *Store) search(ctx context.Context, entries []entry, f filter, query str
 	terms := searchTerms(query)
 	runs := asciiRuns(terms)
 	var res searchResult
-	var failed, stale atomic.Int64
+	var failed, skipped, stale atomic.Int64
 	type candidate struct {
 		entry
 		cachedSummary
@@ -267,7 +277,11 @@ func (s *Store) search(ctx context.Context, entries []entry, f filter, query str
 	if err := forEach(ctx, len(entries), func(i int) { all[i] = candidate{entries[i], s.summarize(ctx, entries[i])} }); err != nil {
 		return res, err
 	}
-	all = slices.DeleteFunc(all, func(c candidate) bool { return f != (filter{}) && !f.match(c.cachedSummary) })
+	// Missing or outdated metadata cannot rule out a session. Keep those
+	// entries so the warning survives even when a filter excludes the hit.
+	all = slices.DeleteFunc(all, func(c candidate) bool {
+		return c.err == nil && c.summary.Source != "stale-sidecar" && !f.match(c.cachedSummary)
+	})
 	slices.SortStableFunc(all, func(a, b candidate) int { return b.updated.Compare(a.updated) })
 	// Start small, since a common word fills a page from the newest sessions.
 	for start, batch := 0, 32; start < len(all); start, batch = start+batch, min(batch*2, 512) {
@@ -295,11 +309,14 @@ func (s *Store) search(ctx context.Context, entries []entry, f filter, query str
 				stale.Add(1)
 			}
 			if total == 0 {
+				skipped.Add(int64(part[i].skipped))
 				return
 			}
+			skipped.Add(int64(read.skipped))
 			read.complete(e, from)
 			if f == (filter{}) || f.match(read) {
-				found[i] = &SearchHit{Summary: read.summary, MatchingSteps: total, Matches: matches}
+				found[i] = &SearchHit{Summary: read.summary, MatchingSteps: total, Matches: matches,
+					Root: e.root, State: e.state(from)}
 			}
 		})
 		if err != nil {
@@ -310,11 +327,11 @@ func (s *Store) search(ctx context.Context, entries []entry, f filter, query str
 				res.hits = append(res.hits, *hit)
 			}
 		}
-		if len(res.hits) > skip+limit {
+		if len(res.hits)-skip > limit {
 			break
 		}
 	}
-	res.failed, res.stale = int(failed.Load()), int(stale.Load())
+	res.failed, res.skipped, res.stale = int(failed.Load()), int(skipped.Load()), int(stale.Load())
 	res.hits = res.hits[min(skip, len(res.hits)):]
 	if len(res.hits) > limit {
 		res.hits, res.more = res.hits[:limit], true

@@ -18,6 +18,7 @@ import (
 	"github.com/mjacobs/agy-reader/internal/completeness"
 	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
+	"github.com/mjacobs/agy-reader/internal/mcp"
 )
 
 const (
@@ -89,6 +90,17 @@ func oneLine(s string, n int) string {
 		return string(r[:n-1]) + "…"
 	}
 	return s
+}
+
+// maskedLine is oneLine for text that is already masked. Removing an invisible
+// character can join the pieces of a secret, so it masks the line again before
+// cutting it.
+func maskedLine(s string, n int) string {
+	line := oneLine(s, len(s))
+	if line != s {
+		line = mcp.Redact(line)
+	}
+	return oneLine(line, n)
 }
 
 // projectName is the folder name of the first workspace.
