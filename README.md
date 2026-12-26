@@ -181,6 +181,20 @@ instead. When several conversations fit, it lists them and opens none; add
 as in the [MCP server](#mcp-server); `export` hides nothing.
 Details: [Read saved conversations](docs/offline-export.md#read-saved-conversations).
 
+### Pick up where a session stopped
+
+```bash
+agy-reader brief latest
+agy-reader brief 22222222 --format=json
+```
+
+See what changed after the last check with a recorded exit code. The brief
+keeps failed checks and reruns in order, quotes the agent's last reply
+separately, and flags turns that ended early. Each numbered item includes a
+`show --around` command to open the evidence. It uses the same masked local
+files as `show` and makes no model call.
+See [Session brief](docs/offline-export.md#session-brief).
+
 ### Offline export
 
 To export a session file by its path, such as one from a backup, use
@@ -304,7 +318,7 @@ That command writes this to `~/.config/opencode/opencode.json`:
 | --- | --- |
 | `list_sessions` | sessions by last activity, filtered by date, workspace and model |
 | `search_sessions` | sessions with a step that holds every word of a query, with snippets |
-| `get_session` | a transcript as Markdown, in pages |
+| `get_session` | a transcript as Markdown, with recorded early endings on the last page |
 | `get_tool_calls` | a session's tool calls, with arguments, status and, on request, output |
 
 It covers the same stores as `agy-reader --list`; pass `--root` to pin others.

@@ -16,6 +16,9 @@ func TestHelpSucceeds(t *testing.T) {
 			if !strings.Contains(stderr.String(), "Usage") {
 				t.Fatalf("missing usage: %s", &stderr)
 			}
+			if !strings.Contains(stderr.String(), "agy-reader brief [--format=text|json] latest|ID") {
+				t.Errorf("missing brief in help: %s", &stderr)
+			}
 		})
 	}
 }

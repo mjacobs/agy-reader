@@ -15,9 +15,13 @@ import (
 // transcript is a session with its steps still encoded, so a page decodes and
 // redacts only the steps it shows.
 type transcript struct {
-	summary   Summary // set by parseTranscript, without the fields the store adds
-	steps     []json.RawMessage
-	compacted map[int]bool
+	summary        Summary // set by parseTranscript, without the fields the store adds
+	steps          []json.RawMessage
+	compacted      map[int]bool
+	endings        []render.TurnEnding
+	endingWarnings []string
+	duration       time.Duration
+	olderCopy      bool
 }
 
 func parseTranscript(data []byte) (transcript, error) {
@@ -27,12 +31,19 @@ func parseTranscript(data []byte) (transcript, error) {
 	}
 	c, err := parseSummary(data)
 	t.summary = c.summary
+	if c.omitted > 0 {
+		t.endingWarnings = append(t.endingWarnings, fmt.Sprintf("%d executor metadata record(s) were too large to read and were skipped", c.omitted))
+	}
+	if !c.created.IsZero() && c.updated.After(c.created) {
+		t.duration = c.updated.Sub(c.created)
+	}
 	return t, err
 }
 
 func parseSteps(data []byte) (transcript, error) {
 	var doc struct {
 		Steps          stepList[json.RawMessage] `json:"steps"`
+		Executors      json.RawMessage           `json:"executorMetadatas"`
 		CompactionInfo struct {
 			Indices []int `json:"compactedAtStepIndices"`
 		} `json:"compactionInfo"`
@@ -45,6 +56,11 @@ func parseSteps(data []byte) (transcript, error) {
 		return transcript{}, err
 	}
 	t := transcript{steps: doc.Steps, compacted: map[int]bool{}}
+	var damaged bool
+	t.endings, damaged = render.EarlyEndings(doc.Executors, len(t.steps))
+	if damaged {
+		t.endingWarnings = append(t.endingWarnings, "some executor metadata could not be decoded")
+	}
 	for _, i := range doc.CompactionInfo.Indices {
 		t.compacted[i] = true
 	}
@@ -218,8 +234,9 @@ type ToolCall struct {
 	Result    string `json:"result,omitempty" jsonschema:"the rendered step, which repeats the action and gives its output"`
 	Truncated bool   `json:"truncated,omitempty" jsonschema:"arguments or result were cut to max_chars"`
 
-	index    int
-	proposed bool
+	index        int
+	proposed     bool
+	plannerIndex int // position in the planner's toolCalls, before masking ids
 }
 
 type callStep struct {
@@ -287,13 +304,14 @@ func (t transcript) toolCalls() []ToolCall {
 		if s.PlannerResponse == nil {
 			continue
 		}
-		for _, call := range s.PlannerResponse.ToolCalls {
+		for j, call := range s.PlannerResponse.ToolCalls {
 			if call.ID != "" && !ran[call.ID] {
 				base.ID, base.Name, base.Status = call.ID, call.Name, "NOT_RUN"
 				if (call.Name == "finish" && lastFinish > i) || (call.Name != "finish" && lastUnnamed > i) {
 					base.Status = "UNKNOWN"
 				}
 				base.proposed = true
+				base.plannerIndex = j
 				out = append(out, base)
 			}
 		}

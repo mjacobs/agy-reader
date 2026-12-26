@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/mjacobs/agy-reader/internal/cache"
 	"github.com/mjacobs/agy-reader/internal/completeness"
@@ -100,6 +101,7 @@ type cachedSummary struct {
 	sidecar, source  fileStamp
 	summary          Summary
 	created, updated time.Time
+	omitted          int // executor records left out by the writer
 	// latest is when the session may last have changed: updated, unless the
 	// copy read is known to miss newer steps.
 	latest   time.Time
@@ -266,6 +268,9 @@ func (s *Store) find(id string) (entry, error) {
 // fails. Without latest a stale sidecar is used as it is: decoding a session
 // file takes seconds, too long to repeat for every stale session in a listing.
 func (s *Store) load(ctx context.Context, e entry, latest bool, parse func([]byte) error) (from string, err error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	sidecar := func() error {
 		data, err := os.ReadFile(e.sidecar)
 		if err == nil {
@@ -542,10 +547,9 @@ func (doc *summaryDoc) subagent() bool {
 // unclear reports whether a copy that names no parent may have lost the name:
 // it says nothing of which conversation it is, holds a parent that is no text,
 // or leaves out the records that name an older subagent's parent.
-func (doc *summaryDoc) unclear() bool {
+func (doc *summaryDoc) unclear(omitted int) bool {
 	parent := doc.Metadata.ParentConversationID
 	_, isText := parent.(string)
-	omitted := doc.AgyReader.Completeness.Omitted + doc.AgyReader.Offline.Omitted
 	return doc.CascadeID == "" || parent != nil && !isText || omitted > 0 && len(doc.GeneratorMetadata) == 0
 }
 
@@ -589,7 +593,8 @@ func parseSummary(data []byte) (cachedSummary, error) {
 	sum := &c.summary
 	sum.Steps = len(doc.Steps)
 	c.subagent = doc.subagent()
-	c.unsure = !c.subagent && (err != nil || doc.unclear())
+	c.omitted = doc.AgyReader.Completeness.Omitted + doc.AgyReader.Offline.Omitted
+	c.unsure = !c.subagent && (err != nil || doc.unclear(c.omitted))
 	sum.ParentID = doc.AgyReader.Parent
 	if id, ok := doc.Metadata.ParentConversationID.(string); ok && sum.ParentID == "" {
 		sum.ParentID = id
@@ -634,7 +639,20 @@ func parseSummary(data []byte) (cachedSummary, error) {
 // title is the start of a message on one line. The whole message is redacted
 // before it is cut, since a cut can hide the quote that ends a secret.
 func title(message string) string {
-	return cut(strings.Join(strings.Fields(redactText(message)), " "), 160)
+	masked := redactText(message)
+	// Removing invisible characters for display can join the pieces of a
+	// secret. Check that form too, before a title or excerpt cuts it in half.
+	line := strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) && !unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, masked)
+	line = strings.Join(strings.Fields(line), " ")
+	if line != masked {
+		line = redactText(line)
+	}
+	return cut(line, 160)
 }
 
 func filePath(uri string) string {

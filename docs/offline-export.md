@@ -96,6 +96,59 @@ masked id in quotes. The rules work by pattern, so read a transcript
 before you share it. `show` contacts no daemon and writes nothing to a store.
 Background `implicit/` records are not included.
 
+## Session brief
+
+Use `brief` to decide what to check when you resume a conversation.
+
+```bash
+agy-reader brief latest
+agy-reader brief --root=STORE 22222222
+agy-reader brief 22222222 --format=json
+```
+
+Selection, repeated `--root` flags, masking and source warnings work as for
+[`show`](#read-saved-conversations). The command reads local files only. It
+doesn't run the recorded commands or send the transcript to a model.
+
+In the [sample](../internal/render/testdata/readme_sample.trajectory.json),
+step 3 edits `internal/health/handler.go`, step 4 runs
+`go test ./internal/health` with exit 0, and step 5 is the agent's own
+account of what passed. Another edit at step 6 would be flagged because the
+check came before it. Copy an item's `agy-reader show --around` command to
+read that step in context. If the store path was masked, supply it again
+with `--root`.
+
+- The brief shows the first request, the last reply, the number of steps
+  and the time spanned by the recorded timestamps when available. It counts
+  subagent calls and checks for the named child sessions in the same store.
+  Child steps are excluded from the parent's totals.
+- A completed file action with an edit result counts as an edit. Proposals
+  stay out of the command count, including pending calls and commands
+  denied at a permission prompt. A missing result has an unknown outcome.
+  A step marked done, a line of output or a reply saying tests passed
+  cannot supply a missing exit code.
+  Failures count recorded step errors and nonzero exits once per step.
+  An earlier failure stays in the history after a successful rerun.
+- The brief recognizes common checks by command name and arguments, including
+  `go test`, `go vet`, `make check`, `pytest`, `npm test` and `cargo test`.
+  A command's exit code alone cannot tell you which tests ran. Help and
+  version requests, pipelines and command lists keep their own exits.
+  Only a recognized check with a known exit sets the point used to flag
+  later edits.
+- A cancellation or other early ending comes from a recorded turn ending.
+  A stale copy can be missing later steps, even when it has no such record.
+  A canceled turn can also be followed by another turn. When the recording
+  identifies the step, the linked `show` command includes the ending.
+
+Text is the default. `--format=json` gives the same totals, source, warnings
+and ordered `events`. Each numbered event includes its one-based `step` and
+`show` command. `last_check_step` is absent without a known check exit.
+`edits_after_check` counts all later recorded edits. Both formats keep up to
+five recent items of each kind and count nonzero exits separately. The last
+check with a known exit always appears, even if five later checks have no
+exit. The report gives the number of omitted items. Totals cover the entire
+available session.
+
 ## Export a session file
 
 With `export-offline`, flags precede the path. Both formats default to stdout; Markdown is the default
