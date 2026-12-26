@@ -14,6 +14,9 @@
   `show latest` or `show --around 3 ID` opens one, with secrets hidden. It warns
   when it uses an older copy. See
   [Read saved conversations](docs/offline-export.md#read-saved-conversations).
+- `agy-reader brief latest` summarizes a saved conversation offline. It shows
+  recorded check results, flags later edits and gives a command to open each
+  step. See [Session brief](docs/offline-export.md#session-brief).
 - `--list` shows each conversation's project folder and first message when it
   writes to a terminal. Piped output keeps its format; `--titles` adds the two
   columns there, and `--titles=false` turns them off.
@@ -44,6 +47,8 @@
 
 ### Fixed
 
+- The last page of MCP `get_session` reports turns that ended early. A canceled
+  turn used to end with only “End of session.”
 - Watch mode keeps saving a conversation after it gains something the reader
   cannot verify. It used to leave the last saved transcript as it was, so later
   messages were missing from it and would be lost if agy deleted the session. The

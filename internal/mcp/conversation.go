@@ -97,11 +97,8 @@ func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 	return err
 }
 
-// Read renders c as redacted Markdown: every step or, when around is not 0,
-// that step and up to margin steps on each side. It reads the session file, and
-// the saved copy only when that file is gone or cannot be read. The warnings
-// name every fallback and everything left out.
-func (s *Store) Read(ctx context.Context, c Conversation, around, margin int) (text string, warnings []string, err error) {
+// readSaved keeps original-first reads and provenance identical for show and brief.
+func (s *Store) readSaved(ctx context.Context, c Conversation) (t transcript, source string, warnings []string, err error) {
 	e := c.entry
 	original, saved := e, e
 	original.sidecar, original.older, saved.source = "", "", ""
@@ -109,7 +106,6 @@ func (s *Store) Read(ctx context.Context, c Conversation, around, margin int) (t
 	if e.blocked { // source is at best a file that the blocked one replaced
 		slices.Reverse(tries)
 	}
-	var t transcript
 	var about provenance
 	var from string
 	var errs []error
@@ -124,7 +120,7 @@ func (s *Store) Read(ctx context.Context, c Conversation, around, margin int) (t
 			return err
 		})
 		if ctx.Err() != nil {
-			return "", nil, ctx.Err()
+			return transcript{}, "", nil, ctx.Err()
 		}
 		if err != nil {
 			errs = append(errs, err)
@@ -133,19 +129,20 @@ func (s *Store) Read(ctx context.Context, c Conversation, around, margin int) (t
 		from = used
 	}
 	if from == "" {
-		return "", nil, errors.New(redactText(errors.Join(errs...).Error()))
+		return transcript{}, "", nil, errors.New(redactText(errors.Join(errs...).Error()))
 	}
 	warn := func(format string, args ...any) {
 		warnings = append(warnings, redactText(fmt.Sprintf(format, args...)))
 	}
 
-	source := "session file"
+	source = "session file"
 	switch {
 	case from == "offline" && e.blocked:
 		source = "older session file; the current one could not be opened"
 		warn("the current session file could not be opened; showing an older one, which may miss the latest steps")
 	case from != "offline":
 		source = "saved copy, " + about.evidence()
+		t.olderCopy = e.blocked || e.stale() || from == "stale-sidecar"
 		switch {
 		case from == "stale-sidecar" && e.source == "":
 			warn("the newest saved copy could not be read; showing an older one, which may miss the latest steps")
@@ -165,10 +162,20 @@ func (s *Store) Read(ctx context.Context, c Conversation, around, margin int) (t
 	} else if about.id != "" && !strings.EqualFold(about.id, e.id) {
 		warn("the file is named for conversation %s but holds conversation %s", e.id, about.id)
 	}
-	if about.omitted > 0 {
-		warn("%d executor metadata record(s) were too large to read and were skipped", about.omitted)
-	}
+	warnings = append(warnings, t.endingWarnings...)
+	return t, source, warnings, nil
+}
 
+// Read renders c as redacted Markdown: every step or, when around is not 0,
+// that step and up to margin steps on each side. It reads the session file, and
+// the saved copy only when that file is gone or cannot be read. The warnings
+// name every fallback and everything left out.
+func (s *Store) Read(ctx context.Context, c Conversation, around, margin int) (text string, warnings []string, err error) {
+	t, source, warnings, err := s.readSaved(ctx, c)
+	if err != nil {
+		return "", warnings, err
+	}
+	e := c.entry
 	first, last := 1, len(t.steps)
 	if around != 0 {
 		if around < 1 || around > last {
@@ -193,7 +200,12 @@ func (s *Store) Read(ctx context.Context, c Conversation, around, margin int) (t
 		b.WriteString("\n" + step)
 	}
 	if skipped > 0 {
-		warn("%d step(s) could not be decoded", skipped)
+		warnings = append(warnings, fmt.Sprintf("%d step(s) could not be decoded", skipped))
+	}
+	for _, end := range t.endings {
+		if end.Step >= first && end.Step <= last {
+			fmt.Fprintf(&b, "\n%s.\n", end)
+		}
 	}
 	return b.String(), warnings, nil
 }
@@ -201,23 +213,16 @@ func (s *Store) Read(ctx context.Context, c Conversation, around, margin int) (t
 // provenance is what a saved conversation says about itself.
 type provenance struct {
 	id       string
-	omitted  int
 	verified bool
 }
 
 func readProvenance(data []byte) provenance {
 	var doc struct {
 		CascadeID string `json:"cascadeId"`
-		AgyReader struct {
-			Offline struct {
-				Omitted int `json:"omittedExecutorRecords"`
-			} `json:"offline"`
-		} `json:"agyReader"`
 	}
 	_ = json.Unmarshal(data, &doc) // parseTranscript accepted it
-	p := provenance{id: doc.CascadeID, omitted: doc.AgyReader.Offline.Omitted}
+	p := provenance{id: doc.CascadeID}
 	if a := completeness.ReadAttestation(data); a != nil {
-		p.omitted += a.OmittedExecutors
 		digest, err := completeness.PayloadDigest(data)
 		p.verified = err == nil && a.State == "" && a.SourceDigest != "" && a.PayloadDigest == digest
 	}

@@ -17,8 +17,8 @@ deletes it once `<uuid>.trajectory.json` is verified against the current
 conversation. The daemon can serve an older copy with as many steps as the
 session. A reply with the same number of steps and less content therefore does
 not replace a saved transcript; watch asks again later.
-`agy-reader show` and the MCP server read the second file where they would
-otherwise use the older transcript.
+`agy-reader show`, `agy-reader brief` and the MCP server read the second file
+where they would otherwise use the older transcript.
 
 For every syncable `~/.gemini/antigravity-cli/conversations/<uuid>.db` or `.pb`,
 agy-reader writes `<uuid>.trajectory.json` in the same directory. When both

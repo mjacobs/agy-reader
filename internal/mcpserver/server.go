@@ -26,7 +26,7 @@ func NewServer(store *mcp.Store, version string) *sdk.Server {
 		"Full-text search over saved Antigravity sessions: messages, commands and their output, file contents and edits. Returns matching sessions with step numbers and snippets.",
 		store.SearchSessions)
 	addTool(server, "get_session", "Read an Antigravity session",
-		"Read a session's transcript as Markdown, one page at a time. Each page ends by naming the arguments for the next one.",
+		"Read a session's transcript as Markdown. Follow the arguments for the next page. The last page reports recent turns that ended early.",
 		store.GetSession)
 	addTool(server, "get_tool_calls", "List a session's tool calls",
 		"List the tool calls an Antigravity session made, in order, with arguments, status and error. Set include_results for their output.",

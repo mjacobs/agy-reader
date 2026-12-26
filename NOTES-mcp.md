@@ -120,7 +120,6 @@ rare:
   the arguments text invalid as JSON.
 - `get_tool_calls` shows `call_mcp_tool`, without arguments, for a saved MCP call whose details are
   only inside its result. Filtering by the real tool name misses it.
-- `get_session` doesn't show why a turn was canceled or timed out; `agy-reader` does.
 - A sidecar that holds only `{}` and is newer than its session file makes the session look empty.
 - If a parent link is repaired while the server runs, listings can show the old parent until a restart.
 - `since` goes by when the last step started, so it can leave out a session whose last command started
@@ -140,6 +139,8 @@ covers it. Reviews kept finding new ways to write a secret, so expect that other
 
 ### Fixed since
 
+- The last page of `get_session` reports the five most recent turns recorded
+  as ending early. A cancellation alone does not say what caused it.
 - `env -vu TERM` and the other ways to write an option of `env` with its value (`-iu X`, `--uns X`,
   `-S '-u X'`, BSD's `-P`) no longer pass for a command that runs a program. On 12,000 random
   argument lists, the check never cleared one with which GNU `env` 9.4 printed the environment.

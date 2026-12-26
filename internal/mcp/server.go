@@ -231,23 +231,41 @@ func (s *Store) GetSession(ctx context.Context, in sessionInput) (string, error)
 	if err != nil {
 		return "", err
 	}
-	warning := ""
-	if from == "stale-sidecar" {
-		warning = staleWarning
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
+	var warnings []string
+	if e.blocked {
+		warnings = append(warnings, "this transcript may miss the most recent steps because the current session file could not be opened")
+	} else if from == "stale-sidecar" && e.source == "" {
+		warnings = append(warnings, "this transcript may miss the most recent steps because the newest saved copy could not be read")
+	} else if from == "stale-sidecar" {
+		warnings = append(warnings, staleWarning)
+	}
+	warning := strings.Join(append(warnings, t.endingWarnings...), ". ")
 	var b strings.Builder
 	b.WriteString(t.header(e.id, [2]string{"Source", from}, [2]string{"Warning", warning}))
 	if len(t.steps) == 0 {
 		b.WriteString("- Steps: none\n")
-		return b.String(), nil
+	} else {
+		fmt.Fprintf(&b, "- Steps: %d to %d of %d\n\n%s\n---\n", p.first, p.last, len(t.steps), p.text)
 	}
-	fmt.Fprintf(&b, "- Steps: %d to %d of %d\n\n%s\n---\n", p.first, p.last, len(t.steps), p.text)
 	switch {
 	case p.nextOffset > 0:
 		fmt.Fprintf(&b, "Step %d continues. Next page: start_step=%d, step_offset=%d\n", p.nextStep, p.nextStep, p.nextOffset)
 	case p.nextStep > 0:
 		fmt.Fprintf(&b, "Next page: start_step=%d\n", p.nextStep)
-	default:
+	case len(t.endings) > 0 || warning != "":
+		// Keep even a long series of interruptions from overwhelming a page.
+		first := max(0, len(t.endings)-5)
+		if first > 0 {
+			fmt.Fprintf(&b, "%d earlier turn ending(s) omitted.\n", first)
+		}
+		for _, end := range t.endings[first:] {
+			fmt.Fprintf(&b, "%s.\n", end)
+		}
+		b.WriteString("End of recorded steps.\n")
+	case len(t.steps) > 0:
 		b.WriteString("End of session.\n")
 	}
 	return b.String(), nil
