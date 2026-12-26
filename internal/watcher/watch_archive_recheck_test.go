@@ -148,29 +148,87 @@ func TestReplyAfterLookForArchivedLogKeepsVerifiedSidecar(t *testing.T) {
 	}
 }
 
-// The looks just before publishing must not turn an archive that is finished in
-// two steps into a refusal: the log only follows its database.
+// The later looks must not turn an archive that is finished in two steps into a
+// refusal: the log, which may be empty, only follows its database.
 func TestLogMovedAfterArchiveWasReadIsExported(t *testing.T) {
-	for _, reply := range []bool{false, true} {
-		for look := 2; look <= 3; look++ {
-			t.Run(fmt.Sprintf("reply %v/look %d", reply, look), func(t *testing.T) {
+	logs := []struct{ name, setup string }{
+		{"log with content", quietWAL},
+		{"empty log", quietWAL + "; PRAGMA wal_checkpoint(TRUNCATE)"}, // agy-reader#b5y2
+	}
+	for _, log := range logs {
+		for _, reply := range []bool{false, true} {
+			for look := 1; look <= 3; look++ {
+				t.Run(fmt.Sprintf("%s/reply %v/look %d", log.name, reply, look), func(t *testing.T) {
+					f := newArchiveFixture(t)
+					testfixture.Exec(t, f.db, log.setup)
+					f.age(t)
+					_, export := f.backedUp(t)
+					f.move(t, "")
+					// The next look finds the log in its new place.
+					onLogLook(t, look, func() {
+						if reply {
+							addReply(t, f.db)
+						}
+						f.move(t, "-wal", "-shm")
+					})
+					if reply {
+						f.requireRefused(t, export)
+					} else {
+						f.requireExported(t, export)
+					}
+				})
+			}
+		}
+	}
+}
+
+// Only the empty log that was seen may follow. Any other change around it can
+// mean that something wrote to the conversation.
+func TestEmptyLogThatDidNotJustMoveIsNotExported(t *testing.T) {
+	check := func(t *testing.T, err error) {
+		t.Helper()
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		then func(t *testing.T, f *archiveFixture)
+	}{
+		{"another empty log", func(t *testing.T, f *archiveFixture) {
+			info, err := os.Stat(f.s.PBPath + "-wal")
+			check(t, err)
+			check(t, os.WriteFile(f.archived+"-wal", nil, 0o600))
+			check(t, os.Chtimes(f.archived+"-wal", info.ModTime(), info.ModTime()))
+			check(t, os.Remove(f.s.PBPath+"-wal"))
+		}},
+		{"written and emptied again", func(t *testing.T, f *archiveFixture) {
+			f.move(t, "-wal", "-shm")
+			now := time.Now().Add(time.Second)
+			check(t, os.Chtimes(f.archived+"-wal", now, now))
+		}},
+		{"removed", func(t *testing.T, f *archiveFixture) { check(t, os.Remove(f.s.PBPath+"-wal")) }},
+		{"in both places", func(t *testing.T, f *archiveFixture) {
+			check(t, os.Link(f.s.PBPath+"-wal", f.archived+"-wal"))
+		}},
+		{"reply checkpointed", func(t *testing.T, f *archiveFixture) {
+			info, err := os.Stat(f.s.PBPath + "-wal")
+			check(t, err)
+			addReply(t, f.db)
+			testfixture.Exec(t, f.db, "PRAGMA wal_checkpoint(TRUNCATE)")
+			check(t, os.Chtimes(f.s.PBPath+"-wal", info.ModTime(), info.ModTime()))
+			f.move(t, "-wal", "-shm")
+		}},
+	} {
+		for look := 1; look <= 3; look++ {
+			t.Run(fmt.Sprintf("%s/look %d", tc.name, look), func(t *testing.T) {
 				f := newArchiveFixture(t)
-				testfixture.Exec(t, f.db, quietWAL)
+				testfixture.Exec(t, f.db, quietWAL+"; PRAGMA wal_checkpoint(TRUNCATE)")
 				f.age(t)
 				_, export := f.backedUp(t)
 				f.move(t, "")
-				// The next look finds the log in its new place.
-				onLogLook(t, look, func() {
-					if reply {
-						addReply(t, f.db)
-					}
-					f.move(t, "-wal", "-shm")
-				})
-				if reply {
-					f.requireRefused(t, export)
-				} else {
-					f.requireExported(t, export)
-				}
+				onLogLook(t, look, func() { tc.then(t, f) })
+				f.requireRefused(t, export)
 			})
 		}
 	}

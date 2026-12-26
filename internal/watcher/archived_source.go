@@ -65,9 +65,11 @@ func (a *archivedState) unchangedSince(b *archivedState) bool {
 
 // logFollowedSince reports whether the only change since b is that the log left
 // at the original path was moved beside the archived database. SQLite then reads
-// from the archive what was already read from the same two files.
+// from the archive what was already read from the same two files. An empty log
+// counts too: it is the same file and still empty, and a reply that passed
+// through it to the database would have changed the database.
 func (a *archivedState) logFollowedSince(b *archivedState) bool {
-	if a.left != nil || b.left.empty() || !b.moved.empty() {
+	if a.left != nil || b.left == nil || !b.moved.empty() {
 		return false
 	}
 	before := *b
