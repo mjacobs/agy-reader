@@ -127,7 +127,7 @@ func (q historyQuery) changes(c mcp.Conversation, saved mcp.SavedSteps, warn fun
 			if s.Status != "CORTEX_STEP_STATUS_DONE" || s.Error != nil {
 				continue
 			}
-			change, err := q.change(s.CodeAction, saved.Workspaces)
+			change, err := q.change(s, saved.Workspaces)
 			if err != nil {
 				warn(fmt.Sprintf("step %d: %v", n, err))
 				continue
@@ -156,7 +156,8 @@ func (q historyQuery) changes(c mcp.Conversation, saved mcp.SavedSteps, warn fun
 	return changes
 }
 
-func (q historyQuery) change(action *daemon.CodeAction, workspaces []string) (historyChange, error) {
+func (q historyQuery) change(s daemon.Step, workspaces []string) (historyChange, error) {
+	action := s.CodeAction
 	var result struct {
 		Edit *struct{ AbsoluteURI string }
 	}
@@ -183,10 +184,10 @@ func (q historyQuery) change(action *daemon.CodeAction, workspaces []string) (hi
 	case spec.CreateFile != nil:
 		file = spec.CreateFile.Path
 		change.Kind = "create"
-		if spec.CreateFile.Overwrite {
-			change.Kind = "overwrite"
-		} else if spec.CreateFile.Append {
+		if spec.CreateFile.Append || appendCalled(s) {
 			change.Kind = "append"
+		} else if spec.CreateFile.Overwrite {
+			change.Kind = "overwrite"
 		}
 	}
 	if file == nil || file.AbsoluteURI == "" && len(file.WorkspaceURIsToRelativePaths) == 0 {
@@ -199,6 +200,14 @@ func (q historyQuery) change(action *daemon.CodeAction, workspaces []string) (hi
 		change.Diff = mcp.Redact(action.FormattedDiff())
 	}
 	return change, err
+}
+
+// appendCalled reports whether the tool call asked to append. agy 1.5.7 records
+// an append to a file as an overwrite, and only the call's arguments differ.
+func appendCalled(s daemon.Step) bool {
+	var args struct{ Append bool }
+	call := s.Metadata.ToolCall
+	return call != nil && json.Unmarshal([]byte(call.ArgumentsJSON), &args) == nil && args.Append
 }
 
 func historyEvents(n int, s daemon.Step) []historyEvent {

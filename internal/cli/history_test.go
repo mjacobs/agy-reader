@@ -134,6 +134,36 @@ func TestHistoryCountsOnlyRecordedChanges(t *testing.T) {
 	}
 }
 
+// agy 1.5.7 records an append as a createFile with overwrite set. Only the tool
+// call says it was an append; other releases set append on the createFile.
+func TestHistoryTellsAppendsFromOverwrites(t *testing.T) {
+	for name, tt := range map[string]struct{ call, spec, want string }{
+		"append in the tool call":   {`{\"Append\":true}`, `"overwrite":true,`, "append"},
+		"append in the file action": {`{}`, `"append":true,`, "append"},
+		"append recorded twice":     {`{\"Append\":true}`, `"append":true,`, "append"},
+		"no append":                 {`{\"Append\":false,\"Overwrite\":true}`, `"overwrite":true,`, "overwrite"},
+		"unreadable arguments":      {`[`, `"overwrite":true,`, "overwrite"},
+		"new file":                  {`{}`, ``, "create"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, dir := showStore(t)
+			step := `{"type":"CORTEX_STEP_TYPE_CODE_ACTION","status":"CORTEX_STEP_STATUS_DONE",
+				"metadata":{"toolCall":{"name":"write_file","argumentsJson":"` + tt.call + `"}},
+				"codeAction":{"actionSpec":{"createFile":{` + tt.spec + `"path":{"absoluteUri":"file:///project/a.go"}}},
+				"actionResult":{"edit":{"absoluteUri":"file:///project/a.go"}}}}`
+			writeFileT(t, filepath.Join(dir, exHealth+".trajectory.json"), historySession(exHealth, "/project", step))
+			out, _, err := history("--root", root, "a.go", "--format=json")
+			var report struct{ Changes []struct{ Kind string } }
+			if err != nil || json.Unmarshal([]byte(out), &report) != nil || len(report.Changes) != 1 {
+				t.Fatalf("expected one change: %v\n%s", err, out)
+			}
+			if got := report.Changes[0].Kind; got != tt.want {
+				t.Errorf("kind %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestHistoryScopesThePath(t *testing.T) {
 	root, dir := showStore(t)
 	const file = "lib/a #1%20.go"

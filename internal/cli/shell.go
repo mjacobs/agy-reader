@@ -25,8 +25,17 @@ func shellWord(s string) string {
 	}
 	// Keep the command on one line even for names containing terminal
 	// controls. Not every shell reads $'...', but printf %b is standard.
+	// $(...) drops line breaks at the end, so those few are quoted as they are.
+	body := strings.TrimRight(s, "\n")
+	end := s[len(body):]
+	if end != "" {
+		end = quote(end)
+	}
+	if body == "" {
+		return end
+	}
 	var b strings.Builder
-	for _, r := range s {
+	for _, r := range body {
 		switch {
 		case r == '\\':
 			b.WriteString(`\\`)
@@ -38,5 +47,5 @@ func shellWord(s string) string {
 			}
 		}
 	}
-	return `"$(printf %b ` + quote(b.String()) + `)"`
+	return `"$(printf %b ` + quote(b.String()) + `)"` + end
 }
