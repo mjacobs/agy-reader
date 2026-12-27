@@ -1847,6 +1847,12 @@ checked again, so run the command when it is not in use. A record with a
 fails the comparison, since agy never sends that field. Records over a limit (4 MiB
 for one, 512 MiB or 10,000 records in total) are not compared.
 
+Watch leaves a fully checked sidecar alone until the transcript changes. It then
+saves the new transcript, which is no longer fully checked, and keeps the digests of
+the last comparison in `comparedExecutors`, so that the next `--sync` asks agy only
+for records from the first new or changed one on. That block says nothing about the
+records stored now. Watch does not notice a change in executor metadata alone.
+
 A reader from before this check accepts a `verified-transcript-v1` sidecar as its
 own, whichever blocks it has, and replaces a `verified-transcript-executors-v1` one
 with its own transcript. Full-source exports, such as `audit-sweep --save-full`,

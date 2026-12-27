@@ -1,11 +1,13 @@
 package session_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +23,7 @@ import (
 	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/session"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
+	"github.com/mjacobs/agy-reader/internal/watcher"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
@@ -452,6 +455,61 @@ func TestExecutorRetiredFieldKeepsTranscript(t *testing.T) {
 	retired := field(cascade.Number(), field(planner.Number(), field(50, nil)))
 	execSource(t, s.PBPath, "UPDATE executor_metadata SET data=CAST(data||? AS BLOB) WHERE idx=0", retired)
 	wantTranscriptOnly(t, syncLarge(t, large.Daemon(30).Serve(t), s), "executor record 0: has source-only fields")
+}
+
+// Watch saves the transcript of a large conversation and never asks for its
+// executor records. It leaves a complete copy alone until the transcript changes,
+// and then keeps what the next sync can reuse.
+func TestWatchNeverComparesExecutors(t *testing.T) {
+	slowUnderRace(t)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "fixture-secret")
+	root := t.TempDir()
+	s := largeSession(filepath.Join(root, "conversations", testfixture.LargeID+".db"))
+	large.Write(t, s.PBPath)
+	d := large.Daemon(30)
+	url := d.Serve(t)
+	failures := 0
+	poll := func(why string, synced int) {
+		t.Helper()
+		var logs bytes.Buffer
+		got, _, upToDate, _, _ := watcher.WatchTickPolicy(t.Context(), daemon.NewClient(url), root, log.New(&logs, "", 0), &failures, true, nil)
+		if asked := d.Asked(); got != synced || upToDate != 1-synced || len(asked) != 0 {
+			t.Fatalf("%s: synced %d, up to date %d, pages %v\n%s", why, got, upToDate, asked, logs.String())
+		}
+		if note := "34 executor metadata records omitted (not checked; to check them: agy-reader --sync " + testfixture.LargeID + ")"; synced == 1 && !strings.Contains(logs.String(), note) {
+			t.Fatalf("%s:\n%s", why, logs.String())
+		}
+	}
+	poll("first copy", 1)
+	poll("unchanged", 0)
+	wantReason(t, s, completeness.TranscriptReason, "saved by watch")
+
+	wantCompared(t, syncLarge(t, url, s), large.N)
+	d.Asked()
+	complete, err := os.ReadFile(s.SidecarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poll("after a sync", 0)
+	execSource(t, s.PBPath, changeOneRecord)
+	poll("a record alone changed", 0)
+	if now, err := os.ReadFile(s.SidecarPath); err != nil || !bytes.Equal(now, complete) {
+		t.Fatalf("watch changed the copy: %v", err)
+	}
+	wantReason(t, s, completeness.TranscriptReason, "a record alone changed")
+
+	large.SetCommand(t, s.PBPath, "echo second")
+	d.Set(func() { d.Command = "echo second" })
+	poll("the transcript changed", 1)
+	if a := savedLarge(t, s); a.Representation != completeness.TranscriptRepresentation || a.Executors != nil || a.Compared == nil || a.ExecutorCheck != nil {
+		t.Fatalf("saved %+v", a)
+	}
+	wantReason(t, s, completeness.TranscriptReason, "the transcript changed")
+	syncLarge(t, url, s)
+	if asked := d.Asked(); !slices.Equal(asked, []int{2}) {
+		t.Fatalf("pages asked for: %v, want those from the changed record on", asked)
+	}
 }
 
 // Reading a conversation without --sync saves its transcript again. That does not
