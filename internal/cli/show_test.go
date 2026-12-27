@@ -272,6 +272,17 @@ func TestShowOlderSessionFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	contains(t, "transcript", out, "After the fork", "- Source: saved copy, not verified")
+
+	// The older file can be a worker's. latest opens the copy, so it goes by that.
+	testfixture.LegacySource(t, filepath.Join(dir, exHealth+".pb"),
+		exportSession(exHealth, "shop-api", "Old worker", `,"parentConversationId":"`+exHealth2+`"`))
+	for _, command := range []string{"show", "brief"} {
+		var stdout, stderr bytes.Buffer
+		if err := Run([]string{command, "--root", root, "latest"}, &stdout, &stderr); err != nil {
+			t.Fatalf("%s: %v\n%s", command, err, stderr.String())
+		}
+		contains(t, command, stdout.String(), "After the fork")
+	}
 }
 
 func TestShowAsksWhichConversation(t *testing.T) {
