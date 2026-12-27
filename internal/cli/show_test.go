@@ -449,7 +449,19 @@ func TestShowClaimsVerificationOnlyWithEvidence(t *testing.T) {
 	stamped := func(raw []byte, record string) []byte {
 		return append([]byte(`{"agyReader":{"completeness":{`+record+`}},`), raw[1:]...)
 	}
-	record := `"profile":"p","sourceDigest":"s","payloadDigest":"` + digest + `"`
+	source := strings.Repeat("0123456789abcdef", 4)
+	// fields is the record sync leaves, with some of it replaced; "" leaves one out.
+	fields := func(profile, source, representation string) string {
+		out := `"payloadDigest":"` + digest + `"`
+		for name, value := range map[string]string{"profile": profile, "sourceDigest": source, "representation": representation} {
+			if value != "" {
+				out += fmt.Sprintf(",%q:%q", name, value)
+			}
+		}
+		return out
+	}
+	const projection = "supported-daemon-projection"
+	record := fields("p", source, projection)
 	for name, tc := range map[string]struct {
 		data []byte
 		want string
@@ -458,7 +470,16 @@ func TestShowClaimsVerificationOnlyWithEvidence(t *testing.T) {
 		"no record":       {raw, "saved copy, not verified"},
 		"changed since":   {bytes.Replace(stamped(raw, record), []byte("Verified text"), []byte("Another text"), 1), "saved copy, not verified"},
 		"first capture":   {stamped(raw, record+`,"state":"unverified"`), "saved copy, not verified"},
-		"no source named": {stamped(raw, `"payloadDigest":"`+digest+`"`), "saved copy, not verified"},
+		"no source named": {stamped(raw, fields("p", "", projection)), "saved copy, not verified"},
+		"transcript": {stamped(raw, fields("p", source, completeness.TranscriptRepresentation)),
+			"saved copy, verified against the session file when it was saved"},
+		"source and no representation": {stamped(raw, fields("p", "s", "")), "saved copy, not verified"},
+		"no representation":            {stamped(raw, fields("p", source, "")), "saved copy, not verified"},
+		"unknown representation":       {stamped(raw, fields("p", source, "something-else")), "saved copy, not verified"},
+		"no profile":                   {stamped(raw, fields("", source, projection)), "saved copy, not verified"},
+		"short source digest":          {stamped(raw, fields("p", "s", projection)), "saved copy, not verified"},
+		"upper case source digest":     {stamped(raw, fields("p", strings.ToUpper(source), projection)), "saved copy, not verified"},
+		"source digest not hex":        {stamped(raw, fields("p", strings.Repeat("z", 64), projection)), "saved copy, not verified"},
 	} {
 		writeFileT(t, filepath.Join(dir, exHealth+".trajectory.json"), tc.data)
 		out, _, err := show("--root", root, "latest")
@@ -466,6 +487,12 @@ func TestShowClaimsVerificationOnlyWithEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 		contains(t, name, out, "- Source: "+tc.want+"\n")
+		// brief and history read the copy the same way.
+		var brief, warnings bytes.Buffer
+		if err := Run([]string{"brief", "--root", root, "latest"}, &brief, &warnings); err != nil {
+			t.Fatal(err)
+		}
+		contains(t, name+" brief", brief.String(), tc.want)
 	}
 }
 

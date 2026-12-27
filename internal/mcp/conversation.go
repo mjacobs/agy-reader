@@ -243,7 +243,7 @@ func readProvenance(data []byte) provenance {
 	p := provenance{id: doc.CascadeID}
 	if a := completeness.ReadAttestation(data); a != nil {
 		digest, err := completeness.PayloadDigest(data)
-		p.verified = err == nil && a.State == "" && a.SourceDigest != "" && a.PayloadDigest == digest
+		p.verified = err == nil && a.Recorded() && a.PayloadDigest == digest
 	}
 	return p
 }

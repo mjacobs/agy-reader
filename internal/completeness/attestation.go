@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 )
 
 // Attestation records a verified supported daemon projection. It is not a claim
@@ -30,6 +31,15 @@ type Attestation struct {
 const representation = "supported-daemon-projection"
 
 const TranscriptRepresentation = "verified-transcript-v1"
+
+// Recorded reports whether a has every field that verification writes. It says
+// nothing about whether the payload or the source still match.
+func (a *Attestation) Recorded() bool {
+	digest, err := hex.DecodeString(a.SourceDigest)
+	return a.State == "" && a.Profile != "" &&
+		(a.Representation == representation || a.Representation == TranscriptRepresentation) &&
+		err == nil && len(digest) == sha256.Size && a.SourceDigest == strings.ToLower(a.SourceDigest)
+}
 
 func (s *Snapshot) representation() string {
 	if s.OmittedExecutors > 0 {
