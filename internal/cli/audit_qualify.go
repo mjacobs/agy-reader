@@ -208,6 +208,10 @@ func sourceSinceSweep(entry SweepSession, current map[string]discovery.Session) 
 		return "source no longer present in the root; rerun audit-sweep"
 	}
 	expected := completeness.ProfileForPath(s.PBPath)
+	executors := executorDigestsVerified(entry.ReaderSync, entry.ReaderSyncReason)
+	if executors {
+		expected = completeness.ExecutorsProfile
+	}
 	if entry.Profile != expected {
 		return "verified under completeness profile " + entry.Profile + ", not the current " + expected + "; rerun audit-sweep"
 	}
@@ -217,14 +221,31 @@ func sourceSinceSweep(entry SweepSession, current map[string]discovery.Session) 
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	snapshot, err := completeness.ReadSnapshot(ctx, s.PBPath)
+	digest, err := sourceDigest(ctx, s.PBPath, executors)
 	if err != nil {
 		return "source unreadable since the sweep (" + err.Error() + "); rerun audit-sweep"
 	}
-	if snapshot.Digest != entry.SourceDigest {
+	if digest != entry.SourceDigest {
 		return "source changed since the sweep; rerun audit-sweep"
 	}
 	return ""
+}
+
+// sourceDigest is the digest that a sweep records for the source at path, with its
+// executor records identified one by one if executors is set.
+func sourceDigest(ctx context.Context, path string, executors bool) (string, error) {
+	if !executors {
+		snapshot, err := completeness.ReadSnapshot(ctx, path)
+		if err != nil {
+			return "", err
+		}
+		return snapshot.Digest, nil
+	}
+	snapshot, err := completeness.ReadSyncSnapshot(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	return snapshot.ExecutorsDigest(path)
 }
 
 func liveQualification(sessions []discovery.Session) func(string) (string, string) {

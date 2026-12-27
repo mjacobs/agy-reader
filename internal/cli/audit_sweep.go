@@ -48,9 +48,12 @@ type SweepSession struct {
 }
 
 type SweepReaderSummary struct {
-	SQLite             int `json:"sqlite"`
-	Protobuf           int `json:"protobuf"`
-	Verified           int `json:"verified"`
+	SQLite   int `json:"sqlite"`
+	Protobuf int `json:"protobuf"`
+	Verified int `json:"verified"`
+	// ExecutorDigests is how many of Verified and VerifiedSourceOnly have
+	// executor metadata that was checked but is not in the sidecar.
+	ExecutorDigests    int `json:"verifiedExecutorDigests,omitempty"`
 	VerifiedSourceOnly int `json:"verifiedSourceOnly"`
 	NotVerified        int `json:"notVerified"`
 	Legacy             int `json:"legacyUnverifiable"`
@@ -60,6 +63,9 @@ func (r SweepReaderSummary) Counts() string {
 	sourceOnly := ""
 	if r.VerifiedSourceOnly > 0 {
 		sourceOnly = fmt.Sprintf(" verified-with-source-only-fields=%d", r.VerifiedSourceOnly)
+	}
+	if r.ExecutorDigests > 0 {
+		sourceOnly = fmt.Sprintf(" executor-metadata-checked-not-saved=%d", r.ExecutorDigests) + sourceOnly
 	}
 	if r.Protobuf == 0 {
 		return fmt.Sprintf("verified=%d/%d SQLite%s not-verified=%d legacy-unverifiable=%d", r.Verified, r.SQLite, sourceOnly, r.NotVerified, r.Legacy)
@@ -197,7 +203,7 @@ func RunAuditSweepTo(ctx context.Context, args []string, out io.Writer) error {
 			return fmt.Errorf("audit-sweep: %s: %w; incomplete corpus retained at %s (do not use --corpus-swept)", s.CascadeID, fetchErr, *dest)
 		}
 		entry := SweepSession{FileID: s.CascadeID, CascadeID: t.CascadeID, Steps: len(t.Steps)}
-		qualifyErr := qualifySweepSession(ctx, client, s, *timeout, &entry)
+		qualifyErr := qualifySweepSession(ctx, client, s, *timeout, !*saveFull, &entry)
 		// Qualification compares its own fetch with the source, so a verified
 		// result says nothing yet about the two responses saved above.
 		if qualifyErr == nil && *saveFull && entry.ReaderSync == ReaderSyncVerified {
@@ -284,15 +290,26 @@ func selectedSweepIdentity(ctx context.Context, s discovery.Session, id string) 
 	return err == nil && id == daemon.CanonicalCascadeID(snapshot.CascadeID())
 }
 
-func qualifySweepSession(ctx context.Context, client *daemon.Client, s discovery.Session, timeout time.Duration, entry *SweepSession) error {
+// qualifySweepSession verifies s against its source. With executors it also
+// compares the executor records of a conversation too large to save with them, in a
+// timeout of their own. A copy saved in full by --save-full is not held to those.
+func qualifySweepSession(ctx context.Context, client *daemon.Client, s discovery.Session, timeout time.Duration, executors bool, entry *SweepSession) error {
 	entry.Source = SourceSQLite
 	if strings.HasSuffix(s.PBPath, ".pb") {
 		entry.Source = SourceLegacyProtobuf
 	}
 
+	// A sweep qualifies the running agy, so no comparison recorded in a live
+	// sidecar, which an earlier agy may have answered, may stand in for its own.
+	s.SidecarPath = ""
 	verifyCtx, cancel := context.WithTimeout(ctx, timeout)
 	t, err := session.Fetch(verifyCtx, client, s)
 	cancel()
+	if err == nil && t.CheckExecutors != nil && executors {
+		checkCtx, cancel := context.WithTimeout(ctx, timeout)
+		t.CheckExecutors(checkCtx)
+		cancel()
+	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}
@@ -304,9 +321,17 @@ func qualifySweepSession(ctx context.Context, client *daemon.Client, s discovery
 			entry.ReaderSyncReason = t.Verification.Reason
 			entry.SourceDigest = t.Verification.SourceDigest
 			entry.Profile = t.Verification.Profile
-			if t.Verification.OmittedExecutors > 0 {
+			switch {
+			case t.Verification.Executors != nil:
+				entry.ReaderSyncReason = t.Verification.ExecutorsVerifiedReason()
+			case t.Verification.OmittedExecutors > 0:
 				entry.ReaderSync = "transcript-only"
 				entry.ReaderSyncReason = completeness.TranscriptReason
+				if check := t.Verification.ExecutorCheck; check != nil {
+					entry.ReaderSyncReason += " (not checked: " + check.Reason + ")"
+				} else if t.CheckExecutors == nil {
+					entry.ReaderSyncReason = completeness.TranscriptTooLargeReason
+				}
 			}
 		}
 	case errors.As(err, &contentErr):
@@ -359,6 +384,9 @@ func (r *SweepReaderSummary) Add(s SweepSession) {
 		r.Protobuf++
 	} else {
 		r.SQLite++
+	}
+	if executorDigestsVerified(s.ReaderSync, s.ReaderSyncReason) {
+		r.ExecutorDigests++
 	}
 	switch {
 	case session.SourceOnlyVerified(s.ReaderSync, s.ReaderSyncReason):

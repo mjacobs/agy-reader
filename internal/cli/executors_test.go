@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
 	"log"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/mjacobs/agy-reader/internal/session"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
 	"github.com/mjacobs/agy-reader/internal/watcher"
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 func init() {
@@ -96,6 +98,14 @@ func (l *largeStore) qualify(manifest string) (string, error) {
 	return out.String(), err
 }
 
+func (l *largeStore) sweep(t *testing.T, args ...string) (out, manifest string, m SweepManifest, err error) {
+	t.Helper()
+	var b bytes.Buffer
+	dest := filepath.Join(t.TempDir(), "sweep")
+	err = RunAuditSweepTo(t.Context(), append([]string{"--root", l.root, "--out", dest, "--timeout", "10m"}, args...), &b)
+	return b.String(), filepath.Join(dest, "manifest.json"), readSweepManifest(t, dest), err
+}
+
 // Watch saves the transcript alone, and every output that says so names the command
 // that checks the rest. After it the conversation is fully checked, until one of
 // its records changes.
@@ -140,5 +150,86 @@ func TestSyncChecksWhatWatchLeavesOut(t *testing.T) {
 	assertOutputStrings(t, out, []string{" 1 verified transcripts,"}, []string{"--sync"})
 	if out, err = l.qualify(""); err == nil || !strings.Contains(out, completeness.TranscriptTooLargeReason+"\n") {
 		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+// A sweep asks the running agy for every record, whatever the saved copy says, and
+// a conversation that it checked so qualifies a record.
+func TestSweepChecksLargeConversation(t *testing.T) {
+	l := newLargeStore(t)
+	l.serve(t)
+	l.sync(t)
+	l.d.Asked()
+	out, manifest, m, err := l.sweep(t)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if m.ReaderSync.Verified != 1 || m.ReaderSync.ExecutorDigests != 1 || m.ReaderSync.NotVerified != 0 || m.Sessions[0].Profile != completeness.ExecutorsProfile {
+		t.Fatalf("manifest: %+v", m)
+	}
+	assertOutputStrings(t, out, []string{"reader sync verified=1/1 SQLite executor-metadata-checked-not-saved=1 not-verified=0"}, []string{"NOT VERIFIED"})
+	// Once for the response to save, which is too large, and once to compare.
+	if pages := fmt.Sprint(l.d.Asked()); pages != "[0 30 0 30]" {
+		t.Fatalf("pages asked for: %s", pages)
+	}
+	if out, err = l.qualify(manifest); err != nil || !strings.Contains(out, " VERIFIED WITH EXECUTOR METADATA NOT SAVED (audit-sweep manifest): "+completeness.ExecutorsReason+"\n") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	// A full copy of such a conversation is still refused.
+	if _, _, m, err = l.sweep(t, "--save-full"); err == nil || !strings.Contains(err.Error(), "--save-full cannot save a full response") || m.Complete {
+		t.Fatalf("--save-full: %v", err)
+	}
+	l.exec(t, "UPDATE executor_metadata SET data=(SELECT data FROM executor_metadata WHERE idx=1) WHERE idx=2")
+	if out, err = l.qualify(manifest); err == nil || !strings.Contains(out, "source changed since the sweep") {
+		t.Fatalf("qualified after a record changed: %v\n%s", err, out)
+	}
+}
+
+// When the comparison runs out of time, the sweep keeps the transcript, goes on and
+// says so.
+func TestSweepComparisonOutOfTime(t *testing.T) {
+	l := newLargeStore(t)
+	pages := 0
+	l.d.OnPage = func(int) {
+		pages++
+		l.d.Stall = pages > 2 // the first two are for the response to save
+	}
+	l.serve(t)
+	out, _, m, err := l.sweep(t, "--timeout", "8s")
+	if err != nil || !m.Complete || len(m.Sessions) != 1 || m.Sessions[0].ReaderSync != "transcript-only" {
+		t.Fatalf("%v, manifest %+v\n%s", err, m, out)
+	}
+	assertOutputStrings(t, out, []string{completeness.TranscriptReason + " (not checked: the comparison ran out of time)\n"}, nil)
+}
+
+// A large conversation whose source also carries a field that agy does not send
+// counts as verified with source-only fields, like a smaller one, and the reason
+// names both exceptions.
+func TestExecutorDigestsBesideSourceOnlyField(t *testing.T) {
+	l := newLargeStore(t)
+	record := testfixture.Message(t, "exa.cortex_pb.CortexStepGeneratorMetadata", []byte(sourceOnlyGeneratorRecord)).ProtoReflect()
+	planner := record.Mutable(record.Descriptor().Fields().ByName("planner_config")).Message()
+	planner.SetUnknown(protowire.AppendBytes(protowire.AppendTag(nil, 50, protowire.BytesType), nil))
+	l.exec(t, "INSERT INTO gen_metadata VALUES(0,?1,length(?1))", testfixture.Binary(t, record))
+	l.d.Generators = []string{sourceOnlyGeneratorRecord}
+	l.serve(t)
+	l.sync(t)
+	if _, report := l.doctor(t); report.VerifiedSourceOnly != 1 || report.VerifiedExecutorDigests != 0 {
+		t.Fatalf("doctor: %+v", report)
+	}
+	out, manifest, m, err := l.sweep(t)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if r := m.ReaderSync; r.Verified != 0 || r.VerifiedSourceOnly != 1 || r.ExecutorDigests != 1 || r.NotVerified != 0 {
+		t.Fatalf("sweep counts: %+v", r)
+	}
+	const both = "verified except declared source-only fields absent from RPC; executor metadata checked but not saved"
+	for source, manifest := range map[string]string{"audit-sweep manifest": manifest, "live sidecar attestation": ""} {
+		out, err := l.qualify(manifest)
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		assertOutputStrings(t, out, []string{"VERIFIED WITH SOURCE-ONLY FIELDS (" + source + "): " + both + "\n"}, []string{"NOT VERIFIED"})
 	}
 }
