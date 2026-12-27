@@ -459,13 +459,15 @@ func TestShowReadsWhichWorkersAParentStarted(t *testing.T) {
 		step   string
 		marked bool
 	}{
-		"named":                       {invoke("", named(exChild)), true},
-		"named in another case":       {invoke("", named(strings.ToUpper(exChild))), true},
-		"beside a damaged result":     {invoke("", `{"conversationId":7},`+named(exChild)), true},
-		"own step, source recorded":   {invoke(`"sourceTrajectoryStepInfo":{"cascadeId":"`+exHealth+`"}`, named(exChild)), true},
-		"inherited step":              {invoke(inherited, named(exChild)), false},
-		"a conversation itself":       {invoke("", named(exHealth)), false},
-		"results that are not a list": {`{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","invokeSubagent":{"results":"lost"}}`, false},
+		"named":                        {invoke("", named(exChild)), true},
+		"named in another case":        {invoke("", named(strings.ToUpper(exChild))), true},
+		"the only worker, on the step": {`{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","invokeSubagent":{"conversationId":"` + exChild + `"}}`, true},
+		"a damaged id on the step":     {`{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","invokeSubagent":{"conversationId":7,"results":[` + named(exChild) + `]}}`, true},
+		"beside a damaged result":      {invoke("", `{"conversationId":7},`+named(exChild)), true},
+		"own step, source recorded":    {invoke(`"sourceTrajectoryStepInfo":{"cascadeId":"`+exHealth+`"}`, named(exChild)), true},
+		"inherited step":               {invoke(inherited, named(exChild)), false},
+		"a conversation itself":        {invoke("", named(exHealth)), false},
+		"results that are not a list":  {`{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","invokeSubagent":{"results":"lost"}}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root, dir := showStore(t)

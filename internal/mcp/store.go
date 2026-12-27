@@ -614,15 +614,22 @@ func (s *summaryStep) UnmarshalJSON(data []byte) error {
 		s.message = step.UserInput.UserResponse
 	}
 	if step.Type == "CORTEX_STEP_TYPE_INVOKE_SUBAGENT" {
-		// One result at a time: a damaged one costs only its own link.
+		// The step names one worker itself or lists them as results. One at
+		// a time: a damaged one costs only its own link.
 		var invoked struct {
-			Results []json.RawMessage `json:"results"`
+			ConversationID any               `json:"conversationId"`
+			Results        []json.RawMessage `json:"results"`
 		}
 		_ = json.Unmarshal(step.InvokeSubagent, &invoked)
+		single, _ := invoked.ConversationID.(string)
+		ids := []string{single}
 		for _, raw := range invoked.Results {
 			var result daemon.SubagentResult
 			_ = json.Unmarshal(raw, &result)
-			if id := daemon.CanonicalCascadeID(result.ConversationID); id != "" {
+			ids = append(ids, result.ConversationID)
+		}
+		for _, raw := range ids {
+			if id := daemon.CanonicalCascadeID(raw); id != "" {
 				s.invoke.Metadata.SourceTrajectoryStepInfo = step.Metadata.SourceTrajectoryStepInfo
 				s.started = append(s.started, id)
 			}
