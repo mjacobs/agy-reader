@@ -132,7 +132,9 @@ class TestScrubber(unittest.TestCase):
             (sweep / "corpus" / f"{cid}.trajectory.json").write_text(json.dumps(payload), encoding="utf-8")
             (sweep / "full" / f"{cid}.full.json").write_text(json.dumps(payload), encoding="utf-8")
             (sweep / "manifest.json").write_text(
-                json.dumps({"manifestVersion": 5, "complete": True, "sessions": [{"fileId": cid}]}),
+                json.dumps(
+                    {"manifestVersion": 5, "complete": True, "sessions": [{"fileId": cid, "readerSync": "verified"}]}
+                ),
                 encoding="utf-8",
             )
             sweep_out = Path(td) / "sweep-out"
@@ -324,7 +326,8 @@ class TestScrubber(unittest.TestCase):
         cid2 = "22222222-3333-4444-8555-666666666666"
 
         def manifest(**extra: object) -> dict:
-            return {"manifestVersion": 5, "complete": True, "selected": 1, "sessions": [{"fileId": cid1}], **extra}
+            sessions = [{"fileId": cid1, "readerSync": "verified"}]
+            return {"manifestVersion": 5, "complete": True, "selected": 1, "sessions": sessions, **extra}
 
         cases = {
             # What a sweep leaves when the second session's full request fails.
@@ -346,6 +349,47 @@ class TestScrubber(unittest.TestCase):
                     (sweep / "manifest.json").write_text(json.dumps(man), encoding="utf-8")
                 with self.assertRaises(RuntimeError):
                     cpc.scrub_directory(sweep, Path(td) / "out")
+
+    def test_scrub_directory_refuses_unverified_conversations(self) -> None:
+        cids = [f"{n}0000000-0000-4000-8000-000000000001" for n in "1234"]
+        sessions = [
+            {"fileId": cids[0], "readerSync": "verified"},
+            {"fileId": cids[1], "readerSync": "unknown", "readerSyncReason": "invented reason"},
+            {"fileId": cids[2], "readerSync": "incomplete", "readerSyncReason": "other reason"},
+            {"fileId": cids[3]},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            sweep, out = Path(td) / "sweep", Path(td) / "out"
+            (sweep / "corpus").mkdir(parents=True)
+            (sweep / "full").mkdir()
+            for cid in cids:
+                (sweep / "corpus" / f"{cid}.trajectory.json").write_text(json.dumps({"cascadeId": cid}), encoding="utf-8")
+                # A downgraded conversation has no full response.
+                if cid != cids[2]:
+                    (sweep / "full" / f"{cid}.full.json").write_text(json.dumps({"cascadeId": cid}), encoding="utf-8")
+            (sweep / "manifest.json").write_text(
+                json.dumps({"manifestVersion": 5, "complete": True, "selected": 4, "sessions": sessions}),
+                encoding="utf-8",
+            )
+            for only in (None, {cids[0]}):
+                with self.subTest(only=only), self.assertRaises(RuntimeError) as caught:
+                    cpc.scrub_directory(sweep, out, only_slugs=only)
+                message = str(caught.exception)
+                for named in (
+                    f"{cids[1]} (unknown: invented reason)",
+                    f"{cids[2]} (incomplete: other reason)",
+                    f"{cids[3]} (no state: no reason)",
+                ):
+                    self.assertIn(named, message)
+                self.assertNotIn(cids[0], message)
+                self.assertEqual(list(out.iterdir()), [])
+
+            # The pair alone, outside the sweep, can still be imported on purpose.
+            pair = Path(td) / "refusal-case"
+            pair.mkdir()
+            shutil.copy(sweep / "corpus" / f"{cids[1]}.trajectory.json", pair / "default.json")
+            shutil.copy(sweep / "full" / f"{cids[1]}.full.json", pair / "full.json")
+            self.assertEqual([c["slug"] for c in cpc.scrub_directory(pair, out)["cases"]], ["refusal-case"])
 
     def test_main_live_forwards_id_start_and_exits_nonzero_on_zero_captured(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mjacobs/agy-reader/internal/completeness"
+	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -589,6 +591,66 @@ func TestAuditSweepSaveFullNeverKeepsAMismatchedPair(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(dest, "full", sweepTestID+".full.json")); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("mismatched pair kept: %v", err)
+			}
+		})
+	}
+}
+
+// Two refusals of checkSavedPair that a changed daemon response cannot reach.
+// The saved responses match the source, so only the branch under test refuses them.
+func TestCheckSavedPairRefuses(t *testing.T) {
+	good := qualifyPayload(sweepTestID)
+	for _, tc := range []struct {
+		name   string
+		change func(full, presentation *daemon.Trajectory, entry *SweepSession)
+		state  completeness.State
+		reason string
+	}{
+		{"nothing changed", func(*daemon.Trajectory, *daemon.Trajectory, *SweepSession) {}, completeness.Verified, ""},
+		{"source digest changed", func(_, _ *daemon.Trajectory, e *SweepSession) { e.SourceDigest = "an earlier digest" },
+			completeness.Incomplete, "persisted source changed"},
+		{"full with reader metadata", func(f, _ *daemon.Trajectory, _ *SweepSession) { f.AgyReader = &daemon.ReaderMetadata{} },
+			completeness.Unknown, "reader-only"},
+		{"full with compaction info", func(f, _ *daemon.Trajectory, _ *SweepSession) { f.CompactionInfo = &daemon.CompactionInfo{} },
+			completeness.Unknown, "reader-only"},
+		{"ordinary with reader metadata", func(_, p *daemon.Trajectory, _ *SweepSession) { p.AgyReader = &daemon.ReaderMetadata{} },
+			completeness.Unknown, "reader-only"},
+		{"ordinary with compaction info", func(_, p *daemon.Trajectory, _ *SweepSession) { p.CompactionInfo = &daemon.CompactionInfo{} },
+			completeness.Unknown, "reader-only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			dbPath := filepath.Join(dir, sweepTestID+".db")
+			if err := testfixture.Source(t, dbPath, good).Close(); err != nil {
+				t.Fatal(err)
+			}
+			snap, err := completeness.ReadSyncSnapshot(t.Context(), dbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fullPath := filepath.Join(dir, "full.json")
+			if err := os.WriteFile(fullPath, good, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			full, presentation := &daemon.Trajectory{RawJSON: good}, &daemon.Trajectory{RawJSON: good}
+			entry := SweepSession{ReaderSync: ReaderSyncVerified, SourceDigest: snap.Digest}
+			tc.change(full, presentation, &entry)
+			s := discovery.Session{CascadeID: sweepTestID, PBPath: dbPath}
+			if err := checkSavedPair(t.Context(), s, time.Minute, full, presentation, fullPath, &entry); err != nil {
+				t.Fatal(err)
+			}
+			_, statErr := os.Stat(fullPath)
+			if tc.state == completeness.Verified {
+				if entry.ReaderSync != ReaderSyncVerified || statErr != nil {
+					t.Fatalf("good pair refused: %+v, %v", entry, statErr)
+				}
+				return
+			}
+			if entry.ReaderSync != string(tc.state) || !strings.Contains(entry.ReaderSyncReason, tc.reason) || entry.SourceDigest != "" {
+				t.Fatalf("entry = %+v", entry)
+			}
+			if !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("full response kept: %v", statErr)
 			}
 		})
 	}

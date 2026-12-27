@@ -1133,11 +1133,19 @@ def scrub_directory(
             if not isinstance(sessions, list):
                 raise RuntimeError(f"invalid audit-sweep manifest sessions under {input_dir}")
             file_ids = []
+            unverified = []
             for s in sessions:
                 fid = s.get("fileId") if isinstance(s, dict) else None
                 if not isinstance(fid, str) or not fid:
                     raise RuntimeError(f"invalid audit-sweep session entry under {input_dir}")
                 file_ids.append(fid)
+                if s.get("readerSync") != "verified":
+                    state = s.get("readerSync") or "no state"
+                    unverified.append(f"{fid} ({state}: {s.get('readerSyncReason') or 'no reason'})")
+            if unverified:
+                raise RuntimeError(
+                    f"refusing audit-sweep under {input_dir}, conversations not verified: " + "; ".join(unverified)
+                )
             if "selected" in sweep and sweep["selected"] != len(set(file_ids)):
                 raise RuntimeError(
                     f"audit-sweep manifest selected={sweep['selected']} disagrees with "
