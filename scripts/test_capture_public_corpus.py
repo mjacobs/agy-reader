@@ -458,6 +458,26 @@ class TestPrivacyGate(unittest.TestCase):
             rel = f"cases/syn-synthetic-secrets/{name}: holds FAKE_TEST_"
             self.assertTrue(any(i.startswith(rel) for i in issues), issues)
 
+    def test_finds_a_marker_split_between_reply_pieces(self) -> None:
+        cid = "10000000-0000-4000-8000-000000000001"
+        pieces = [{"text": {"text": "API_KEY=FAKE_"}}, {"text": {"text": "TEST_API_KEY_1234567890abcdef"}}]
+        step = {"plannerResponse": {"steps": [{"content": {"content": pieces}}]}}
+        pair = json.dumps({"cascadeId": cid, "steps": [step]})
+        case = {"id": cid, "slug": "split", "fullFile": "full.json", "defaultFile": "default.json"}
+        listed = [f"{n}: holds FAKE_TEST_ values" for n in ("full.json", "default.json")]
+        for name, cases, want in (
+            ("unflagged", [case], listed),
+            ("flagged", [{**case, "syntheticSecrets": True}], []),
+            ("unlisted", [], sorted(listed)),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as td:
+                corpus = Path(td)
+                for file_name in ("full.json", "default.json"):
+                    (corpus / file_name).write_text(pair, encoding="utf-8")
+                (corpus / "manifest.json").write_text(json.dumps({"cases": cases}), encoding="utf-8")
+                got = [i.split(" but no case")[0] for i in cpc.check_privacy_corpus(corpus)]
+                self.assertEqual(got, want)
+
     def test_finds_values_on_a_later_line_of_serialized_json(self) -> None:
         token = "ghp_" + "ABCDEFGHIJKLMNOP"
         arguments = json.dumps({"Content": "first line\n" + token})

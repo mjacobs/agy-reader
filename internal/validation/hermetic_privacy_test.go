@@ -279,7 +279,9 @@ func privacyScanRoots(validationDir string, roots []string) (findings []string, 
 			}
 			allowSynthetic := syntheticFiles[filepath.Clean(path)]
 			if absRoot == absValidation && !allowSynthetic && path != filepath.Join(absValidation, "manifest.json") &&
-				bytes.Contains(data, []byte(privacySyntheticMarker)) {
+				slices.ContainsFunc(append([][]byte{data}, privacySplitReplies(data)...), func(text []byte) bool {
+					return bytes.Contains(text, []byte(privacySyntheticMarker))
+				}) {
 				findings = append(findings, fmt.Sprintf("%s: holds %s values but no case sets syntheticSecrets for it", rel, privacySyntheticMarker))
 			}
 			for _, f := range privacyScanBytes(path, data, allowSynthetic) {
@@ -340,6 +342,32 @@ func TestPlantedSecretsRequireSyntheticFlag(t *testing.T) {
 		if !slices.ContainsFunc(findings, func(f string) bool { return strings.HasPrefix(f, want) }) {
 			t.Errorf("no finding for the unflagged %s in %d findings", name, len(findings))
 		}
+	}
+}
+
+func TestSplitMarkerRequiresSyntheticFlag(t *testing.T) {
+	data := []byte(`{"steps":[{"plannerResponse":{"steps":[{"content":{"content":[{"text":{"text":"API_KEY=FAKE_"}},{"text":{"text":"TEST_API_KEY_1234567890abcdef"}}]}}]}}]}`)
+	for _, flagged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("flagged=%t", flagged), func(t *testing.T) {
+			dir := t.TempDir()
+			manifest := fmt.Appendf(nil, `{"version":1,"cases":[{"slug":"split","fullFile":"case.json","syntheticSecrets":%t}]}`, flagged)
+			for name, body := range map[string][]byte{"case.json": data, "manifest.json": manifest} {
+				if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			findings, _, err := privacyScanRoots(dir, []string{dir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := filepath.Join(dir, "case.json") + ": holds " + privacySyntheticMarker
+			switch {
+			case flagged && len(findings) != 0:
+				t.Errorf("flagged case refused: %v", findings)
+			case !flagged && (len(findings) != 1 || !strings.HasPrefix(findings[0], want)):
+				t.Errorf("findings for the unflagged case = %v", findings)
+			}
+		})
 	}
 }
 
