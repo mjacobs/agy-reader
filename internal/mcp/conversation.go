@@ -139,9 +139,11 @@ func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 // SessionSaysSubagent reports whether the session file of a conversation that
 // was listed from a saved copy says it is a subagent's: the copy can be from
 // before that file was restored. Decoding a session file takes seconds, so ask
-// only about one that is to be opened. A file that cannot be read says nothing.
+// only about one that is to be opened. A file that cannot be read says nothing,
+// nor does an older one beside a session file that cannot be opened: the copy
+// is opened before it, and a listing that had to read it judged by it already.
 func (s *Store) SessionSaysSubagent(ctx context.Context, c Conversation) bool {
-	if c.entry.source == "" || c.State != StateBoth && c.State != StateOlderCopy {
+	if c.entry.source == "" || c.entry.blocked || c.State != StateBoth && c.State != StateOlderCopy {
 		return false
 	}
 	data, err := readOffline(ctx, c.entry.source)
