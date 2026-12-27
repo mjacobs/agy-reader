@@ -690,6 +690,67 @@ func TestShownNamesReadsBackEveryName(t *testing.T) {
 	}
 }
 
+// A step that viewed or edited a file can be searched by the name its "File:"
+// line shows.
+func TestSearchFindsFileNames(t *testing.T) {
+	kinds := map[string]string{
+		"view":          `"viewFile":{"absolutePathUri":%q,"content":"text"}`,
+		"view of lines": `"viewFile":{"absolutePathUri":%q,"startLine":3,"endLine":9,"content":"text"}`,
+		"picture":       `"viewFile":{"absolutePathUri":%q,"mediaData":{"mimeType":"image/png","uri":"file:///fixture/x.png"}}`,
+		"edit":          `"codeAction":{"actionSpec":{"command":{"file":{"absoluteUri":%q}}}}`,
+	}
+	for kind, members := range kinds {
+		stepType := map[bool]string{true: "CODE_ACTION", false: "VIEW_FILE"}[kind == "edit"]
+		for _, address := range []string{"file:///fixture/", "/fixture/", "remote://host.example/"} {
+			for _, name := range []string{"plain.md", "my_notes (old).md", "draft_v2 final.md", "a_b*c.txt", "x_[1] <b>.md", "x_&amp; (Lines 1-2).md"} {
+				root, dir := emptyRoot(t)
+				write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", step(stepType, stamp(1), fmt.Sprintf(members, address+name))), day(1))
+				var found searchOutput
+				connect(t, root).decode("search_sessions", map[string]any{"query": `"` + name + `"`}, &found)
+				if len(found.Sessions) != 1 || !strings.Contains(found.Sessions[0].Matches[0].Snippet, name) {
+					t.Errorf("%s of %s%s: %+v", kind, address, name, found)
+				}
+			}
+		}
+	}
+}
+
+// Every form of a "File:" line gives the name back, and other lines stay.
+func TestShownNamesOfFileLines(t *testing.T) {
+	for line, want := range map[string]string{
+		`**File:** [my\_a (b).md](file:///w/my_a%20%28b%29.md)`:              `**File:** [my_a (b).md](file:///w/my_a%20%28b%29.md)`,
+		`**File:** [my\_a.md](file:///w/my_a.md) (Lines 1-20)`:               `**File:** [my_a.md](file:///w/my_a.md) (Lines 1-20)`,
+		`**File:** [my\_a.md](file:///w/my_a.md) (From line 7)`:              `**File:** [my_a.md](file:///w/my_a.md) (From line 7)`,
+		`- **File:** [my\_a.png](file:///w/my_a.png)`:                        `- **File:** [my_a.png](file:///w/my_a.png)`,
+		`**File:** [\[\\\&lt;\]\*.md](file:///w/x)`:                          `**File:** [[\&lt;]*.md](file:///w/x)`,
+		"text\n**File:** [a\\_b](file:///w/a_b)\nmore \\_ text":              "text\n**File:** [a_b](file:///w/a_b)\nmore \\_ text",
+		`**File:** [my\_a.md](file:///w/my_a.md) and more`:                   `**File:** [my\_a.md](file:///w/my_a.md) and more`,
+		`> **File:** [my\_a.md](file:///w/my_a.md)`:                          `> **File:** [my\_a.md](file:///w/my_a.md)`,
+		`- **Source File:** [my\_a&#91;1&#93;.md](file:///w/my_a%5B1%5D.md)`: `- **Source File:** [my_a[1].md](file:///w/my_a%5B1%5D.md)`,
+	} {
+		if got := shownNames(line); got != want {
+			t.Errorf("%s:\n got %s\nwant %s", line, got, want)
+		}
+	}
+}
+
+// The plain form of a file's name shows and confirms nothing that is hidden.
+func TestSearchDoesNotConfirmSecretFileNames(t *testing.T) {
+	for _, name := range []string{fakeGH + " (old).md", "x_y " + fakeGH + ".md", "api_key=correct-horse (a).txt"} {
+		root, dir := emptyRoot(t)
+		view := step("VIEW_FILE", stamp(1), fmt.Sprintf(`"viewFile":{"absolutePathUri":%q,"content":"text"}`, "file:///fixture/"+name))
+		write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", view), day(1))
+		c := connect(t, root)
+		for _, query := range []string{name, fakeGH[:12], "correct-horse"} {
+			var found searchOutput
+			c.decode("search_sessions", map[string]any{"query": `"` + query + `"`}, &found)
+			if len(found.Sessions) != 0 {
+				t.Errorf("%q: %+v", query, found)
+			}
+		}
+	}
+}
+
 // A name that reads as a token only once its escapes are gone stays hidden.
 func TestSearchDoesNotConfirmSecretAttachmentNames(t *testing.T) {
 	root, dir := emptyRoot(t)

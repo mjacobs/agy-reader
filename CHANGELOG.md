@@ -104,6 +104,9 @@
   percent escapes. `get_session` showed a token in an attachment's address when,
   for example, its underscore was written as `%5F`, and the link's label showed
   the token decoded. Links to ordinary encoded names are unchanged.
+- `agy-reader search` and MCP `search_sessions` find a viewed or edited file by the
+  name that its step shows, also when that name has an underscore together with a
+  space, parenthesis or asterisk, such as `my_notes (old).md`.
 - Sync a conversation where agy refused a board read with
   `unknown tool: "read_board"`, although later reads worked. That one step blocked
   the whole conversation. See
