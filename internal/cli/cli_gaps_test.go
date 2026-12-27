@@ -371,6 +371,33 @@ func TestCLIDoctorHealthAndVersionSkew(t *testing.T) {
 	}
 }
 
+// agy-reader#4r35: the documented IDE-only check passes with another agy on PATH.
+func TestDoctorIDEStoreWithOtherCLIVersion(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	for _, name := range []string{"ANTIGRAVITY_CLI_ROOT", "ANTIGRAVITY_DAEMON_URL", "ANTIGRAVITY_CSRF_TOKEN"} {
+		t.Setenv(name, "")
+	}
+	root := filepath.Join(home, ".gemini", "antigravity")
+	if err := os.MkdirAll(filepath.Join(root, "conversations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(home, "bin")
+	testfixture.WriteFakeAgy(t, bin, "9.9.9", "")
+	t.Setenv("PATH", bin)
+
+	var stdout, stderr bytes.Buffer
+	if err := Run([]string{"--root", root, "doctor"}, &stdout, &stderr); err != nil {
+		t.Fatalf("IDE check failed: %v\n%s", err, stdout.String())
+	}
+	for _, want := range []string{"surface:     ide", "agy version: 9.9.9", "exit 0"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("output missing %q:\n%s", want, stdout.String())
+		}
+	}
+}
+
 func TestCLIUsageDedupeRetryInfosAndTopZero(t *testing.T) {
 	root1 := t.TempDir()
 	root2 := t.TempDir()

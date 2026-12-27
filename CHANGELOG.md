@@ -55,6 +55,10 @@
 
 ### Fixed
 
+- `agy-reader doctor` no longer fails for a healthy desktop IDE store because a
+  separately installed `agy` is another version than the one recorded. It still
+  shows the difference as a warning, and a CLI store still fails. See
+  [Doctor](docs/doctor.md).
 - The last page of MCP `get_session` reports turns that ended early. A canceled
   turn used to end with only “End of session.”
 - Watch mode keeps saving a conversation after it gains something the reader
