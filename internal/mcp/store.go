@@ -112,7 +112,9 @@ type cachedSummary struct {
 	subagent bool
 	unsure   bool // subagent is false, but the evidence is damaged or missing
 	skipped  int  // steps the renderer cannot decode
-	err      error
+	// named are the conversations this one says it started, as canonical ids.
+	named []string
+	err   error
 }
 
 // NewStore serves the given session roots, searched in order.
@@ -593,6 +595,10 @@ func (doc *summaryDoc) unclear(omitted int) bool {
 type summaryStep struct {
 	createdAt, message string
 	unreadable         bool
+	// Set on a step that started subagents: the step, to tell whether it was
+	// inherited, and the ids of their conversations.
+	invoke  daemon.Step
+	started []string
 }
 
 // Check the same shape the renderer reads before search can skip a step
@@ -603,6 +609,21 @@ func (s *summaryStep) UnmarshalJSON(data []byte) error {
 	s.createdAt = step.Metadata.CreatedAt
 	if step.UserInput != nil {
 		s.message = step.UserInput.UserResponse
+	}
+	if step.Type == "CORTEX_STEP_TYPE_INVOKE_SUBAGENT" {
+		// One result at a time: a damaged one costs only its own link.
+		var invoked struct {
+			Results []json.RawMessage `json:"results"`
+		}
+		_ = json.Unmarshal(step.InvokeSubagent, &invoked)
+		for _, raw := range invoked.Results {
+			var result daemon.SubagentResult
+			_ = json.Unmarshal(raw, &result)
+			if id := daemon.CanonicalCascadeID(result.ConversationID); id != "" {
+				s.invoke.Metadata.SourceTrajectoryStepInfo = step.Metadata.SourceTrajectoryStepInfo
+				s.started = append(s.started, id)
+			}
+		}
 	}
 	return nil
 }
@@ -662,6 +683,13 @@ func parseSummary(data []byte) (cachedSummary, error) {
 	for _, step := range doc.Steps {
 		if step.unreadable {
 			c.skipped++
+		}
+		if len(step.started) > 0 && !step.invoke.IsInheritedFromAnotherCascade(doc.CascadeID) {
+			for _, id := range step.started {
+				if !strings.EqualFold(id, doc.CascadeID) {
+					addUnique(&c.named, id)
+				}
+			}
 		}
 		if sum.Title == "" {
 			sum.Title = title(step.message)

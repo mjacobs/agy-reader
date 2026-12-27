@@ -96,7 +96,10 @@ func (e entry) state(from string) string {
 
 // Describe fills in what a listing shows and sorts the most recently active
 // first. Like the server's listing, it reads a saved copy where there is one.
+// One that another of those found says it started is a subagent's, so give it
+// every conversation to learn that of each.
 func (s *Store) Describe(ctx context.Context, found []Conversation) error {
+	named := make([][]string, len(found))
 	err := forEach(ctx, len(found), func(i int) {
 		c := &found[i]
 		if c.entry.closed != nil {
@@ -104,6 +107,7 @@ func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 		}
 		e, sum := c.entry, s.summarize(ctx, c.entry)
 		c.Title, c.Active, c.Subagent, c.Unsure = sum.summary.Title, sum.latest, sum.subagent, sum.unsure
+		named[i] = sum.named
 		if sum.err != nil {
 			c.State = StateUnreadable
 			c.Problem = redactText(sum.err.Error())
@@ -114,6 +118,20 @@ func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 			c.Problem = "the saved copy " + filepath.Base(e.sidecar) + " could not be read; the session file was read instead"
 		}
 	})
+	started := map[string]bool{}
+	for i, ids := range named {
+		for _, id := range ids {
+			// The file name can differ from the id the conversation records.
+			if !strings.EqualFold(id, found[i].ID) {
+				started[id] = true
+			}
+		}
+	}
+	for i := range found {
+		if c := &found[i]; started[strings.ToLower(c.ID)] {
+			c.Subagent, c.Unsure = true, false
+		}
+	}
 	slices.SortStableFunc(found, func(a, b Conversation) int { return b.Active.Compare(a.Active) })
 	return err
 }
