@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mjacobs/agy-reader/internal/testfixture"
 )
@@ -55,6 +56,12 @@ func TestBriefSample(t *testing.T) {
 	defer server.Close()
 	t.Setenv("ANTIGRAVITY_DAEMON_URL", server.URL)
 	testfixture.AdvertiseCLIDaemon(t, root, server.URL)
+	// Stamp after fixture creation so delayed directory metadata is not a write.
+	for _, dir := range []string{root, filepath.Join(root, "conversations")} {
+		if err := os.Chtimes(dir, time.Unix(1234, 0), time.Unix(1234, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	before := testfixture.SnapshotTree(t, root)
 	out, msg, err := brief("--root", root, "latest")
 	if err != nil {
@@ -98,6 +105,9 @@ func TestBriefSample(t *testing.T) {
 		}
 		// The command must open the indicated step, even for a custom store.
 		parts := strings.Fields(e.Show)
+		for i, word := range parts {
+			parts[i] = strings.Trim(word, "'")
+		}
 		if len(parts) < 6 || parts[0] != "agy-reader" || parts[1] != "show" {
 			t.Fatalf("bad link: %q", e.Show)
 		}

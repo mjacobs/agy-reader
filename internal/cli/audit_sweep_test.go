@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/mjacobs/agy-reader/internal/testperm"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -91,9 +92,7 @@ func TestAuditSweepFreshRawCorpus(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.Mode().Perm()&0o077 != 0 {
-			t.Fatalf("non-private output %s", path)
-		}
+		testperm.CheckTree(t, path, info)
 	}
 	if err := RunAuditSweepTo(t.Context(), []string{"--root", root, "--out", dest}, &out); err == nil {
 		t.Fatal("reused output directory")
@@ -433,9 +432,7 @@ func TestAuditSweepSaveFull(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm()&0o077 != 0 {
-		t.Fatalf("non-private full/ dir mode %o", info.Mode().Perm())
-	}
+	testperm.CheckTree(t, filepath.Join(dest, "full"), info)
 	if d.Count("GetCascadeTrajectory:full") < 2 {
 		t.Fatalf("expected full RPC for both --save-full and qualification, got %d", d.Count("GetCascadeTrajectory:full"))
 	}

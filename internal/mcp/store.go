@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mjacobs/agy-reader/internal/privatefs"
 	"io"
 	"io/fs"
 	"net/url"
@@ -365,7 +366,7 @@ func readDatabase(ctx context.Context, path string) (*completeness.Snapshot, err
 		}
 	}
 	// The database is in use, large, or not in WAL format.
-	dir, err := os.MkdirTemp("", "agy-reader-mcp-") // mode 0700
+	dir, err := privatefs.MkdirTemp("", "agy-reader-mcp-") // mode 0700
 	if err != nil {
 		return nil, err
 	}

@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mjacobs/agy-reader/internal/privatefs"
 	"io"
 	"io/fs"
 	"maps"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/mjacobs/agy-reader/internal/completeness"
 	"github.com/mjacobs/agy-reader/internal/daemon"
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 const (
@@ -937,7 +939,7 @@ func sameOrEmptyCascadeID(current, fresh []byte) bool {
 // may be a symlink outside the pinned sidecar directory, so follow the same
 // source path both times. Only the destination is confined to the handle.
 func (s sidecarTarget) liveSourceCheck(path string, t *daemon.Trajectory) func() error {
-	before, statErr := os.Stat(path)
+	before, statErr := storepath.Identity(path)
 	previous, prevErr := s.lstat()
 	return func() error {
 		if statErr != nil {
@@ -946,7 +948,7 @@ func (s sidecarTarget) liveSourceCheck(path string, t *daemon.Trajectory) func()
 		if err := verifySourceDir(s, path, false); err != nil {
 			return err
 		}
-		now, err := os.Stat(path)
+		now, err := storepath.Identity(path)
 		if err == nil {
 			if !os.SameFile(before, now) {
 				return errors.New("cache: live conversation replaced before publication")
@@ -1030,23 +1032,16 @@ func (s sidecarTarget) stat() (os.FileInfo, error) {
 
 func (s sidecarTarget) lstat() (os.FileInfo, error) {
 	if s.dir != nil {
-		return s.dir.Lstat(s.path)
+		return storepath.Pin(s.dir.Lstat(s.path))
 	}
-	return os.Lstat(s.path)
+	return storepath.Pin(os.Lstat(s.path))
 }
 
 func (s sidecarTarget) statPath(name string) (os.FileInfo, error) {
 	if s.dir != nil {
-		return s.dir.Stat(name)
+		return storepath.Pin(s.dir.Stat(name))
 	}
-	return os.Stat(name)
-}
-
-func (s sidecarTarget) chmod(mode os.FileMode) error {
-	if s.dir != nil {
-		return s.dir.Chmod(s.path, mode)
-	}
-	return os.Chmod(s.path, mode)
+	return storepath.Pin(os.Stat(name))
 }
 
 func (s sidecarTarget) chtimes(name string, atime, mtime time.Time) error {
@@ -1079,7 +1074,7 @@ func (s sidecarTarget) link(oldname, newname string) error {
 
 func (s sidecarTarget) createTemp() (*os.File, string, error) {
 	if s.dir == nil {
-		f, err := os.CreateTemp(filepath.Dir(s.path), ".trajectory-*.json.tmp")
+		f, err := privatefs.Temp(filepath.Dir(s.path), ".trajectory-", ".json.tmp")
 		if err != nil {
 			return nil, "", err
 		}
@@ -1095,7 +1090,7 @@ func (s sidecarTarget) createTemp() (*os.File, string, error) {
 		if dir != "." {
 			name = filepath.Join(dir, name)
 		}
-		f, err := s.dir.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		f, err := privatefs.Create(s.dir, name)
 		if errors.Is(err, fs.ErrExist) {
 			continue
 		}
@@ -1139,13 +1134,11 @@ func (s sidecarTarget) writeAtomicChecked(data []byte, mtime time.Time, stamp fu
 			if statErr != nil {
 				return false, false, fmt.Errorf("stat existing sidecar: %w", statErr)
 			}
-			if info.Mode().Perm() == 0o600 {
-				return false, false, nil
-			}
-			if err := s.chmod(0o600); err != nil {
+			changed, err := privatefs.Repair(s.dir, s.path, info)
+			if err != nil {
 				return false, false, fmt.Errorf("restrict existing sidecar: %w", err)
 			}
-			return true, false, nil
+			return changed, false, nil
 		}
 	} else if !errors.Is(readErr, fs.ErrNotExist) {
 		return false, false, fmt.Errorf("read existing sidecar: %w", readErr)

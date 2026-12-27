@@ -146,6 +146,7 @@ func TestACPRootIsCLISurface(t *testing.T) {
 func TestDefaultRootsIncludesT3ACPRoots(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
 	cli := filepath.Join(home, ".gemini", "antigravity-cli")
 	mkdirAll(t, cli)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/mjacobs/agy-reader/internal/privatefs"
 	"io"
 	"os"
 	"os/signal"
@@ -137,7 +138,7 @@ func RunAuditSweepTo(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return err
 	}
-	if err := os.Mkdir(*dest, 0o700); err != nil {
+	if err := privatefs.Mkdir(*dest); err != nil {
 		return fmt.Errorf("audit-sweep: create new output directory: %w", err)
 	}
 	corpus := filepath.Join(*dest, "corpus")

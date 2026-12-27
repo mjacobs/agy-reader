@@ -76,7 +76,8 @@ before you share it.
 
 ## Install
 
-agy-reader runs on Linux and macOS. It is one binary with no Python, SQLite
+This fork adds an experimental [native Windows CLI and MCP build](docs/windows.md).
+The upstream release instructions below cover Linux and macOS. It is one binary with no Python, SQLite
 CLI, or agent-harness dependency.
 
 **Download a binary.** Each

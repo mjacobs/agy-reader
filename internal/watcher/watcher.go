@@ -378,7 +378,7 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 		}
 		var originStore os.FileInfo
 		if !pending {
-			originStore, _ = os.Stat(root)
+			originStore, _ = storepath.Identity(root)
 		}
 		logger := log.New(os.Stderr, labels[i], log.LstdFlags)
 		w := &Watcher{
@@ -427,7 +427,7 @@ func runLoop(ctx context.Context, roots []string, interval, idleTimeout time.Dur
 				continue
 			}
 			if w.originStore == nil {
-				w.originStore, _ = os.Stat(w.Root)
+				w.originStore, _ = storepath.Identity(w.Root)
 			}
 			if w.watchLock != nil {
 				if w.leadsElsewhere() {
@@ -708,7 +708,7 @@ func (w *Watcher) reopen() bool {
 // holdLock makes w the holder of lock, the lock of the store its path opens.
 func (w *Watcher) holdLock(lock *os.File) {
 	w.watchLock = lock
-	w.lockedStore, _ = os.Stat(w.Root)
+	w.lockedStore, _ = storepath.Identity(w.Root)
 }
 
 // leadsElsewhere reports whether the path of w, which holds a lock, opens a store
@@ -953,11 +953,11 @@ func (f *lockedFolder) statSource(pbPath string) (dirInfo, fileInfo os.FileInfo,
 		return nil, nil, nil
 	}
 	if f == nil {
-		dirInfo, err = os.Stat(filepath.Dir(pbPath))
+		dirInfo, err = storepath.Identity(filepath.Dir(pbPath))
 		if err != nil {
 			return nil, nil, err
 		}
-		fileInfo, err = os.Stat(pbPath)
+		fileInfo, err = storepath.Identity(pbPath)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -967,11 +967,11 @@ func (f *lockedFolder) statSource(pbPath string) (dirInfo, fileInfo os.FileInfo,
 	if err != nil {
 		return nil, nil, err
 	}
-	dirInfo, err = sub.Stat(".")
+	dirInfo, err = storepath.Pin(sub.Stat("."))
 	if err != nil {
 		return nil, nil, err
 	}
-	fileInfo, err = sub.Stat(name)
+	fileInfo, err = storepath.Pin(sub.Stat(name))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -2517,14 +2517,14 @@ func AnswerQuotesRefusal(err error, proxied bool) bool {
 	}
 	var urlErr *url.Error
 	var dnsErr *net.DNSError
-	return !errors.As(err, &urlErr) && !errors.As(err, &dnsErr) && !errors.Is(err, syscall.ECONNREFUSED)
+	return !errors.As(err, &urlErr) && !errors.As(err, &dnsErr) && !refusedSocket(err)
 }
 
 func IsConnRefused(err error, proxied bool) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, syscall.ECONNREFUSED) {
+	if refusedSocket(err) {
 		return true
 	}
 	var dnsErr *net.DNSError
