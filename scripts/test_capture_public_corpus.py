@@ -310,6 +310,25 @@ class TestScrubber(unittest.TestCase):
                         with self.assertRaisesRegex(RuntimeError, "more than once"):
                             fetch(**{total_key: first, other: second})
 
+    def test_fetch_trajectory_reads_page_keys_in_any_case(self) -> None:
+        cid = "10000000-0000-4000-8000-000000000001"
+        for field, total_key, page_key in (
+            ("steps", "numTotalSteps", "Steps"),
+            ("generatorMetadata", "numTotalGeneratorMetadata", "GENERATORMETADATA"),
+            ("executorMetadatas", "numTotalExecutorMetadata", "executormetadata"),
+        ):
+
+            def fetch(page: dict) -> list:
+                first = {"trajectory": {"cascadeId": cid, field: [{}]}, total_key: 2}
+                with mock.patch.object(cpc, "_post_json", side_effect=[first, page]):
+                    return cpc._fetch_trajectory("http://127.0.0.1:1", cid, full=True)[field]
+
+            with self.subTest(page_key):
+                self.assertEqual(fetch({page_key: [{}]}), [{}, {}])
+                other = page_key[0].swapcase() + page_key[1:]
+                with self.assertRaisesRegex(RuntimeError, "more than once"):
+                    fetch({page_key: [{}], other: [{}]})
+
     def test_post_json_refuses_a_total_written_twice(self) -> None:
         def post(body: str) -> dict:
             with mock.patch.object(cpc.urllib.request, "urlopen") as urlopen:
