@@ -20,6 +20,8 @@ $store = Join-Path $env:USERPROFILE '.gemini\antigravity-cli'
 
 Configure a local MCP client to launch `bin\agy-reader-mcp.exe` by absolute path over stdio. Optional arguments: `--root`, followed by the absolute store path. No network listener is needed. This reader uses the existing offline SQLite/protobuf implementation. Windows metadata is captured by handle; persistent verification reuse stays disabled without a reliable boot identifier.
 
+Offline export recognizes saved drive-letter file reads and edits, including a call and payload that differ only in slash direction. It also handles a Windows MCP result pointing to the same step’s own output and a recorded background cancellation with exit code 1. These are offline reconstructions, not verified daemon mappings. Unknown or inconsistent records can still stop an export. Use `--format=md` for Markdown or `--format=json` for one JSON document, not JSONL. The parent directory must already exist.
+
 ## Scope and limits
 
 - Windows tests use synthetic data, a mock daemon and an actual stdio child. They do not certify a real Antigravity version or live store. Linux/macOS process discovery is not ported. Log discovery and the existing explicit daemon settings remain available; never put credentials in command lines or logs.

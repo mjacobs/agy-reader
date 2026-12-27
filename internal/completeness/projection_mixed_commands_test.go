@@ -204,6 +204,8 @@ func TestOfflineTerminalExitCode(t *testing.T) {
 			if _, err := snapshot1216(t, raw).OfflineJSON(); err != nil {
 				t.Fatalf("unchanged fixture: %v", err)
 			}
+			// Normalize checkout line endings only for the text mutation below.
+			raw = strings.ReplaceAll(raw, "\r\n", "\n")
 			if strings.Count(raw, tc.before) != 1 {
 				t.Fatalf("terminal exit code %q must occur once", tc.before)
 			}
