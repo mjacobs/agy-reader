@@ -477,6 +477,46 @@ func TestShowReadsWhichWorkersAParentStarted(t *testing.T) {
 	}
 }
 
+// A copy from before a restore can hide that the session file is a worker's.
+func TestShowLatestAsksTheSessionFileItIsAboutToOpen(t *testing.T) {
+	older := func(t *testing.T) string {
+		root := exportStore(t)
+		saveAt(t, filepath.Join(root, "conversations", exChild+".trajectory.json"), exportSession(exChild, "website", "Old user conversation", ""), 2)
+		return root
+	}
+	root := older(t)
+	for _, command := range []string{"show", "brief"} {
+		var out, msg bytes.Buffer
+		if err := Run([]string{command, "--root", root, "latest"}, &out, &msg); err != nil {
+			t.Fatal(err)
+		}
+		contains(t, command, out.String(), "Add a Health badge")
+		contains(t, command+" warnings", msg.String(), "skipping "+exChild, "subagent's")
+	}
+	list, _, err := show("--root", root, "--list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "row", rowOf(list, exChild), "Old user conversation")
+	out, _, err := show("--root", root, exChild)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "by id", out, "Check the badge colours")
+
+	// A session file that cannot be read leaves the choice to the copy.
+	root = older(t)
+	saveAt(t, filepath.Join(root, "conversations", exChild+".db"), []byte("not a database"), 4)
+	out, msg, err := show("--root", root, "latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "unreadable session file", out, "Old user conversation")
+	if strings.Contains(msg, "skipping") {
+		t.Errorf("skipped it: %s", msg)
+	}
+}
+
 // When the saved data does not tell, latest names the conversation and stops.
 func TestShowLatestAsksWhenItCannotTell(t *testing.T) {
 	for name, data := range map[string]string{

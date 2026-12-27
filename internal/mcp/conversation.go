@@ -136,6 +136,22 @@ func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 	return err
 }
 
+// SessionSaysSubagent reports whether the session file of a conversation that
+// was listed from a saved copy says it is a subagent's: the copy can be from
+// before that file was restored. Decoding a session file takes seconds, so ask
+// only about one that is to be opened. A file that cannot be read says nothing.
+func (s *Store) SessionSaysSubagent(ctx context.Context, c Conversation) bool {
+	if c.entry.source == "" || c.State != StateBoth && c.State != StateOlderCopy {
+		return false
+	}
+	data, err := readOffline(ctx, c.entry.source)
+	if err != nil {
+		return false
+	}
+	sum, err := parseSummary(data)
+	return err == nil && sum.subagent
+}
+
 // readSaved selects the same transcript and reports the same fallback evidence
 // for show, brief and history. Its steps still need redaction.
 func (s *Store) readSaved(ctx context.Context, c Conversation) (t transcript, source string, warnings []string, err error) {
