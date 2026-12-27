@@ -112,9 +112,12 @@ type cachedSummary struct {
 	subagent bool
 	unsure   bool // subagent is false, but the evidence is damaged or missing
 	skipped  int  // steps the renderer cannot decode
-	// named are the conversations this one says it started, as canonical ids.
-	named []string
-	err   error
+	// recorded is the id the conversation gives itself, which after a restore
+	// can differ from the file name. named are those it says it started, as
+	// canonical ids.
+	recorded string
+	named    []string
+	err      error
 }
 
 // NewStore serves the given session roots, searched in order.
@@ -656,6 +659,7 @@ func parseSummary(data []byte) (cachedSummary, error) {
 	if err != nil && !errors.As(err, &typeErr) {
 		return c, err
 	}
+	c.recorded = doc.CascadeID
 	sum := &c.summary
 	sum.Steps = len(doc.Steps)
 	c.subagent = doc.subagent()
@@ -686,9 +690,7 @@ func parseSummary(data []byte) (cachedSummary, error) {
 		}
 		if len(step.started) > 0 && !step.invoke.IsInheritedFromAnotherCascade(doc.CascadeID) {
 			for _, id := range step.started {
-				if !strings.EqualFold(id, doc.CascadeID) {
-					addUnique(&c.named, id)
-				}
+				addUnique(&c.named, id)
 			}
 		}
 		if sum.Title == "" {
