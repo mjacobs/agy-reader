@@ -30,8 +30,9 @@
   columns there, and `--titles=false` turns them off.
 - `agy-reader usage --task=all|SESSION_ID` shows tokens by task: a session and
   its linked subagents, with large calls and the steps behind them, recorded
-  retries, repeated file reads and the cache-hit rate around each large call. The
-  report without the option is unchanged. See [Task view](docs/usage.md#task-view).
+  retries, repeated file reads and the cache-hit rate around each large call. Tokens
+  of subagents without a saved link, and of the subagents below them, have their own
+  total. The report without the option is unchanged. See [Task view](docs/usage.md#task-view).
 
 - On Linux, activity in a T3 Code store can start an on-demand watcher. The
   supplied systemd trigger watches only the CLI and IDE stores, so once the watcher
