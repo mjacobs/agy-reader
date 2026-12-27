@@ -7,6 +7,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/mjacobs/agy-reader/internal/daemon"
+	"github.com/mjacobs/agy-reader/internal/render"
 )
 
 // Redaction errs toward hiding too much. Transcripts hold command output and
@@ -1233,6 +1236,7 @@ func redactValue(v any, hide bool) any {
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for key, child := range t {
+			list, isList := child.([]any)
 			switch {
 			case strings.EqualFold(key, "workspaceUrisToRelativePaths"):
 				// Like absoluteUri, these paths name the action itself.
@@ -1243,6 +1247,8 @@ func redactValue(v any, hide bool) any {
 				out[redactText(key)] = blank(child, withheld)
 			case strings.EqualFold(key, "argumentsJson"):
 				out[key] = redactArguments(child, hide)
+			case key == "media" && isList: // text under this name is no attachment
+				out[key] = redactMedia(list, hide)
 			default:
 				if text, ok := child.(string); ok && hide && text != "" && !namesAction(key) {
 					out[redactText(key)] = withheld
@@ -1265,6 +1271,31 @@ func redactValue(v any, hide bool) any {
 		return redactText(t)
 	}
 	return v
+}
+
+// redactMedia redacts a list of attachments. A secret in one part of an address
+// must not change how the renderer reads the other parts, such as the file name.
+func redactMedia(media []any, hide bool) any {
+	clean := redactValue(media, hide)
+	after, _ := clean.([]any)
+	for i := range after {
+		item, _ := media[i].(map[string]any)
+		masked, _ := after[i].(map[string]any)
+		if masked == nil {
+			continue
+		}
+		text := func(m map[string]any, key string) string { s, _ := m[key].(string); return s }
+		located := func(m map[string]any) daemon.Media {
+			return daemon.Media{URI: text(m, "uri"), SourceURI: text(m, "sourceUri"), DisplayName: text(m, "displayName")}
+		}
+		shown := render.MaskMediaLocations(located(item), located(masked))
+		for key, location := range map[string]string{"uri": shown.URI, "sourceUri": shown.SourceURI} {
+			if text(masked, key) != "" {
+				masked[key] = location
+			}
+		}
+	}
+	return clean
 }
 
 // redactArguments redacts a tool call's arguments, which are JSON in a string.

@@ -111,6 +111,10 @@
   `Bearer+` in a web address, where the plus sign stands for a space. They also
   withhold the contents of a secrets file whose path has percent escapes, such as
   `%2Eenv`.
+- Those commands and the MCP server show and find an attachment by its file name
+  when another part of its address holds a secret. `final%20report.pdf` in a
+  folder named after a token was shown with its escape, and a search for "final
+  report.pdf" missed it.
 - Sync a conversation where agy refused a board read with
   `unknown tool: "read_board"`, although later reads worked. That one step blocked
   the whole conversation. See

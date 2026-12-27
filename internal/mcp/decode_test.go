@@ -95,6 +95,92 @@ func TestEncodedTokenInAttachmentAddress(t *testing.T) {
 	}
 }
 
+// A secret in one part of an attachment's address leaves the file name as it is
+// without the secret, in the link's label, in its target and for a search.
+func TestSecretInAddressKeepsTheFileName(t *testing.T) {
+	encoded := strings.Replace(fakeGH, "_", "%5F", 1)
+	for _, c := range []struct{ field, address, name string }{
+		{"sourceUri", "file:///fixture/%s/final%%20report.pdf", "final report.pdf"},
+		{"sourceUri", "file:///fixture/%s/100%%2525.pdf", "100%25.pdf"},
+		{"uri", "file://localhost/fixture/%s/final%%20report.pdf", "final report.pdf"},
+		{"uri", "https://host.example/%s/final%%20report.pdf", "final report.pdf"},
+		{"uri", "https://host.example/final%%20report.pdf?t=%s", "final report.pdf"},
+		{"uri", "https://%s@host.example/final%%20report.pdf", "final report.pdf"},
+		{"uri", "https://me:%s@host.example/final%%20report.pdf", "final report.pdf"},
+		// These are read as plain paths, so the escape is part of the name.
+		{"uri", "file:///fixture/%s/final%%20report.pdf", "final%20report.pdf"},
+		{"uri", "/fixture/%s/final%%20report.pdf", "final%20report.pdf"},
+		{"sourceUri", "file:///fixture/a b/%s/final%%20report.pdf", "final%20report.pdf"},
+	} {
+		for _, token := range []string{encoded, fakeGH} {
+			link := func(folder string) string {
+				root, dir := emptyRoot(t)
+				address := fmt.Sprintf(c.address, folder)
+				write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", attachment(t, map[string]string{c.field: address})), day(1))
+				client := connect(t, root)
+				var found searchOutput
+				client.decode("search_sessions", map[string]any{"query": `"` + c.name + `"`}, &found)
+				if len(found.Sessions) != 1 {
+					t.Errorf("%s: search misses %q", address, c.name)
+				}
+				text, _ := client.call("get_session", map[string]any{"session_id": idNew})
+				_, line, _ := strings.Cut(text, ":** [")
+				line, _, _ = strings.Cut(line, "\n")
+				return line
+			}
+			got, want := link(token), link("walrus")
+			if !strings.HasPrefix(got, c.name+"](") || strings.Contains(got, fill) {
+				t.Errorf("%s: got [%s", c.address, got)
+			}
+			same := strings.NewReplacer("%5BREDACTED%5D", "walrus", redacted, "walrus")
+			if got, want = same.Replace(got), same.Replace(want); got != want {
+				t.Errorf("%s:\n got [%s\nwant [%s", c.address, got, want)
+			}
+		}
+	}
+}
+
+// The display name says how an address is read, also when part of it is hidden.
+func TestSecretInAddressKeepsTheDisplayName(t *testing.T) {
+	for display, want := range map[string]string{
+		"final report.pdf":   "[final report.pdf](file:///fixture/%5BREDACTED%5D/final%20report.pdf)",
+		"final%20report.pdf": "[final%20report.pdf](file:///fixture/%5BREDACTED%5D/final%2520report.pdf)",
+	} {
+		for _, field := range []string{"uri", "sourceUri"} {
+			root, dir := emptyRoot(t)
+			media := attachment(t, map[string]string{field: "file:///fixture/" + fakeGH + "/final%20report.pdf", "displayName": display})
+			write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", media), day(1))
+			if text, _ := connect(t, root).call("get_session", map[string]any{"session_id": idNew}); !strings.Contains(text, want) {
+				t.Errorf("%s, %q: no %s in %s", field, display, want, text)
+			}
+		}
+	}
+}
+
+// Text in an argument named "media" is withheld like any other text beside a
+// secrets file or a command that prints the environment.
+func TestMediaArgumentIsWithheld(t *testing.T) {
+	const body = "plain words walrusvalue"
+	for _, name := range []string{"media", "note"} {
+		for _, action := range []string{`"path":"/w/.env"`, `"command":"env"`} {
+			for _, value := range []string{`"` + body + `"`, `["` + body + `"]`, `[{"text":"` + body + `","displayName":"` + body + `"}]`, `{"text":"` + body + `"}`} {
+				args := fmt.Sprintf(`{%s,%q:%s}`, action, name, value)
+				root, dir := emptyRoot(t)
+				planner := step("PLANNER_RESPONSE", stamp(1), fmt.Sprintf(`"plannerResponse":{"response":"Working.","toolCalls":[{"id":"a","name":"open","argumentsJson":%q}]}`, args))
+				write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", planner), day(1))
+				c := connect(t, root)
+				text, _ := c.call("get_session", map[string]any{"session_id": idNew})
+				calls, _ := c.call("get_tool_calls", map[string]any{"session_id": idNew})
+				var found searchOutput
+				c.decode("search_sessions", map[string]any{"query": "walrusvalue"}, &found)
+				if strings.Contains(text+calls, "walrusvalue") || len(found.Sessions) != 0 {
+					t.Errorf("%s: shown or found (%d)", args, len(found.Sessions))
+				}
+			}
+		}
+	}
+}
+
 // Only the secret goes: the address around it keeps its spelling.
 func TestEncodedSecretsAreCutFromTheirText(t *testing.T) {
 	token := strings.Replace(fakeGH, "_", "%5F", 1)
