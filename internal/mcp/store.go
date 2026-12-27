@@ -598,9 +598,13 @@ func (doc *summaryDoc) unclear(omitted int) bool {
 type summaryStep struct {
 	createdAt, message string
 	unreadable         bool
-	// Set on a step that started subagents: the step, to tell whether it was
-	// inherited, and the ids of their conversations.
-	invoke  daemon.Step
+	invoke             *invocation // nil unless the step started subagents
+}
+
+// invocation is what a summary keeps of a step that started subagents. A
+// listing holds every step's summaryStep at once, so it must stay small.
+type invocation struct {
+	step    daemon.Step // only its source, to tell whether it was inherited
 	started []string
 }
 
@@ -630,8 +634,11 @@ func (s *summaryStep) UnmarshalJSON(data []byte) error {
 		}
 		for _, raw := range ids {
 			if id := daemon.CanonicalCascadeID(raw); id != "" {
-				s.invoke.Metadata.SourceTrajectoryStepInfo = step.Metadata.SourceTrajectoryStepInfo
-				s.started = append(s.started, id)
+				if s.invoke == nil {
+					s.invoke = &invocation{}
+					s.invoke.step.Metadata.SourceTrajectoryStepInfo = step.Metadata.SourceTrajectoryStepInfo
+				}
+				s.invoke.started = append(s.invoke.started, id)
 			}
 		}
 	}
@@ -695,8 +702,8 @@ func parseSummary(data []byte) (cachedSummary, error) {
 		if step.unreadable {
 			c.skipped++
 		}
-		if len(step.started) > 0 && !step.invoke.IsInheritedFromAnotherCascade(doc.CascadeID) {
-			for _, id := range step.started {
+		if inv := step.invoke; inv != nil && !inv.step.IsInheritedFromAnotherCascade(doc.CascadeID) {
+			for _, id := range inv.started {
 				addUnique(&c.named, id)
 			}
 		}

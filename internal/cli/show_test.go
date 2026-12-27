@@ -757,6 +757,40 @@ func TestShowCountsAConversationItCannotOpen(t *testing.T) {
 	}
 }
 
+// Such a file is not counted where the same id can be read beside it: neither
+// the id nor its start finds two.
+func TestShowOpensAReadableFileBesideAClosedOne(t *testing.T) {
+	for name, files := range map[string]struct{ readable, closed string }{
+		"copy beside a database":   {".trajectory.json", ".db"},
+		"database beside a copy":   {".db", ".trajectory.json"},
+		"legacy beside a database": {".pb", ".db"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, dir := showStore(t)
+			raw := exportSession(exHealth, "shop-api", "Health", "")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			switch path := filepath.Join(dir, exHealth+files.readable); files.readable {
+			case ".trajectory.json":
+				saveAt(t, path, raw, 1)
+			case ".pb":
+				testfixture.LegacySource(t, path, raw)
+			default:
+				saveDatabase(t, path, raw, 1)
+			}
+			closedLink(t, dir, exHealth, files.closed, "Closed", true)
+			for _, query := range []string{exHealth, "aaaa", "latest"} {
+				out, msg, err := show("--root", root, query)
+				if err != nil {
+					t.Fatalf("%s: %v\n%s", query, err, msg)
+				}
+				contains(t, query, out, "Health")
+			}
+		})
+	}
+}
+
 func TestShowNamesACopyItCannotOpen(t *testing.T) {
 	root, dir := showStore(t)
 	name := exHealth + ".trajectory.json"
