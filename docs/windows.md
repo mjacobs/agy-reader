@@ -26,11 +26,16 @@ Configure a local MCP client to launch `bin\agy-reader-mcp.exe` by absolute path
 - Keep `--watch` off production stores until live discovery, concurrent archive moves, handle sharing, daemon restart and permissions are independently validated. NTFS may deny renaming a file held open by SQLite. Replaying the saved WAL image tests recovery, not a live rename.
 - Windows folder permissions, symlink privileges, UNC/network filesystems, redirected profiles, cross-account access and other architectures require separate qualification. A local Windows test run is not a full Unix regression pass. Some upstream fixtures assume Unix path, shell, link or mode semantics.
 
-## Local checks
+## Windows CI and local checks
+
+The `Windows (amd64, selected Go tests)` job in `ci.yml` runs on Windows Server 2025 for pull requests, pushes to `main` and manual CI runs. Reproduce it from the repository root in PowerShell 7 with the Go bin directory on `PATH`:
 
 ```powershell
-go vet . ./cmd/... ./internal/...
-go test -count=1 ./internal/privatefs ./internal/cache ./internal/discovery ./internal/vcache ./internal/mcp ./internal/render
-go test -count=1 -run 'TestMCPSessionStdioRedactionAndImmutability|TestCheckMovedArchiveCleanAndWAL' ./internal/validation
-go test -count=1 -run 'TestBackupConversationIncludesCommittedWAL|TestRunLoopWaitsForOtherProcessAndTakesOverAfterCrash|TestRunLoopSyncsIDEStoreReachedThroughCLISymlink|TestWatchTickDaemonDown' ./internal/watcher
+$env:CGO_ENABLED = '0'
+go vet ./...
+go install github.com/tc-hib/go-winres@v0.3.3
+.\scripts\build-windows.ps1
+.\scripts\test-windows.ps1
 ```
+
+The job builds both resource-bearing executables and runs `--version`. It runs six packages in full (`privatefs`, `cache`, `discovery`, `vcache`, `mcp`, `render`), then selected CLI, archive, stdio and watcher tests. Required tests must pass, not just match a filter or skip. Use an account permitted to create directory symlinks. This is not a full Windows suite, a live daemon check or a Windows release job.
