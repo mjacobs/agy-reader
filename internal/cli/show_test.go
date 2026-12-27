@@ -399,6 +399,84 @@ func TestShowLatestKnowsASubagentWithoutAMessage(t *testing.T) {
 	}
 }
 
+// A worker may not say so itself; the conversation that started it does.
+func TestShowLatestKnowsAWorkerFromItsParent(t *testing.T) {
+	const parentID, childID = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	for _, copies := range []bool{false, true} {
+		t.Run(fmt.Sprintf("JSON copies %v", copies), func(t *testing.T) {
+			isolateCLIEnv(t)
+			root, dir := showStore(t)
+			parent, child := seedParentChildSQLite(t, root, parentID, childID, false)
+			suffix := ".db"
+			if copies {
+				suffix = ".trajectory.json"
+				for id, raw := range map[string][]byte{parentID: parent, childID: child} {
+					if err := os.Remove(filepath.Join(dir, id+".db")); err != nil {
+						t.Fatal(err)
+					}
+					writeFileT(t, filepath.Join(dir, id+suffix), raw)
+				}
+			}
+			setDay(t, filepath.Join(dir, parentID+suffix), 1)
+			setDay(t, filepath.Join(dir, childID+suffix), 2)
+			list, _, err := show("--root", root, "--list")
+			if err != nil {
+				t.Fatal(err)
+			}
+			contains(t, "worker", rowOf(list, childID), "[subagent] child prompt")
+			if strings.Contains(rowOf(list, parentID), "[subagent") {
+				t.Errorf("the parent's row is marked: %s", list)
+			}
+			for _, command := range []string{"show", "brief"} {
+				var out, msg bytes.Buffer
+				if err := Run([]string{command, "--root", root, "latest"}, &out, &msg); err != nil {
+					t.Fatal(err)
+				}
+				contains(t, command, out.String(), "parent prompt")
+			}
+		})
+	}
+}
+
+func TestShowReadsWhichWorkersAParentStarted(t *testing.T) {
+	invoke := func(source, results string) string {
+		return `{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","metadata":{` + source + `},"invokeSubagent":{"results":[` + results + `]}}`
+	}
+	named := func(id string) string { return `{"conversationId":"` + id + `"}` }
+	inherited := `"sourceTrajectoryStepInfo":{"cascadeId":"` + exPricing + `"}`
+	for name, tc := range map[string]struct {
+		step   string
+		marked bool
+	}{
+		"named":                       {invoke("", named(exChild)), true},
+		"named in another case":       {invoke("", named(strings.ToUpper(exChild))), true},
+		"beside a damaged result":     {invoke("", `{"conversationId":7},`+named(exChild)), true},
+		"own step, source recorded":   {invoke(`"sourceTrajectoryStepInfo":{"cascadeId":"`+exHealth+`"}`, named(exChild)), true},
+		"inherited step":              {invoke(inherited, named(exChild)), false},
+		"a conversation itself":       {invoke("", named(exHealth)), false},
+		"results that are not a list": {`{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","invokeSubagent":{"results":"lost"}}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, dir := showStore(t)
+			// The named one is damaged, so only its parent can tell.
+			saveAt(t, filepath.Join(dir, exChild+".trajectory.json"), []byte(`{"steps":[]}`), 1)
+			saveAt(t, filepath.Join(dir, exHealth+".trajectory.json"), []byte(`{"cascadeId":"`+exHealth+`","steps":[`+tc.step+`]}`), 2)
+			list, _, err := show("--root", root, "--list")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "[subagent?] "
+			if tc.marked {
+				want = "[subagent] "
+			}
+			contains(t, "row", rowOf(list, exChild), want)
+			if strings.Contains(rowOf(list, exHealth), "[subagent") {
+				t.Errorf("the parent's row is marked: %s", list)
+			}
+		})
+	}
+}
+
 // When the saved data does not tell, latest names the conversation and stops.
 func TestShowLatestAsksWhenItCannotTell(t *testing.T) {
 	for name, data := range map[string]string{

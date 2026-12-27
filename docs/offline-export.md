@@ -120,7 +120,8 @@ checked against its session file, or that an `original+copy` session file can be
 read.
 
 To open a conversation, give `latest` (or `last`), a full id, or the start of
-one. `latest` is the first one in the list that is not a subagent's. When the
+one. `latest` is the first one in the list that is not a subagent's: one that
+says so itself, or that another listed conversation says it started. When the
 saved data is too damaged to tell, the list marks it `[subagent?]`, and `latest`
 shows that row and opens nothing. If several
 conversations fit, or two stores hold the same id, `show` lists them with their
