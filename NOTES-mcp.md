@@ -42,11 +42,16 @@ confirm a guess.
 
 Text with percent escapes is checked as written and as it reads decoded, since a link's label shows
 the decoded name: `%5F` in a token is an underscore, and `%255F` is one after two rounds. Only the
-part that holds the secret is replaced. The rest of an address keeps its spelling.
+part that holds the secret is replaced. The rest of an address keeps its spelling. The path of a
+secrets file is recognized the same way, so the contents of `%2Eenv` are withheld like those of `.env`.
 
 Limits:
 
 - It works by pattern. A secret with no recognizable form, in ordinary prose, gets through.
+- Checking the decoded forms takes memory: about 20 to 35 bytes for each byte of a step that has a
+  percent escape anywhere, and up to about 120 in made-up text full of escaped line breaks. A step
+  without escapes needs about one. Each step is masked whole before the text is cut to a page, so a
+  smaller page does not lower this, and there is no limit on the size of a step.
 - When a command prints a variable with `echo`, `printf`, `print`, `<<<` or a here-document, its whole
   output is hidden unless the server can tell that the command set the variable first, as in
   `n=1; echo $n`. It reads only simple shell syntax and hides the output of anything else, such as a

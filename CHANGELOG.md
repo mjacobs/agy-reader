@@ -107,6 +107,10 @@
 - `agy-reader search` and MCP `search_sessions` find a viewed or edited file by the
   name that its step shows, also when that name has an underscore together with a
   space, parenthesis or asterisk, such as `my_notes (old).md`.
+- `show`, `search`, `brief`, `history` and the MCP server hide a token after
+  `Bearer+` in a web address, where the plus sign stands for a space. They also
+  withhold the contents of a secrets file whose path has percent escapes, such as
+  `%2Eenv`.
 - Sync a conversation where agy refused a board read with
   `unknown tool: "read_board"`, although later reads worked. That one step blocked
   the whole conversation. See

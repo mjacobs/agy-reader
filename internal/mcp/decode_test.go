@@ -123,6 +123,112 @@ func TestEncodedSecretsAreCutFromTheirText(t *testing.T) {
 	}
 }
 
+// A query writes the space after "Bearer" as "+", which a token can hold too.
+func TestBearerTokenAfterPlus(t *testing.T) {
+	for text, want := range map[string]string{
+		"https://host.example/f?h=Bearer+" + fakeValue + "&p=1":      "https://host.example/f?h=Bearer+[REDACTED]&p=1",
+		"https://host.example/f?h=bearer%2B" + fakeValue:             "https://host.example/f?h=bearer%2B[REDACTED]",
+		"https://host.example/f?h=X%3A+Bearer+" + fakeValue + "%20a": "https://host.example/f?h=X%3A+Bearer+[REDACTED]%20a",
+		"Bearer+" + fakeValue + "/KEY= a":                            "Bearer+[REDACTED] a",
+		"Bearer++" + fakeValue + " a":                                "Bearer+[REDACTED] a",
+		"Bearer+ " + fakeValue + " a":                                "Bearer+ [REDACTED] a",
+		"Bearer +" + fakeValue + "+a/b== a":                          "Bearer [REDACTED] a",
+		// What was hidden before the "+" counted stays hidden.
+		"Bearer+some.words.Bearer " + fakeValue:   "Bearer+[REDACTED] [REDACTED]",
+		"Bearer+some_words_api_key=" + fakeValue:  "Bearer+[REDACTED]api_key=[REDACTED]",
+		"Bearer+some.words.MY_VALUE=" + fakeValue: "Bearer+[REDACTED].MY_VALUE=[REDACTED]",
+		"Bearer+Authorization: a b":               "Bearer+Authorization: [REDACTED]",
+		"Bearer+some/Authorization: a b":          "Bearer+[REDACTED]/Authorization: [REDACTED]",
+		"Bearer+some.words.password: a%29b":       "Bearer+[REDACTED].password: [REDACTED]",
+		// No token.
+		"the bearer+holder of it": "the bearer+holder of it",
+		"forbearer+" + fakeValue:  "forbearer+" + fakeValue,
+	} {
+		got := redactText(text)
+		if got != want {
+			t.Errorf("%q:\n got %q\nwant %q", text, got, want)
+		}
+		if again := redactText(got); again != got {
+			t.Errorf("not idempotent:\n%q\n%q", got, again)
+		}
+	}
+	root, dir := emptyRoot(t)
+	media := attachment(t, map[string]string{"uri": "https://host.example/f?h=Bearer+" + fakeValue})
+	write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", media), day(1))
+	c := connect(t, root)
+	if text, _ := c.call("get_session", map[string]any{"session_id": idNew}); strings.Contains(text, fakeValue) {
+		t.Error(text)
+	}
+	var found searchOutput
+	c.decode("search_sessions", map[string]any{"query": fakeValue}, &found)
+	if len(found.Sessions) != 0 {
+		t.Errorf("search confirms the token: %+v", found)
+	}
+}
+
+// Withheld contents keep the names of their fields, but not those of environment
+// variables.
+func TestWithheldContentsHideEnvironmentNames(t *testing.T) {
+	for _, path := range []string{"/w/.env", "/w/%2Eenv"} {
+		args := fmt.Sprintf(`{"path":%q,"content":{"lines":{"walrus":"a"},"env":{"OTTER":{"b":"c"}},"client_secret":{"zebra":"d"}}}`, path)
+		got, _ := redactArguments(args, false).(string)
+		if !strings.Contains(got, "walrus") || strings.Contains(got, "OTTER") || strings.Contains(got, "zebra") {
+			t.Errorf("%s: %s", path, got)
+		}
+	}
+}
+
+// A secrets file is known by its path however the path is encoded.
+func TestEncodedPathOfSecretsFile(t *testing.T) {
+	const body = "plain words walrusvalue"
+	call := func(args string) string {
+		return step("PLANNER_RESPONSE", stamp(1), fmt.Sprintf(`"plannerResponse":{"response":"Working.","toolCalls":[{"id":"a","name":"open","argumentsJson":%q}]}`, args))
+	}
+	tool := func(name, value string) string { return call(fmt.Sprintf(`{%q:%q,"note":%q}`, name, value, body)) }
+	view := func(uri string) string {
+		return step("VIEW_FILE", stamp(1), fmt.Sprintf(`"viewFile":{"absolutePathUri":%q,"content":%q}`, uri, body))
+	}
+	run := func(command string) string {
+		return step("RUN_COMMAND", stamp(1), fmt.Sprintf(`"runCommand":{"commandLine":%q,"cwd":"/w","exitCode":0,"combinedOutput":{"full":%q}}`, command, body))
+	}
+	workspace := func(dir, file string) string {
+		return call(fmt.Sprintf(`{"file":{"workspaceUrisToRelativePaths":{%q:%q}},"note":%q}`, dir, file, body))
+	}
+	for name, c := range map[string]struct {
+		step string
+		hide bool
+	}{
+		"view":                          {view("file:///w/%2Eenv"), true},
+		"view, letter":                  {view("file:///w/.%65nv"), true},
+		"view, key file":                {view("file:///w/id%5Frsa"), true},
+		"view, twice":                   {view("file:///w/%252Eenv"), true},
+		"view, three times":             {view("file:///w/%25252Eenv"), true},
+		"tool uri":                      {tool("uri", "file:///w/%2Eenv"), true},
+		"tool path, slash":              {tool("path", "/w%2F.env"), true},
+		"command":                       {run("curl -s file:///w/%2Eenv"), true},
+		"command beside process.env":    {run("grep process%2Eenv %2Eenv"), true},
+		"command in words":              {call(fmt.Sprintf(`{"command":["curl","file:///w/%%2Eenv"],"note":%q}`, body)), true},
+		"workspace file":                {workspace("file:///w", "%2Eenv"), true},
+		"workspace folder and file":     {workspace("file:///w/%2Eaws", "config"), true},
+		"view, ordinary":                {view("file:///w/my%20notes.md"), false},
+		"tool uri, ordinary":            {tool("uri", "file:///w/my%20notes.md"), false},
+		"workspace, ordinary":           {workspace("file:///w/a%20b", "my%20notes.md"), false},
+		"command, ordinary":             {run("curl -s file:///w/my%20notes.md"), false},
+		"command, encoded process.env":  {run("grep -rn process%2Eenv src"), false},
+		"command, a date with percents": {run("date +%Y%m%d.environment"), false},
+	} {
+		root, dir := emptyRoot(t)
+		write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", c.step), day(1))
+		client := connect(t, root)
+		text, _ := client.call("get_session", map[string]any{"session_id": idNew})
+		var found searchOutput
+		client.decode("search_sessions", map[string]any{"query": "walrusvalue"}, &found)
+		if shown := strings.Contains(text, "walrusvalue"); shown == c.hide || len(found.Sessions) == 1 == c.hide {
+			t.Errorf("%s: shown %v, found %d", name, shown, len(found.Sessions))
+		}
+	}
+}
+
 func TestOrdinaryEscapesStay(t *testing.T) {
 	for _, text := range []string{
 		"https://host.example/My%20report%20%28final%29.pdf?page=2&q=a%2Bb#part%201",
