@@ -352,6 +352,13 @@ func TestEncodedNameHidesItsWholeValue(t *testing.T) {
 		"see api%5Fkey=alpha%2C%22secret%22: charlie d":   "see api%5Fkey=[REDACTED]%22secret%22: [REDACTED] d",
 		// References are not secrets.
 		"api%5Fkey=$NAME%2Cmore": "api%5Fkey=$NAME%2Cmore",
+		// But an encoded sign does not start one.
+		"https://host.example/f?api%5Fkey=%24alpha%2Cbravo":   "https://host.example/f?api%5Fkey=[REDACTED]",
+		"https://host.example/f?api%255Fkey=%2524alpha":       "https://host.example/f?api%255Fkey=[REDACTED]",
+		"https://host.example/f?q=api%5Fkey%3D%24NAME%20more": "https://host.example/f?q=api%5Fkey%3D%24NAME%20more",
+		"see api%5Fkey=%3Calpha%3E bravo":                     "see api%5Fkey=[REDACTED] bravo",
+		"see api%5Fkey=%7Balpha, bravo":                       "see api%5Fkey=[REDACTED], bravo",
+		"see MY%5FVALUE=%2Aalpha%2Cbravo charlie":             "see MY%5FVALUE=[REDACTED] charlie",
 	} {
 		got := redactText(text)
 		if got != want {
@@ -361,9 +368,9 @@ func TestEncodedNameHidesItsWholeValue(t *testing.T) {
 			t.Errorf("not idempotent:\n%q\n%q", got, again)
 		}
 	}
-	for _, field := range []string{"uri", "sourceUri"} {
+	for i, field := range []string{"uri", "sourceUri", "uri", "sourceUri"} {
 		root, dir := emptyRoot(t)
-		media := attachment(t, map[string]string{field: "https://host.example/f?api%5Fkey=alpha%2Cbravo"})
+		media := attachment(t, map[string]string{field: "https://host.example/f?api%5Fkey=" + []string{"", "%24"}[i/2] + "alpha%2Cbravo"})
 		write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", media), day(1))
 		c := connect(t, root)
 		if text, _ := c.call("get_session", map[string]any{"session_id": idNew}); strings.Contains(text, "bravo") {

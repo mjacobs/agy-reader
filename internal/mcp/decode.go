@@ -231,7 +231,11 @@ func cutValues(s string, p passage) []edit {
 				at.lastCut = at.to
 			}
 		}
-		return at.lastCut >= from && strings.IndexByte(end.kept, p.text[from]) < 0
+		if strings.IndexByte(end.kept, p.text[from]) < 0 {
+			return at.lastCut >= from
+		}
+		// Whoever reads the value sees an escape here, not the start of a reference.
+		return depth(from) > level && at.to > from
 	}
 	// Rendering an address can escape a marker and what follows it. As after a
 	// plain name, both are then one value, which is not masked yet.

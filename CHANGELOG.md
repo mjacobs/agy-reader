@@ -117,7 +117,8 @@
   report.pdf" missed it.
 - Those commands and the MCP server hide the whole value after a secret name that
   is written with percent escapes. In `api%5Fkey=one%2Ctwo` the part after the
-  encoded comma was shown.
+  encoded comma was shown, and so was a whole value that starts with an encoded
+  dollar sign.
 - Sync a conversation where agy refused a board read with
   `unknown tool: "read_board"`, although later reads worked. That one step blocked
   the whole conversation. See
