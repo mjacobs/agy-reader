@@ -544,7 +544,10 @@ def _fetch_trajectory(
             if field == "generatorMetadata":
                 page_req["includeMessages"] = True
             page = _post_json(base_url, method, page_req, csrf_token=csrf_token)
-            chunk = page.get(resp_key) or []
+            spellings = [k for k in page if _is_key(k, resp_key)]
+            if len(spellings) > 1:
+                raise RuntimeError(f"{method} gave {resp_key} more than once for {cascade_id}")
+            chunk = (page[spellings[0]] if spellings else None) or []
             if not chunk or len(chunk) > total - len(items):
                 raise RuntimeError(
                     f"{method} returned invalid page length {len(chunk)} at offset {len(items)} of {total} for {cascade_id}"
