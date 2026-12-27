@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -100,6 +101,8 @@ func (e entry) state(from string) string {
 // every conversation to learn that of each.
 func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 	named := make([][]string, len(found))
+	// inside is the id each one records, or its file name if it records none.
+	inside := make([]string, len(found))
 	err := forEach(ctx, len(found), func(i int) {
 		c := &found[i]
 		if c.entry.closed != nil {
@@ -107,7 +110,7 @@ func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 		}
 		e, sum := c.entry, s.summarize(ctx, c.entry)
 		c.Title, c.Active, c.Subagent, c.Unsure = sum.summary.Title, sum.latest, sum.subagent, sum.unsure
-		named[i] = sum.named
+		named[i], inside[i] = sum.named, strings.ToLower(cmp.Or(sum.recorded, c.ID))
 		if sum.err != nil {
 			c.State = StateUnreadable
 			c.Problem = redactText(sum.err.Error())
@@ -121,14 +124,13 @@ func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 	started := map[string]bool{}
 	for i, ids := range named {
 		for _, id := range ids {
-			// The file name can differ from the id the conversation records.
-			if !strings.EqualFold(id, found[i].ID) {
+			if id != inside[i] { // naming itself says nothing
 				started[id] = true
 			}
 		}
 	}
 	for i := range found {
-		if c := &found[i]; started[strings.ToLower(c.ID)] {
+		if c := &found[i]; started[inside[i]] {
 			c.Subagent, c.Unsure = true, false
 		}
 	}

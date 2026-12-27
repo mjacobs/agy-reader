@@ -528,6 +528,45 @@ func TestShowLatestAsksTheSessionFileItIsAboutToOpen(t *testing.T) {
 	}
 }
 
+// After a restore a file can hold another conversation than it is named for.
+// The id inside it says whether a parent started it.
+func TestShowLatestJudgesAWorkerByTheIDInside(t *testing.T) {
+	parent := []byte(`{"cascadeId":"` + exHealth + `","steps":[
+		{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"parent prompt"}},
+		{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","invokeSubagent":{"results":[{"conversationId":"` + exChild + `"}]}}]}`)
+	for name, tc := range map[string]struct {
+		file, holds string
+		worker      bool
+	}{
+		"the user's under the worker's name": {exChild, exPricing, false},
+		"the worker's under another name":    {exPricing, exChild, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, dir := showStore(t)
+			saveAt(t, filepath.Join(dir, exHealth+".trajectory.json"), parent, 1)
+			saveAt(t, filepath.Join(dir, tc.file+".trajectory.json"), exportSession(tc.holds, "shop-api", "newer prompt", ""), 2)
+			list, _, err := show("--root", root, "--list")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(rowOf(list, tc.file), "[subagent]"); got != tc.worker {
+				t.Errorf("marked %v, want %v: %s", got, tc.worker, list)
+			}
+			want := "newer prompt"
+			if tc.worker {
+				want = "parent prompt"
+			}
+			for _, command := range []string{"show", "brief"} {
+				var out, msg bytes.Buffer
+				if err := Run([]string{command, "--root", root, "latest"}, &out, &msg); err != nil {
+					t.Fatal(err)
+				}
+				contains(t, command, out.String(), want)
+			}
+		})
+	}
+}
+
 // When the saved data does not tell, latest names the conversation and stops.
 func TestShowLatestAsksWhenItCannotTell(t *testing.T) {
 	for name, data := range map[string]string{
