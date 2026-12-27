@@ -37,6 +37,8 @@ try {
     )
 
     $required = @(
+        'TestOfflineTerminalExitCode', 'TestOfflineTerminalCommandAndCwd',
+        'TestOfflineDriveFiles', 'TestOfflineDriveFailedFiles', 'TestOfflineDriveMCP', 'TestOfflineDriveCanceled',
         'TestCLIHealthyRootCannotHideUnknownSQLiteCoverage', 'TestExportOfflineStandalone',
         'TestBriefSample', 'TestAuditSweepFreshRawCorpus', 'TestAuditSweepSaveFull',
         'TestAuditSweepSaveFullRejectsEmptyOrOversizedFull',
