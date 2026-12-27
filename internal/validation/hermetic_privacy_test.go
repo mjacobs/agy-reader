@@ -155,37 +155,30 @@ func privacyScanBytes(path string, data []byte, allowSyntheticSecrets bool) []st
 
 // privacySplitReplies returns each reply step of the JSON values in data, joined
 // as the reader shows it. A value cut between two pieces of a reply is in none of
-// the bytes on their own. Data that is not JSON has none.
+// the bytes on their own. Data that is not JSON has none. Only a plannerResponse
+// of a step is a reply, with the steps at the top or under "trajectory": a tool
+// argument may have the same name. The capture script uses the same rule
+// (_iter_split_replies).
 func privacySplitReplies(data []byte) [][]byte {
 	var replies [][]byte
-	var walk func(any)
-	walk = func(v any) {
-		switch v := v.(type) {
-		case []any:
-			for _, item := range v {
-				walk(item)
+	walk := func(holder any) {
+		object, _ := holder.(map[string]any)
+		steps, _ := object["steps"].([]any)
+		for _, item := range steps {
+			step, _ := item.(map[string]any)
+			raw, err := json.Marshal(step["plannerResponse"])
+			if err != nil {
+				continue
 			}
-		case map[string]any:
-			for key, item := range v {
-				walk(item)
-				if key != "plannerResponse" {
-					continue
-				}
-				raw, err := json.Marshal(item)
-				if err != nil {
-					continue
-				}
-				var planner struct {
-					Steps []daemon.PlannerStep `json:"steps"`
-				}
-				if json.Unmarshal(raw, &planner) != nil {
-					continue
-				}
-				for _, step := range planner.Steps {
-					one := daemon.PlannerResponse{Steps: []daemon.PlannerStep{step}}
-					if reply := one.ReplyText(); reply != "" {
-						replies = append(replies, []byte(reply))
-					}
+			var planner struct {
+				Steps []daemon.PlannerStep `json:"steps"`
+			}
+			// A value of the wrong type is skipped and the rest still decoded.
+			_ = json.Unmarshal(raw, &planner)
+			for _, one := range planner.Steps {
+				response := daemon.PlannerResponse{Steps: []daemon.PlannerStep{one}}
+				if reply := response.ReplyText(); reply != "" {
+					replies = append(replies, []byte(reply))
 				}
 			}
 		}
@@ -197,6 +190,9 @@ func privacySplitReplies(data []byte) [][]byte {
 			return replies
 		}
 		walk(v)
+		if object, ok := v.(map[string]any); ok {
+			walk(object["trajectory"])
+		}
 	}
 }
 
@@ -403,8 +399,13 @@ func TestPrivacyScannerRules(t *testing.T) {
 		{"home on a second line", "a.json", `{"c":"line\n/home/realperson/file"}`, false, true},
 		{"synthetic token on a second line allowed with flag", "a.json", `{"c":"line\nghp_FAKE_TEST_012345"}`, true, false},
 		{"token split between two reply pieces", "a.json", `{"steps":[{"plannerResponse":{"steps":[{"content":{"content":[{"text":{"text":"ghp_ABC"}},{"text":{"text":"DEFGHIJKLMNOP"}}]}}]}}]}`, false, true},
-		{"token split between a reply block and its text", "a.json", `{"plannerResponse":{"steps":[{"modelOutput":{"content":[{"text":{"text":"ghp_ABC"}}]},"text":{"text":"DEFGHIJKLMNOP"}}]}}`, false, true},
-		{"synthetic token split between pieces allowed with flag", "a.json", `{"plannerResponse":{"steps":[{"content":{"content":[{"text":{"text":"ghp_FAKE"}},{"text":{"text":"_TEST_012345"}}]}}]}}`, true, false},
+		{"token split between a reply block and its text", "a.json", `{"steps":[{"plannerResponse":{"steps":[{"modelOutput":{"content":[{"text":{"text":"ghp_ABC"}}]},"text":{"text":"DEFGHIJKLMNOP"}}]}}]}`, false, true},
+		{"synthetic token split between pieces allowed with flag", "a.json", `{"steps":[{"plannerResponse":{"steps":[{"content":{"content":[{"text":{"text":"ghp_FAKE"}},{"text":{"text":"_TEST_012345"}}]}}]}}]}`, true, false},
+		{"token split in a reply under a trajectory", "a.json", `{"trajectory":{"steps":[{"plannerResponse":{"steps":[{"content":{"content":[{"text":{"text":"ghp_ABC"}},{"text":{"text":"DEFGHIJKLMNOP"}}]}}]}}]}}`, false, true},
+		{"token split in a reply of a second document", "a.jsonl", `{"steps":[]}` + "\n" + `{"steps":[{"plannerResponse":{"steps":[{"content":{"content":[{"text":{"text":"ghp_ABC"}},{"text":{"text":"DEFGHIJKLMNOP"}}]}}]}}]}`, false, true},
+		{"token split after values of the wrong type", "a.json", `{"steps":[1,{"plannerResponse":"x"},{"plannerResponse":{"steps":[{"text":1},{"content":{"content":[{"text":{"text":"ghp_ABC"}},{"text":{"text":"DEFGHIJKLMNOP"}}]}}]}}]}`, false, true},
+		{"tool argument named like a reply", "a.json", `{"steps":[{"type":"CORTEX_STEP_TYPE_RPC_ACTION","rpcAction":{"arguments":{"plannerResponse":{"steps":[{"content":{"content":[{"text":{"text":"ghp_ABC"}},{"text":{"text":"DEFGHIJKLMNOP"}}]}}]}}}}]}`, false, false},
+		{"tool argument holding steps with a reply", "a.json", `{"steps":[{"rpcAction":{"arguments":{"steps":[{"plannerResponse":{"steps":[{"content":{"content":[{"text":{"text":"ghp_ABC"}},{"text":{"text":"DEFGHIJKLMNOP"}}]}}]}}]}}}]}`, false, false},
 		{"backslash in a path before a token", "a.json", `C:\keys\tskey-auth-` + strings.Repeat("a", 20), false, true},
 	}
 	for _, tc := range cases {
