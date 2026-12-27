@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"net/url"
@@ -339,6 +340,13 @@ func TestEncodedNameHidesItsWholeValue(t *testing.T) {
 		// Without its closing quote, a value has no certain end.
 		"see api%5Fkey=%22alpha bravo\ncharlie":   "see api%5Fkey=[REDACTED]",
 		"see api%5Fkey=%22alpha bravo%22 charlie": "see api%5Fkey=[REDACTED] charlie",
+		"see api%5Fkey:%20\"alpha bravo":          "see api%5Fkey:%20[REDACTED]",
+		"see api%5Fkey=%20%09 'alpha bravo":       "see api%5Fkey=%20%09 [REDACTED]",
+		"see api%5Fkey=%22alpha\\\" bravo":        "see api%5Fkey=[REDACTED]",
+		"see api%5Fkey=\\%22alpha\\\" bravo":      "see api%5Fkey=[REDACTED] bravo",
+		// Blanks before the value stay.
+		"see api%5Fkey=%20alpha%2Cbravo charlie": "see api%5Fkey=%20[REDACTED] charlie",
+		"see MY%5FVALUE=%20alpha charlie":        "see MY%5FVALUE=%20[REDACTED] charlie",
 		// The name of the next secret stays, so that its value is still recognized.
 		"see api%5Fkey=alpha%2Cbravo%20secret: charlie d": "see api%5Fkey=[REDACTED]%20secret: [REDACTED] d",
 		"see api%5Fkey=alpha%2C%22secret%22: charlie d":   "see api%5Fkey=[REDACTED]%22secret%22: [REDACTED] d",
@@ -365,6 +373,44 @@ func TestEncodedNameHidesItsWholeValue(t *testing.T) {
 		c.decode("search_sessions", map[string]any{"query": "bravo"}, &found)
 		if len(found.Sessions) != 0 {
 			t.Errorf("%s: search confirms the value: %+v", field, found)
+		}
+	}
+}
+
+// A quote that opens a value can be closed by one in the field beside it, so the
+// value must be hidden wherever the page prints it.
+func TestOpenQuoteAfterEncodedNameStaysHidden(t *testing.T) {
+	values := []string{
+		// A value that runs into another name, a closing quote behind a second name,
+		// and line breaks, which printed JSON writes as \n.
+		"x%5FNAME=x%27access%2Dkey:%20\"walrusvalue",
+		"api%5Fkey=%22)walrusvalue\npassword=x%22",
+		"api%5Fkey =%5C%22}walrusvalue\\\"%5C%22",
+		"api%5Fkey=%20<x\nwalrusvalue",
+	}
+	for _, name := range []string{"pass%77ord", "api%255Fkey"} {
+		for _, sign := range []string{"=", ":"} {
+			for _, blank := range []string{"%20", "%20%20", "%20 ", " %20", "%09", "%2520", "%0A"} {
+				for _, quote := range []string{`"`, "'", "%22", "%27", `\"`, "%20%22;", "%22,", "'%2C"} {
+					values = append(values, name+sign+blank+quote+"walrusvalue")
+				}
+			}
+		}
+	}
+	for _, value := range values {
+		for where, args := range map[string]any{
+			"alone":  map[string]string{"url": "https://host.example/f?" + value},
+			"beside": map[string]string{"note": value, "why": `it's a "test"`},
+		} {
+			raw, err := json.Marshal(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			call := step("PLANNER_RESPONSE", stamp(1), fmt.Sprintf(`"plannerResponse":{"response":"x","toolCalls":[{"id":"a","name":"open","argumentsJson":%q}]}`, raw))
+			tr := transcript{steps: []json.RawMessage{json.RawMessage(call)}}
+			if text := tr.markdown(0); strings.Contains(text, "walrusvalue") {
+				t.Errorf("%s, %s: %s", value, where, text)
+			}
 		}
 	}
 }

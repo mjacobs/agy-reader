@@ -49,6 +49,8 @@ In `api%5Fkey=one%2Ctwo` the encoded comma is part of the value, as it is after 
 Limits:
 
 - It works by pattern. A secret with no recognizable form, in ordinary prose, gets through.
+- A quote left open in one field can hide the start of the next field on the printed page, but only by
+  accident: a password without a label, or behind a broken quote, is not hidden reliably there.
 - Checking the decoded forms takes memory: about 20 to 35 bytes for each byte of a step that has a
   percent escape anywhere, and up to about 120 in made-up text full of escaped line breaks. A step
   without escapes needs about one. Each step is masked whole before the text is cut to a page, so a

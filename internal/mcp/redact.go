@@ -108,7 +108,7 @@ var (
 	// the name of the next secret.
 	bearerPlusRe = regexp.MustCompile(`(?i)\b(bearer\+\s*)[A-Za-z0-9_\-.~+/]{12,}=*`)
 	// A name whose value follows. Group 1 is one that only counts right before it.
-	lastNameRe = regexp.MustCompile(`[^A-Za-z0-9_]?(?:(?i:` + sensitiveWord + `|authorization)\\?["'` + "`" + `]?[:=]|\b([A-Z_][A-Z0-9_]+=))$`)
+	lastNameRe = regexp.MustCompile(`[^A-Za-z0-9_]?(?:(?i:` + sensitiveWord + `|authorization)\\?["'` + "`" + `]?\s*[:=]\s*|\b([A-Z_][A-Z0-9_]+=))$`)
 
 	// scheme://user:password@host, and a bare token in the user position.
 	urlPasswordRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@"'<>]*:)[^\s/@"'<>]+@`)
@@ -528,12 +528,13 @@ func (p *passage) applyPatterns(groups int) {
 // what follows the name.
 func beforeName(text string, from, to int) int {
 	end := to
-	if end < len(text) && text[end] == ':' {
-		end++
+	if sign := strings.TrimLeft(text[to:], " \t\r\n"); sign != "" && (sign[0] == ':' || sign[0] == '=') {
+		end = len(text) - len(sign) + 1
 	}
 	if end == len(text) {
 		return to
 	}
+	from = max(from, end-100) // more than any name, so that a long value costs no more
 	name := lastNameRe.FindStringSubmatchIndex(text[from:end])
 	// "=" can also be padding at the end of a token.
 	if name == nil || name[2] >= 0 && strings.IndexByte(" \t\r\n&#,;)%<>", text[end]) >= 0 {

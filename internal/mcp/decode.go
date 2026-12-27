@@ -233,7 +233,13 @@ func cutValues(s string, p passage) []edit {
 		}
 		return at.lastCut >= from && strings.IndexByte(end.kept, p.text[from]) < 0
 	}
+	// Rendering an address can escape a marker and what follows it. As after a
+	// plain name, both are then one value, which is not masked yet.
+	masked := func(i, level int) bool {
+		return strings.HasPrefix(p.text[i:], "[REDACTED") && depth(i) <= level
+	}
 	var edits []edit
+	var lines struct{ from, to int } // the last value that went on over a line break
 	for i := 0; i < len(p.text); i++ {
 		sign := p.text[i]
 		if sign != '=' && sign != ':' {
@@ -250,9 +256,7 @@ func cutValues(s string, p passage) []edit {
 		for from < len(p.text) && (p.text[from] == ' ' || p.text[from] == '\t') && depth(from) <= level {
 			from++
 		}
-		// Rendering an address can escape a marker and what follows it. As after a
-		// plain name, both are then one value.
-		if from == len(p.text) || depth(from) <= level && strings.HasPrefix(p.text[from:], "[REDACTED") {
+		if from == len(p.text) || masked(from, level) {
 			continue
 		}
 		// The names come last: they cost the most to check, and few values are cut.
@@ -263,16 +267,58 @@ func cutValues(s string, p passage) []edit {
 			to = named[level].to
 		}
 		if to > 0 {
-			// A quote that nothing closes here may be closed by one beside this text
-			// once it is rendered, so the value has no certain end.
-			if q := p.text[from]; (q == '"' || q == '\'') && strings.IndexByte(p.text[from+1:], q) < 0 {
-				to = len(p.text)
+			// Blanks stay, however they are written: with a marker in their place, the
+			// next pass would not find a value after them.
+			start := from + len(p.text[from:]) - len(strings.TrimLeft(p.text[from:], " \t\r\n\v\f"))
+			to = max(to, start+quotedSize(p.text[start:]))
+			// Printed JSON writes a line break as \n, which does not end a value. The
+			// patterns judge a value that looks like a reference only there.
+			if to < len(p.text) && strings.IndexByte("\t\r\n\v\f", p.text[to]) >= 0 && notSecret(bareRe.FindString(p.text[start:min(start+256, len(p.text))])) {
+				if to != lines.from {
+					size := strings.IndexAny(p.text[to:], " \"'`,;)}]")
+					if size < 0 {
+						size = len(p.text) - to
+					}
+					lines.from, lines.to = to, to+size
+				}
+				to = lines.to
 			}
-			edits = append(edits, edit{p.source[from], p.source[beforeName(p.text, from, to)], redacted})
-			i = to - 1
+			if start < to && !masked(start, level) {
+				edits = append(edits, edit{p.source[start], p.source[beforeName(p.text, start, to)], redacted})
+			}
+			if to == len(p.text) {
+				break
+			}
+			// Go on inside the value: a name in it can have a longer value.
 		}
 	}
 	return edits
+}
+
+// quotedSize is the length of the quoted string that value starts with, or 0 if it
+// starts with none. A quote that nothing in the text closes may be closed by one
+// beside this text once it is rendered, so it counts up to the end.
+func quotedSize(value string) int {
+	quoted := strings.TrimLeft(value, `\`)
+	if quoted == "" || quoted[0] != '"' && quoted[0] != '\'' {
+		return 0
+	}
+	before := len(value) - len(quoted)
+	if before > 0 {
+		if at := strings.Index(quoted[1:], `\`+quoted[:1]); at >= 0 {
+			return before + 1 + at + 2
+		}
+		return len(value)
+	}
+	for i := 1; i < len(quoted); i++ {
+		switch quoted[i] {
+		case quoted[0]:
+			return i + 1
+		case '\\':
+			i++
+		}
+	}
+	return len(value)
 }
 
 // escapeDepth is how many times written must be decoded to be one character, up
