@@ -496,6 +496,97 @@ func TestShowClaimsVerificationOnlyWithEvidence(t *testing.T) {
 	}
 }
 
+// closedLink puts in dir a link to a saved conversation that sits in a folder
+// which, when closed, cannot be entered.
+func closedLink(t *testing.T, dir, id, suffix, message string, closed bool) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root can enter every folder")
+	}
+	vault := t.TempDir()
+	target := filepath.Join(vault, id+suffix)
+	if suffix == ".db" || suffix == ".pb" {
+		saveDatabase(t, target, exportSession(id, "shop-api", message, ""), 3)
+	} else {
+		saveAt(t, target, exportSession(id, "shop-api", message, ""), 3)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, id+suffix)); err != nil {
+		t.Skip("cannot make links:", err)
+	}
+	if closed {
+		if err := os.Chmod(vault, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(vault, 0o755) })
+	}
+}
+
+// A file that cannot be opened still counts as a match for its id.
+func TestShowCountsAConversationItCannotOpen(t *testing.T) {
+	for _, suffix := range []string{".db", ".pb", ".trajectory.json"} {
+		t.Run("two stores"+suffix, func(t *testing.T) {
+			first, firstDir := showStore(t)
+			second, secondDir := showStore(t)
+			saveAt(t, filepath.Join(firstDir, exHealth+".trajectory.json"), exportSession(exHealth, "shop-api", "First store", ""), 1)
+			closedLink(t, secondDir, exHealth, suffix, "Second store", true)
+			for _, command := range []string{"show", "brief"} {
+				var out, msg bytes.Buffer
+				err := Run([]string{command, "--root", first, "--root", second, exHealth}, &out, &msg)
+				if err == nil || !strings.Contains(err.Error(), "2 saved conversations") || out.Len() != 0 {
+					t.Errorf("%s: error %v, output %q", command, err, out.String())
+				}
+				contains(t, command, msg.String(), first, second, "unreadable  (could not be read)")
+			}
+			out, _, err := show("--root", first, exHealth)
+			if err != nil {
+				t.Fatal(err)
+			}
+			contains(t, "narrowed", out, "First store")
+			// A listing of all keeps its rows, and latest its choice.
+			list, _, _ := show("--root", first, "--root", second, "--list")
+			if strings.Contains(list, second) {
+				t.Errorf("list has a row for the closed file:\n%s", list)
+			}
+			out, _, err = show("--root", first, "--root", second, "latest")
+			if err != nil {
+				t.Fatal(err)
+			}
+			contains(t, "latest", out, "First store")
+		})
+		t.Run("one store, short id"+suffix, func(t *testing.T) {
+			root, dir := showStore(t)
+			saveAt(t, filepath.Join(dir, exHealth+".trajectory.json"), exportSession(exHealth, "shop-api", "Health", ""), 1)
+			closedLink(t, dir, exPricing, suffix, "Pricing", true)
+			out, msg, err := show("--root", root, "aaaa")
+			if err == nil || !strings.Contains(err.Error(), "2 saved conversations") || out != "" {
+				t.Errorf("error %v, output %q", err, out)
+			}
+			contains(t, "rows", msg, exHealth, exPricing, "unreadable")
+			out, _, err = show("--root", root, exHealth)
+			if err != nil {
+				t.Fatal(err)
+			}
+			contains(t, "full id", out, "Health")
+		})
+		t.Run("only match"+suffix, func(t *testing.T) {
+			root, dir := showStore(t)
+			closedLink(t, dir, exPricing, suffix, "Pricing", true)
+			for _, name := range []string{exPricing, "aaaa"} {
+				for _, command := range []string{"show", "brief"} {
+					var out, msg bytes.Buffer
+					err := Run([]string{command, "--root", root, name}, &out, &msg)
+					if err == nil || !strings.Contains(err.Error(), exPricing+suffix) || out.Len() != 0 {
+						t.Errorf("%s %s: error %v, output %q", command, name, err, out.String())
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestShowNamesACopyItCannotOpen(t *testing.T) {
 	root, dir := showStore(t)
 	name := exHealth + ".trajectory.json"

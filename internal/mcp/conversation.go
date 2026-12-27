@@ -45,11 +45,15 @@ func Redact(text string) string { return redactText(text) }
 
 // Find returns every copy of the conversation with this id, given in full or as
 // Redact shows it, or, if there is none, of those whose id starts with it; an
-// empty id returns all. It reads no
+// empty id returns all. An id also matches a file that cannot be opened, listed
+// as unreadable; a listing of all leaves those to the problems. It reads no
 // conversation. Letter case tells copies apart only inside one store. The
 // problems name what could not be listed.
 func (s *Store) Find(id string) (found []Conversation, problems []string) {
-	copies, problems := s.copies()
+	copies, closed, problems := s.scan()
+	if id != "" {
+		copies = append(copies, closed...)
+	}
 	for i, p := range problems {
 		problems[i] = redactText(p)
 	}
@@ -59,7 +63,11 @@ func (s *Store) Find(id string) (found []Conversation, problems []string) {
 	}
 	for _, e := range copies {
 		if match(e) {
-			found = append(found, Conversation{ID: e.id, Root: e.root, Surface: string(e.surface), entry: e})
+			c := Conversation{ID: e.id, Root: e.root, Surface: string(e.surface), entry: e}
+			if e.closed != nil {
+				c.State, c.Problem = StateUnreadable, redactText(e.closed.Error())
+			}
+			found = append(found, c)
 		}
 	}
 	if id == "" { // An unnamed copy must not turn a listing into an exact lookup.
@@ -91,6 +99,9 @@ func (e entry) state(from string) string {
 func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 	err := forEach(ctx, len(found), func(i int) {
 		c := &found[i]
+		if c.entry.closed != nil {
+			return // Find said all there is to say
+		}
 		e, sum := c.entry, s.summarize(ctx, c.entry)
 		c.Title, c.Active, c.Subagent, c.Unsure = sum.summary.Title, sum.latest, sum.subagent, sum.unsure
 		if sum.err != nil {
@@ -120,6 +131,9 @@ func (s *Store) readSaved(ctx context.Context, c Conversation) (t transcript, so
 	var about provenance
 	var from string
 	var errs []error
+	if e.closed != nil {
+		errs = append(errs, maskNames(e, e.closed))
+	}
 	for _, try := range tries {
 		if from != "" || try.key() == "" {
 			continue
@@ -134,14 +148,7 @@ func (s *Store) readSaved(ctx context.Context, c Conversation) (t transcript, so
 			return transcript{}, "", nil, ctx.Err()
 		}
 		if err != nil {
-			// A file name can itself be an assignment. Mask it as a
-			// whole before it becomes part of a longer diagnostic.
-			for _, name := range []string{e.root, e.id} {
-				if masked := redactText(name); masked != name {
-					err = errors.New(strings.ReplaceAll(err.Error(), name, masked))
-				}
-			}
-			errs = append(errs, err)
+			errs = append(errs, maskNames(e, err))
 			continue
 		}
 		from = used
@@ -183,6 +190,18 @@ func (s *Store) readSaved(ctx context.Context, c Conversation) (t transcript, so
 	warnings = append(warnings, t.endingWarnings...)
 	t.summary.ID = about.id
 	return t, source, warnings, nil
+}
+
+// maskNames masks e's store and file name in err. A file name can itself be an
+// assignment, so it is masked as a whole before it becomes part of a longer
+// diagnostic.
+func maskNames(e entry, err error) error {
+	for _, name := range []string{e.root, e.id} {
+		if masked := redactText(name); masked != name {
+			err = errors.New(strings.ReplaceAll(err.Error(), name, masked))
+		}
+	}
+	return err
 }
 
 // Read renders c as redacted Markdown: every step or, when around is not 0,

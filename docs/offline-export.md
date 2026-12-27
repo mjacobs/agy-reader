@@ -124,7 +124,9 @@ one. `latest` is the first one in the list that is not a subagent's. When the
 saved data is too damaged to tell, the list marks it `[subagent?]`, and `latest`
 shows that row and opens nothing. If several
 conversations fit, or two stores hold the same id, `show` lists them with their
-store paths and opens none. Give more of the id, or name the store with
+store paths and opens none. A file that is there but cannot be opened counts too,
+by the id in its name, and shows as `unreadable`. Give more of the id, or name
+the store with
 `--root=PATH`. Use `show -- last` or `show -- latest` if the id itself is
 `last` or `latest`.
 

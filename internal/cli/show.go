@@ -226,7 +226,11 @@ func writeSaved(w io.Writer, found []mcp.Conversation, store func(mcp.Conversati
 		} else if c.Unsure && c.State != mcp.StateUnreadable {
 			title = "[subagent?] " + title
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", mcp.Redact(c.ID), c.Active.Local().Format("2006-01-02 15:04"), mcp.Redact(store(c)), c.State, title)
+		active := "-" // no file of it could be opened
+		if !c.Active.IsZero() {
+			active = c.Active.Local().Format("2006-01-02 15:04")
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", mcp.Redact(c.ID), active, mcp.Redact(store(c)), c.State, title)
 	}
 	return tw.Flush()
 }
