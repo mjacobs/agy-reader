@@ -283,6 +283,42 @@ class TestScrubber(unittest.TestCase):
         self.assertEqual(fetch([{}], numTotalSteps=None)["steps"], [{}])
         self.assertEqual(fetch([], numTotalSteps=0)["steps"], [])
 
+    def test_fetch_trajectory_reads_totals_in_any_case(self) -> None:
+        cid = "10000000-0000-4000-8000-000000000001"
+        for field, total_key, page_key in (
+            ("steps", "NumTotalSteps", "steps"),
+            ("generatorMetadata", "NUMTOTALGENERATORMETADATA", "generatorMetadata"),
+            ("executorMetadatas", "numtotalexecutormetadata", "executorMetadata"),
+        ):
+
+            def fetch(**envelope: object) -> dict:
+                first = {"trajectory": {"cascadeId": cid, field: [{}]}, **envelope}
+                with mock.patch.object(cpc, "_post_json", side_effect=[first, {page_key: [{}]}]):
+                    return cpc._fetch_trajectory("http://127.0.0.1:1", cid, full=True)
+
+            with self.subTest(total_key):
+                self.assertEqual(fetch(**{total_key: 2})[field], [{}, {}])
+                self.assertEqual(fetch(**{total_key: None})[field], [{}])
+                for total in (0, -1, "2", True, 100001, 2.0):
+                    with self.subTest(total=total), self.assertRaisesRegex(RuntimeError, "(?i)total|items"):
+                        fetch(**{total_key: total})
+                other = total_key[0].swapcase() + total_key[1:]
+                for first, second in ((2, 2), (None, 2), (2, None)):
+                    with self.subTest(first=first, second=second):
+                        with self.assertRaisesRegex(RuntimeError, "more than once"):
+                            fetch(**{total_key: first, other: second})
+
+    def test_post_json_refuses_a_total_written_twice(self) -> None:
+        def post(body: str) -> dict:
+            with mock.patch.object(cpc.urllib.request, "urlopen") as urlopen:
+                urlopen.return_value.__enter__.return_value.read.return_value = body.encode()
+                return cpc._post_json("http://127.0.0.1:1", "GetCascadeTrajectory", {})
+
+        for key in ("numTotalSteps", "NumTotalGeneratorMetadata", "numTotalExecutorMetadata"):
+            with self.subTest(key), self.assertRaisesRegex(RuntimeError, "more than once"):
+                post(f'{{"{key}": 2, "{key}": 1}}')
+        self.assertEqual(post('{"numTotalSteps": 1, "other": 1, "other": 2}'), {"numTotalSteps": 1, "other": 2})
+
     def test_scrub_directory_refuses_partial_audit_sweep(self) -> None:
         cid1 = "11111111-2222-4333-8444-555555555555"
         cid2 = "22222222-3333-4444-8555-666666666666"
