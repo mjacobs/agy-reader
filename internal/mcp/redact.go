@@ -272,10 +272,9 @@ func notOpaque(v string) bool {
 // group 2, the value.
 func valueEdits(re *regexp.Regexp, s string, keep func(string) bool) []edit {
 	var edits []edit
-	for _, at := range re.FindAllStringIndex(s, -1) {
-		g := re.FindStringSubmatch(s[at[0]:at[1]])
-		if g != nil && !keep(g[2]) {
-			edits = append(edits, edit{at[0] + len(g[1]), at[1], redacted})
+	for _, at := range re.FindAllStringSubmatchIndex(s, -1) {
+		if !keep(s[at[4]:at[5]]) {
+			edits = append(edits, edit{at[3], at[1], redacted})
 		}
 	}
 	return edits

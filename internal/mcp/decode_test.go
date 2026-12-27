@@ -315,6 +315,106 @@ func TestEncodedPathOfSecretsFile(t *testing.T) {
 	}
 }
 
+// A name that shows only once it is decoded hides as much of its value as the
+// plain name does, whatever the value encodes.
+func TestEncodedNameHidesItsWholeValue(t *testing.T) {
+	for text, want := range map[string]string{
+		"https://host.example/f?api%5Fkey=alpha%2Cbravo":                     "https://host.example/f?api%5Fkey=[REDACTED]",
+		"https://host.example/f?api%5Fkey=alpha%2Cbravo#p%201":               "https://host.example/f?api%5Fkey=[REDACTED]",
+		"https://host.example/f?api%5Fkey=%2Cbravo x%20y":                    "https://host.example/f?api%5Fkey=[REDACTED] x%20y",
+		"https://host.example/f?api%5Fkey=%22alpha%22bravo":                  "https://host.example/f?api%5Fkey=[REDACTED]",
+		"https://host.example/f?api%5Fkey=alpha%20bravo%7D%5D%29%3B":         "https://host.example/f?api%5Fkey=[REDACTED]",
+		"https://host.example/f?api%5Fkey=true%2Cbravo":                      "https://host.example/f?api%5Fkey=[REDACTED]",
+		"https://host.example/f?api%255Fkey=alpha%252Cbravo":                 "https://host.example/f?api%255Fkey=[REDACTED]",
+		"https://host.example/f?api%%35%46key=alpha%%32%43bravo":             "https://host.example/f?api%%35%46key=[REDACTED]",
+		"https://host.example/f?%6Bey=alpha%26bravo&page=2":                  "https://host.example/f?%6Bey=[REDACTED]&page=2",
+		"https://host.example/f?next=%2Fa%3Fapi%255Fkey%3Da%252Cbravo":       "https://host.example/f?next=%2Fa%3Fapi%255Fkey%3D[REDACTED]",
+		"MY%5FVALUE=alpha%2Cbravo make%20it":                                 "MY%5FVALUE=[REDACTED] make%20it",
+		"see api%5Fkey: alpha%2Cbravo, a%20b":                                "see api%5Fkey: [REDACTED], a%20b",
+		"see api%5Fkey=alpha%2Cone token=bravo%2Ctwo pass%77ord=c%2Cthree %": "see api%5Fkey=[REDACTED] token=[REDACTED] pass%77ord=[REDACTED] %",
+		// The sign and the comma are written alike, so the comma ends the value.
+		"https://host.example/f?q=password%3Dalpha%2C%20then%20more": "https://host.example/f?q=password%3D[REDACTED]%2C%20then%20more",
+		// A masked address that was rendered: the space was not escaped before.
+		"(https://host.example/f?api%5Fkey=%5BREDACTED%5D%20bravo)": "(https://host.example/f?api%5Fkey=[REDACTED])",
+		// Without its closing quote, a value has no certain end.
+		"see api%5Fkey=%22alpha bravo\ncharlie":   "see api%5Fkey=[REDACTED]",
+		"see api%5Fkey=%22alpha bravo%22 charlie": "see api%5Fkey=[REDACTED] charlie",
+		// The name of the next secret stays, so that its value is still recognized.
+		"see api%5Fkey=alpha%2Cbravo%20secret: charlie d": "see api%5Fkey=[REDACTED]%20secret: [REDACTED] d",
+		"see api%5Fkey=alpha%2C%22secret%22: charlie d":   "see api%5Fkey=[REDACTED]%22secret%22: [REDACTED] d",
+		// References are not secrets.
+		"api%5Fkey=$NAME%2Cmore": "api%5Fkey=$NAME%2Cmore",
+	} {
+		got := redactText(text)
+		if got != want {
+			t.Errorf("%q:\n got %q\nwant %q", text, got, want)
+		}
+		if again := redactText(got); again != got {
+			t.Errorf("not idempotent:\n%q\n%q", got, again)
+		}
+	}
+	for _, field := range []string{"uri", "sourceUri"} {
+		root, dir := emptyRoot(t)
+		media := attachment(t, map[string]string{field: "https://host.example/f?api%5Fkey=alpha%2Cbravo"})
+		write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", media), day(1))
+		c := connect(t, root)
+		if text, _ := c.call("get_session", map[string]any{"session_id": idNew}); strings.Contains(text, "bravo") {
+			t.Errorf("%s: %s", field, text)
+		}
+		var found searchOutput
+		c.decode("search_sessions", map[string]any{"query": "bravo"}, &found)
+		if len(found.Sessions) != 0 {
+			t.Errorf("%s: search confirms the value: %+v", field, found)
+		}
+	}
+}
+
+// The cheap checks of names must know every name the patterns know.
+func TestNamesOfCutValues(t *testing.T) {
+	var names []string
+	for _, name := range []string{"password", "passwd", "passphrase", "passcode", "secret", "token", "jwt", "skey", "credential", "credentials", "cookie"} {
+		names = append(names, name, "my_"+name)
+	}
+	for _, sep := range []string{"", "_", "-", ".", " "} {
+		for _, first := range []string{"api", "access", "secret", "private", "signing", "encryption", "master", "auth", "session", "service"} {
+			names = append(names, first+sep+"key")
+		}
+		names = append(names, "access"+sep+"key"+sep+"id", "connection"+sep+"string")
+	}
+	for _, name := range names {
+		if !sensitiveNameRe.MatchString(name) {
+			t.Errorf("the pattern does not know %q", name)
+		}
+		for _, before := range []string{name, "a long text before " + name, strings.ToUpper(name), name + `" `} {
+			if !namesSecret(before, ':') {
+				t.Errorf("missed %q", before)
+			}
+		}
+	}
+	for before, want := range map[string]bool{
+		"FOO": true, "x FOO_2": true, "_F": true, "F": false, "xFOO": false, "2FOO": false, "FOO ": false, "Foo": false, "tokens": false, "monkey": false, "": false,
+	} {
+		if got := namesSecret(before, '='); got != want {
+			t.Errorf("%q: got %v", before, got)
+		}
+	}
+	for _, name := range []string{"key", "sig", "signature", "auth", "code", "x-amz-signature", "x-amz-credential", "x-amz-security-token", "x-goog-signature"} {
+		if query := "?a=1&" + name; !urlQueryRe.MatchString(query+"=x") || !namesQueryKey(query) && !namesSecret(query, '=') {
+			t.Errorf("missed %q", name)
+		}
+	}
+}
+
+func TestEscapeDepth(t *testing.T) {
+	for written, want := range map[string]int{
+		",": 0, "%2C": 1, "%252C": 2, "%%32%43": 2, "%25%32%43": 2, "%25252C": 3, "%2525252C": 3, "%%%33%32%43": 3,
+	} {
+		if got := escapeDepth(written); got != want {
+			t.Errorf("%s: got %d, want %d", written, got, want)
+		}
+	}
+}
+
 func TestOrdinaryEscapesStay(t *testing.T) {
 	for _, text := range []string{
 		"https://host.example/My%20report%20%28final%29.pdf?page=2&q=a%2Bb#part%201",

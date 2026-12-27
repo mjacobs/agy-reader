@@ -44,6 +44,7 @@ Text with percent escapes is checked as written and as it reads decoded, since a
 the decoded name: `%5F` in a token is an underscore, and `%255F` is one after two rounds. Only the
 part that holds the secret is replaced. The rest of an address keeps its spelling. The path of a
 secrets file is recognized the same way, so the contents of `%2Eenv` are withheld like those of `.env`.
+In `api%5Fkey=one%2Ctwo` the encoded comma is part of the value, as it is after a plain `api_key=`.
 
 Limits:
 

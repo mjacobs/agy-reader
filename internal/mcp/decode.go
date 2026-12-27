@@ -137,11 +137,163 @@ func decodings(s string) []passage {
 				controls = controls || more
 			}
 		}
+		if !flat { // the last form reads every name decoded
+			last := &out[len(out)-1]
+			last.hidden = cutValues(s, *last)
+		}
 		if !controls {
 			break
 		}
 	}
 	return out
+}
+
+// How a value without quotes ends, and the first characters that make it a
+// reference rather than a secret. namedValue follows assignmentRe and
+// envAssignRe, queryValue urlQueryRe.
+var (
+	namedValue = valueEnd{" \t\r\n\v\f\"'`,;)}]", "$<{=*"}
+	queryValue = valueEnd{" \t\r\n\v\f&\"'<>#\\", ""}
+)
+
+type valueEnd struct{ ends, kept string }
+
+// namesSecret reports text before a sign, "=" or ":", that names a secret or, for
+// "=", an environment variable.
+func namesSecret(before string, sign byte) bool {
+	name := strings.TrimRight(before[max(0, len(before)-32):], " \t\"'`\\:")
+	if name == "" {
+		return false
+	}
+	// The window holds every name that sensitiveNameRe knows. Most text fails on
+	// its last letters, which spares the pattern.
+	name = name[max(0, len(name)-20):]
+	last := strings.ToLower(name[max(0, len(name)-3):])
+	switch last {
+	case "ord", "swd", "ase", "ode", "ret", "ken", "jwt", "key", "yid", "_id", "-id", ".id", " id", "ial", "als", "kie", "ing":
+		if sensitiveNameRe.MatchString(name) {
+			return true
+		}
+	}
+	// As in envAssignRe.
+	size := 0
+	for size < len(before) && isNameByte(before[len(before)-1-size]) {
+		if c := before[len(before)-1-size]; 'a' <= c && c <= 'z' || size == 64 {
+			return false
+		}
+		size++
+	}
+	return sign == '=' && size >= 2 && before[len(before)-size] > '9'
+}
+
+// namesQueryKey reports text that ends with a name urlQueryRe knows.
+func namesQueryKey(before string) bool {
+	before = before[max(0, len(before)-24):]
+	at := strings.LastIndexAny(before, "?&")
+	if at < 0 {
+		return false
+	}
+	switch strings.ToLower(before[at+1:]) {
+	case "key", "sig", "signature", "auth", "code", "x-amz-signature", "x-amz-credential", "x-goog-signature":
+		return true // x-amz-security-token is a name that namesSecret knows
+	}
+	return false
+}
+
+// maxDepth is where cutValues stops telling nested escapes apart.
+const maxDepth = 3
+
+// cutValues finds the values that decoding cuts short. In api%5Fkey=one%2Ctwo
+// the name shows only once it is decoded, and then the comma ends the value. But
+// an escape deeper than the sign before the value is part of the value: whoever
+// splits the text at that sign has not decoded it yet. p is s fully decoded.
+func cutValues(s string, p passage) []edit {
+	depth := func(i int) int {
+		if p.source[i+1]-p.source[i] == 1 {
+			return 0
+		}
+		return escapeDepth(s[p.source[i]:p.source[i+1]])
+	}
+	// The last value looked at, by the depth of its sign. Many signs can lie in
+	// one value, so it is read once.
+	type span struct{ to, lastCut int }
+	var named, query [maxDepth]span
+	cut := func(at *span, end valueEnd, from, level int) bool {
+		if from >= at.to {
+			at.lastCut = -1
+			for at.to = from; at.to < len(p.text); at.to++ {
+				if strings.IndexByte(end.ends, p.text[at.to]) < 0 {
+					continue
+				}
+				if depth(at.to) <= level {
+					break
+				}
+				at.lastCut = at.to
+			}
+		}
+		return at.lastCut >= from && strings.IndexByte(end.kept, p.text[from]) < 0
+	}
+	var edits []edit
+	for i := 0; i < len(p.text); i++ {
+		sign := p.text[i]
+		if sign != '=' && sign != ':' {
+			continue
+		}
+		level := depth(i)
+		if level >= maxDepth {
+			continue
+		}
+		from := i + 1
+		if sign == '=' && from < len(p.text) && p.text[from] == '>' {
+			from++
+		}
+		for from < len(p.text) && (p.text[from] == ' ' || p.text[from] == '\t') && depth(from) <= level {
+			from++
+		}
+		// Rendering an address can escape a marker and what follows it. As after a
+		// plain name, both are then one value.
+		if from == len(p.text) || depth(from) <= level && strings.HasPrefix(p.text[from:], "[REDACTED") {
+			continue
+		}
+		// The names come last: they cost the most to check, and few values are cut.
+		to := 0
+		if sign == '=' && cut(&query[level], queryValue, from, level) && namesQueryKey(p.text[:i]) {
+			to = query[level].to
+		} else if cut(&named[level], namedValue, from, level) && namesSecret(p.text[:i], sign) {
+			to = named[level].to
+		}
+		if to > 0 {
+			// A quote that nothing closes here may be closed by one beside this text
+			// once it is rendered, so the value has no certain end.
+			if q := p.text[from]; (q == '"' || q == '\'') && strings.IndexByte(p.text[from+1:], q) < 0 {
+				to = len(p.text)
+			}
+			edits = append(edits, edit{p.source[from], p.source[beforeName(p.text, from, to)], redacted})
+			i = to - 1
+		}
+	}
+	return edits
+}
+
+// escapeDepth is how many times written must be decoded to be one character, up
+// to maxDepth.
+func escapeDepth(written string) int {
+	size := len(written)
+	if size == 1 {
+		return 0
+	}
+	// Nearly always "%", then any number of "25", then two digits.
+	if inner := written[1 : size-2]; strings.Count(inner, "25")*2 == len(inner) {
+		return min(1+len(inner)/2, maxDepth)
+	}
+	p := tracked(written)
+	for n := range maxDepth {
+		if len(p.text) == 1 {
+			return n
+		}
+		p, _ = decodeOnce(p, false)
+	}
+	return maxDepth
 }
 
 func hasEscape(s string) bool {

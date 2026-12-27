@@ -115,6 +115,9 @@
   when another part of its address holds a secret. `final%20report.pdf` in a
   folder named after a token was shown with its escape, and a search for "final
   report.pdf" missed it.
+- Those commands and the MCP server hide the whole value after a secret name that
+  is written with percent escapes. In `api%5Fkey=one%2Ctwo` the part after the
+  encoded comma was shown.
 - Sync a conversation where agy refused a board read with
   `unknown tool: "read_board"`, although later reads worked. That one step blocked
   the whole conversation. See
