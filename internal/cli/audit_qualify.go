@@ -77,6 +77,12 @@ func RunAuditQualifyTo(args []string, out io.Writer) error {
 			}
 			continue
 		}
+		if executorDigestsVerified(state, reason) {
+			if _, err := fmt.Fprintf(out, "reader sync: %s VERIFIED WITH EXECUTOR METADATA NOT SAVED (%s): %s\n", id, source, reason); err != nil {
+				return err
+			}
+			continue
+		}
 		if state == ReaderSyncVerified {
 			if _, err := fmt.Fprintf(out, "reader sync: %s VERIFIED (%s)\n", id, source); err != nil {
 				return err
@@ -92,6 +98,13 @@ func RunAuditQualifyTo(args []string, out io.Writer) error {
 		return fmt.Errorf("audit-qualify: %d of %d required conversation(s) not verified by the reader; fetch/render success does not qualify a record", failed, len(ids))
 	}
 	return nil
+}
+
+// executorDigestsVerified reports a verified result for a conversation whose
+// executor metadata was checked but is not saved. Every stored record was
+// compared, so it qualifies like any verified one; outputs name it.
+func executorDigestsVerified(state, reason string) bool {
+	return state == ReaderSyncVerified && (reason == completeness.ExecutorsReason || reason == completeness.ExecutorsSourceOnlyReason)
 }
 
 // refuseUnreadableSources keeps a store entry that could not be listed from
@@ -229,7 +242,10 @@ func liveQualification(sessions []discovery.Session) func(string) (string, strin
 			return string(completeness.Unknown), "no sidecar: ordinary sync has not verified and written this conversation"
 		}
 		r := session.Completeness(s)
-		if r.Reason == completeness.TranscriptReason {
+		if session.TranscriptOnly(r) {
+			if r.Reason == completeness.TranscriptReason {
+				r.Reason += "; to check it: " + session.CheckCommand(id)
+			}
 			return "transcript-only", r.Reason
 		}
 		return string(r.State), r.Reason

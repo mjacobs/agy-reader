@@ -86,6 +86,8 @@ type Report struct {
 	Unreadable                            int      // Sources that could not be read now (lock, access)
 	UnreadableReason                      string   // the first unreadable source's error
 	VerifiedTranscript                    int
+	UncheckedIDs                          []string // of those, the ones whose executor metadata a sync can check
+	VerifiedExecutorDigests               int      // verified with executor metadata checked but not saved; fresh, not in verified
 	VerifiedSourceOnly                    int      // verified with declared source-only fields; fresh, not in verified
 	CoverageErr                           error    // non-nil when sidecar coverage could not be read
 	IgnoredEntries                        []string // unreadable .pb entries a readable database for the same conversation makes harmless
@@ -308,6 +310,9 @@ func WriteReportBody(w io.Writer, r Report) int {
 		if r.VerifiedSourceOnly > 0 {
 			sourceOnly = fmt.Sprintf(" %d verified with source-only fields,", r.VerifiedSourceOnly)
 		}
+		if r.VerifiedExecutorDigests > 0 {
+			sourceOnly += fmt.Sprintf(" %d verified with executor metadata checked but not saved,", r.VerifiedExecutorDigests)
+		}
 		if r.VerifiedTranscript > 0 {
 			sourceOnly += fmt.Sprintf(" %d verified transcripts,", r.VerifiedTranscript)
 		}
@@ -316,6 +321,15 @@ func WriteReportBody(w io.Writer, r Report) int {
 			label = fmt.Sprintf("native (%d SQLite, %d legacy .pb)", r.SQLite, r.Total-r.SQLite)
 		}
 		fmt.Fprintf(w, "  sidecars:    %s %d verified,%s %d incomplete, %d unknown (supported daemon projection)\n", label, r.Verified, sourceOnly, r.Incomplete, r.Unknown)
+		if len(r.UncheckedIDs) > 0 {
+			// Not a problem: the transcript is saved and current.
+			check := session.CheckCommand("ID")
+			if surface == discovery.SurfaceIDE && r.Root != "" {
+				check = "agy-reader --root " + r.Root + " --sync ID"
+			}
+			fmt.Fprintf(w, "               %d saved, but with executor metadata not checked -> to check it, run: %s\n", len(r.UncheckedIDs), check)
+			writeReportedList(w, r.UncheckedIDs, len(r.UncheckedIDs))
+		}
 
 		if r.Unsupported > 0 {
 			problems++
@@ -893,8 +907,14 @@ func PopulateSidecarCoverage(r *Report, root string) {
 		case session.SourceOnlyVerified(string(result.State), result.Reason):
 			r.VerifiedSourceOnly++
 			fresh = true
-		case result.State == completeness.Verified && result.Reason == completeness.TranscriptReason:
+		case result.State == completeness.Verified && result.Reason == completeness.ExecutorsReason:
+			r.VerifiedExecutorDigests++
+			fresh = true
+		case session.TranscriptOnly(result):
 			r.VerifiedTranscript++
+			if result.Reason == completeness.TranscriptReason {
+				r.UncheckedIDs = append(r.UncheckedIDs, s.CascadeID)
+			}
 			fresh = true
 		case result.State == completeness.Verified:
 			r.Verified++

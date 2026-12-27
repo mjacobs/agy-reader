@@ -26,6 +26,11 @@ type Attestation struct {
 	Representation   string            `json:"representation"`
 	Reason           string            `json:"reason,omitempty"`
 	SourceOnly       []SourceOnlyField `json:"sourceOnly,omitempty"`
+	Executors        *ExecutorSet      `json:"executors,omitempty"`
+	// Compared, beside a transcript alone, holds the records of the last
+	// complete comparison, for reuse (KeepExecutors). It claims nothing.
+	Compared      *ExecutorSet   `json:"comparedExecutors,omitempty"`
+	ExecutorCheck *ExecutorCheck `json:"executorCheck,omitempty"`
 }
 
 const representation = "supported-daemon-projection"
@@ -190,6 +195,8 @@ func (s *Snapshot) CheckAttestation(presentation []byte, a *Attestation) Result 
 	if s == nil {
 		return Result{Unknown, "source snapshot unavailable"}
 	}
+	saved := a
+	a = s.transcriptClaim(a)
 	if a == nil || a.State != "" || a.Profile != s.Profile || a.Representation != s.representation() || a.OmittedExecutors != s.OmittedExecutors {
 		return Result{Unknown, "missing or unsupported completeness attestation"}
 	}
@@ -226,7 +233,7 @@ func (s *Snapshot) CheckAttestation(presentation []byte, a *Attestation) Result 
 		r.Reason = SourceOnlyReason
 	}
 	if r.State == Verified && s.OmittedExecutors > 0 {
-		r.Reason = TranscriptReason
+		r.Reason = s.transcriptReason(saved)
 	}
 	return r
 }

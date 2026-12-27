@@ -43,7 +43,11 @@ type Trajectory struct {
 	// SnapshotRecheck, if set, runs immediately before a transcript checked
 	// against SnapshotFallback is published, and stops it by failing.
 	SnapshotRecheck func() error `json:"-"`
-	FromCache       bool         `json:"-"`
+	// CheckExecutors, set when Verification omits executor records that can be
+	// compared, compares them and puts the outcome in Verification. It can take
+	// minutes: save the transcript before calling it.
+	CheckExecutors func(context.Context) `json:"-"`
+	FromCache      bool                  `json:"-"`
 }
 
 // ParentReference identifies the source conversation of a trajectory reference.

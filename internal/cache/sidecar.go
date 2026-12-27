@@ -498,7 +498,11 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 			if reader == nil {
 				reader = map[string]json.RawMessage{}
 			}
-			reader["completeness"], err = json.Marshal(t.Verification)
+			var saved *completeness.Attestation
+			if json.Unmarshal(reader["completeness"], &saved) != nil {
+				saved = nil
+			}
+			reader["completeness"], err = json.Marshal(t.Verification.KeepExecutors(saved))
 			if err != nil {
 				return false, err
 			}

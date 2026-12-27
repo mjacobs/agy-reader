@@ -1821,8 +1821,36 @@ metadata, parent references, and battle-mode records. The sidecar omits
 `agyReader.completeness.omittedExecutorMetadata`. Changes confined to those
 omitted payloads are outside its digest. Both daemon envelopes must report the
 source counts, and the reader checks the source again before publication.
-Doctor counts these transcripts separately. Full-source exports and format
-qualification still require full coverage.
+Doctor counts these transcripts separately. Watch saves nothing more, so that no
+transcript waits for a longer check.
+
+`agy-reader --sync ID` and `audit-sweep` also check the omitted records. They
+save the transcript first. Then they compare every record with agy, one at a time
+to keep memory low, under the same rules as in a smaller session. When all of them
+match, the attestation becomes `verified-transcript-executors-v1`. Its `executors`
+block keeps the SHA-256 of each record's stored bytes and one digest over all of
+them in order, which `sourceDigest` includes. `doctor` and the audit commands read
+the stored bytes again, so they notice a change in a single record, and count an
+unchanged session as fully checked. `doctor`, the sync message and `audit-qualify`
+name the command for a session that has not been checked.
+
+The records themselves are not in the sidecar: why a turn ended early, the
+settings each turn ran with, and the customizations it loaded. They stay in the
+session database. If agy deletes that, the digests can prove a record found
+elsewhere, but cannot restore one.
+
+When the comparison fails, the transcript stays as it was saved, and an
+`executorCheck` block and the message say why. `--sync` allows it 5 minutes, and
+`audit-sweep` the time in `--timeout`. A session that changes meanwhile has to be
+checked again, so run the command when it is not in use. A record with a
+[source-only field](#source-only-bytes-in-the-comparison-and-the-attestation)
+fails the comparison, since agy never sends that field. Records over a limit (4 MiB
+for one, 512 MiB or 10,000 records in total) are not compared.
+
+A reader from before this check accepts a `verified-transcript-v1` sidecar as its
+own, whichever blocks it has, and replaces a `verified-transcript-executors-v1` one
+with its own transcript. Full-source exports, such as `audit-sweep --save-full`,
+still need a session within the budget.
 
 The `boardpost157` rule covers a failed, resultless `post_message` from a killed
 swarm member. The stored text argument and tool call must agree, and the short

@@ -38,6 +38,14 @@
   had stopped while idle, T3 Code conversations waited until one of those was used.
   Enable the new `agy-reader-store@.path` for each such store. See
   [Other stores](docs/event-driven-startup.md#other-stores).
+- `agy-reader --sync ID` and `audit-sweep` can check a conversation completely even
+  when its executor metadata is too large to save (from about 64 MB, up to 512 MB).
+  These records say why a turn ended and which settings and customizations it ran
+  with; the reader used to skip them. It now saves the transcript, compares each
+  record with agy, one at a time to keep memory low, and saves a digest of it.
+  Watch mode still saves only the transcript of such a conversation. `doctor` lists
+  those not checked yet, with the command. See
+  [Partial responses and verified transcripts](docs/completeness.md#partial-responses-and-verified-transcripts).
 
 ### Changed
 

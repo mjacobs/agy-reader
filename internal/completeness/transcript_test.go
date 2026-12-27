@@ -32,7 +32,7 @@ func TestTranscriptScope(t *testing.T) {
 	if r.State != Verified || r.Reason != TranscriptReason || a.Representation != TranscriptRepresentation {
 		t.Fatal(r)
 	}
-	if s.CheckAttestation([]byte(syntheticPresentation), a).Reason != TranscriptReason {
+	if s.CheckAttestation([]byte(syntheticPresentation), a).Reason != TranscriptTooLargeReason {
 		t.Fatal("scope lost on recheck")
 	}
 	a.OmittedExecutors = 2

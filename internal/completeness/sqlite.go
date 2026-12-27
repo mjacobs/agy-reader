@@ -348,7 +348,7 @@ func readSnapshotConn(ctx context.Context, conn *sql.Conn, allowTranscript bool)
 	if err = readSteps(ctx, tx, out, &budget); err != nil {
 		return nil, err
 	}
-	omitted := 0
+	omitted, tooLarge := 0, false
 	for _, list := range []struct {
 		table string
 		field protoreflect.Name
@@ -402,8 +402,8 @@ func readSnapshotConn(ctx context.Context, conn *sql.Conn, allowTranscript bool)
 	// last so the rest of the transcript has already paid its cumulative cost.
 	if allowTranscript {
 		var count, first, last int
-		var size int64
-		err = tx.QueryRowContext(ctx, "SELECT count(*), coalesce(min(idx),0), coalesce(max(idx),-1), coalesce(sum(length(data)),0) FROM executor_metadata").Scan(&count, &first, &last, &size)
+		var size, largest int64
+		err = tx.QueryRowContext(ctx, "SELECT count(*), coalesce(min(idx),0), coalesce(max(idx),-1), coalesce(sum(length(data)),0), coalesce(max(length(data)),0) FROM executor_metadata").Scan(&count, &first, &last, &size, &largest)
 		if err != nil {
 			return nil, err
 		}
@@ -411,7 +411,7 @@ func readSnapshotConn(ctx context.Context, conn *sql.Conn, allowTranscript bool)
 			if count < 1 || count > 100000 || first != 0 || last != count-1 {
 				return nil, refusal("unsupported metadata indexing")
 			}
-			omitted = count
+			omitted, tooLarge = count, !executorsInBounds(count, size, largest)
 		}
 	}
 	if omitted == 0 {
@@ -431,7 +431,7 @@ func readSnapshotConn(ctx context.Context, conn *sql.Conn, allowTranscript bool)
 	if err != nil {
 		return nil, refuse(err)
 	}
-	snapshot.OmittedExecutors = omitted
+	snapshot.OmittedExecutors, snapshot.ExecutorsTooLarge = omitted, tooLarge
 	return snapshot, nil
 }
 

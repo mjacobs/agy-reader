@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -205,7 +206,94 @@ func fetchOnce(ctx context.Context, client *daemon.Client, s discovery.Session) 
 	}
 	presentation.Verification = attestation
 	presentation.SourcePath = s.PBPath
+	if before.OmittedExecutors > 0 && !before.ExecutorsTooLarge {
+		served := *client // the caller may point its client at another daemon
+		if served.HTTP != nil {
+			// A page is 60 MB or more: only the comparison's own deadline bounds it.
+			unhurried := *served.HTTP
+			unhurried.Timeout = 0
+			served.HTTP = &unhurried
+		}
+		presentation.CheckExecutors = func(ctx context.Context) {
+			presentation.Verification = checkExecutors(ctx, &served, s, id, attestation)
+		}
+	}
 	return presentation, nil
+}
+
+// ExecutorBudget bounds the comparison of one conversation's executor records. It
+// is a variable for tests, which may run on a busy machine.
+var ExecutorBudget = 5 * time.Minute
+
+// checkExecutors compares the executor records of s with agy, one at a time, and
+// returns a, the attestation of its transcript, with the outcome. Records that the
+// saved copy says were compared before, and that are unchanged, are not asked for.
+func checkExecutors(ctx context.Context, client *daemon.Client, s discovery.Session, id string, a *completeness.Attestation) *completeness.Attestation {
+	ctx, cancel := context.WithTimeout(ctx, ExecutorBudget)
+	defer cancel()
+	set, err := completeness.ReadExecutorSet(ctx, s.PBPath)
+	if err == nil && len(set.Records) != a.OmittedExecutors {
+		err = completeness.ErrExecutorsChanged
+	}
+	if err == nil {
+		err = compareExecutors(ctx, client, s, id, set)
+	}
+	if err == nil {
+		var after *completeness.ExecutorSet
+		if after, err = completeness.ReadExecutorSet(ctx, s.PBPath); err == nil && !set.Equal(after) {
+			err = completeness.ErrExecutorsChanged
+		}
+	}
+	if err != nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return a.WithExecutors(set, executorFailure(err))
+}
+
+func compareExecutors(ctx context.Context, client *daemon.Client, s discovery.Session, id string, set *completeness.ExecutorSet) error {
+	proven := set.ProvenBy(savedAttestation(s))
+	if proven == len(set.Records) {
+		return nil
+	}
+	source, err := set.Open(ctx, s.PBPath)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	return client.StreamExecutors(ctx, id, proven, len(set.Records), func(i int, raw json.RawMessage) error {
+		err := source.Compare(ctx, i, raw)
+		if len(raw) > 1<<20 {
+			// Collect before the next record, or the heap grows to several of them.
+			runtime.GC()
+		}
+		return err
+	})
+}
+
+// executorFailure words an error that is not about the records' content. The
+// sidecar keeps the text, so it must not quote an address or a reply.
+func executorFailure(err error) error {
+	var fault completeness.ExecutorFault
+	var status *daemon.StatusError
+	switch {
+	case err == nil || errors.As(err, &fault):
+		return err
+	case errors.Is(err, context.DeadlineExceeded):
+		return errors.New("the comparison ran out of time")
+	case errors.Is(err, context.Canceled):
+		return errors.New("the comparison was interrupted")
+	case errors.As(err, &status):
+		return fmt.Errorf("agy answered with HTTP status %d", status.StatusCode)
+	}
+	return errors.New("reading from agy or from the conversation database failed")
+}
+
+func savedAttestation(s discovery.Session) *completeness.Attestation {
+	raw, err := os.ReadFile(s.SidecarPath)
+	if err != nil {
+		return nil
+	}
+	return completeness.ReadAttestation(raw)
 }
 
 // stepsDigest identifies the steps of a full response, so that a later response
@@ -444,14 +532,34 @@ func FetchCandidatesContext(ctx context.Context, client *daemon.Client, root str
 // otherwise a verified result: fresh, not stale, and qualifying wherever plain
 // verified does.
 func SourceOnlyVerified(state, reason string) bool {
-	return state == string(completeness.Verified) && reason == completeness.SourceOnlyReason
+	return state == string(completeness.Verified) && (reason == completeness.SourceOnlyReason || reason == completeness.ExecutorsSourceOnlyReason)
 }
 
-// VerifiedNote is the suffix a sync message adds for a source-only
+// TranscriptOnly reports a verified result whose executor records were left out
+// and are not known to be checked.
+func TranscriptOnly(r completeness.Result) bool {
+	return r.State == completeness.Verified && (r.Reason == completeness.TranscriptReason || r.Reason == completeness.TranscriptTooLargeReason)
+}
+
+// CheckCommand is the command that compares the executor records of a verified
+// transcript with agy.
+func CheckCommand(id string) string { return "agy-reader --sync " + id }
+
+// VerifiedNote is the suffix a sync message adds for a source-only or transcript
 // verification, so that message never reads as a plain verified write.
 func VerifiedNote(t *daemon.Trajectory) string {
 	if t != nil && t.Verification != nil && t.Verification.OmittedExecutors > 0 {
-		return fmt.Sprintf("; verified transcript, %d executor metadata records omitted", t.Verification.OmittedExecutors)
+		a := t.Verification
+		note := fmt.Sprintf("; verified transcript, %d executor metadata records ", a.OmittedExecutors)
+		switch {
+		case a.Executors != nil:
+			return note + "checked but not saved"
+		case a.ExecutorCheck != nil:
+			return note + "omitted (not checked: " + a.ExecutorCheck.Reason + ")"
+		case t.CheckExecutors == nil:
+			return note + "omitted (too large to check)"
+		}
+		return note + "omitted (not checked; to check them: " + CheckCommand(t.CascadeID) + ")"
 	}
 	if t == nil || t.Verification == nil || t.Verification.Reason != completeness.SourceOnlyReason {
 		return ""
@@ -519,7 +627,13 @@ var ErrDeferred = errors.New("source check deferred")
 // A result is unsupported only on the profile's own refusal
 // (completeness.IsUnsupported); an Unknown result alone is not enough.
 func CompletenessClassified(s discovery.Session) (res completeness.Result, class SourceClass) {
-	return CompletenessClassifiedWith(s, completeness.ReadSyncSnapshot)
+	return CompletenessClassifiedWith(s, func(ctx context.Context, path string) (*completeness.Snapshot, error) {
+		snapshot, err := completeness.ReadSyncSnapshot(ctx, path)
+		if err == nil {
+			snapshot.ReadExecutors(path, savedAttestation(s))
+		}
+		return snapshot, err
+	})
 }
 
 // CompletenessClassifiedWith classifies s using read to obtain the snapshot.

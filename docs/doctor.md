@@ -46,6 +46,11 @@ It checks the following:
 - **sidecars** — SQLite and legacy encrypted `.pb` sessions are verified,
   incomplete, or unknown using native source checks, as in watch mode. Legacy
   files must authenticate and decode before their daemon responses can qualify.
+  `verified with executor metadata checked but not saved` counts fully checked
+  sessions that were too large to save whole. For `verified transcripts`, those
+  records were not checked; a line below lists the sessions and the command that
+  checks them. Both are current. See
+  [completeness.md](completeness.md#partial-responses-and-verified-transcripts).
 - **transcripts** — shown only when there is something to report: transcripts
   saved unverified, newer versions saved unverified beside an older transcript
   (`*.trajectory.unverified.json`, see the
