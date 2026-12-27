@@ -460,6 +460,29 @@ def setup_cleanroom_home(temp_home: Path, *, symlink_oauth: bool) -> bool:
     return linked
 
 
+# The totals a trajectory envelope advertises for its paged lists.
+TOTAL_KEYS = {
+    "steps": "numTotalSteps",
+    "generatorMetadata": "numTotalGeneratorMetadata",
+    "executorMetadatas": "numTotalExecutorMetadata",
+}
+
+
+def _is_key(key: str, name: str) -> bool:
+    """Match an envelope key as the Go reader does, ignoring case (lookupEnvelopeField)."""
+    return len(key) == len(name) and key.casefold() == name.casefold()
+
+
+def _refuse_repeated_totals(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Refuse a total written twice alike, of which json would keep only the last."""
+    seen: set[str] = set()
+    for key, _ in pairs:
+        if key in seen and any(_is_key(key, name) for name in TOTAL_KEYS.values()):
+            raise RuntimeError(f"{key} is given more than once")
+        seen.add(key)
+    return dict(pairs)
+
+
 def _post_json(
     base_url: str,
     method: str,
@@ -479,7 +502,7 @@ def _post_json(
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        return json.loads(resp.read().decode("utf-8"), object_pairs_hook=_refuse_repeated_totals)
 
 
 def _fetch_trajectory(
@@ -499,14 +522,13 @@ def _fetch_trajectory(
         ("generatorMetadata", "GetCascadeTrajectoryGeneratorMetadata", "generatorMetadataOffset", "generatorMetadata"),
         ("executorMetadatas", "GetCascadeTrajectoryExecutorMetadatas", "executorMetadataOffset", "executorMetadata"),
     ):
-        total_key = {
-            "steps": "numTotalSteps",
-            "generatorMetadata": "numTotalGeneratorMetadata",
-            "executorMetadatas": "numTotalExecutorMetadata",
-        }[field]
+        total_key = TOTAL_KEYS[field]
         # An absent total says nothing about the list; zero says it is empty. The
         # accepted values are those of the Go reader (internal/daemon/recovery.go).
-        total = resp.get(total_key)
+        spellings = [k for k in resp if _is_key(k, total_key)]
+        if len(spellings) > 1:
+            raise RuntimeError(f"{total_key} is given more than once for {cascade_id}")
+        total = resp[spellings[0]] if spellings else None
         if total is None:
             continue
         if type(total) is not int or not 0 <= total <= 100000:
