@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -55,6 +56,9 @@ type entry struct {
 	// blocked marks an entry with a session file that exists but cannot be
 	// opened, so that source is "" or an older file.
 	blocked bool
+	// closed is why none of a conversation's files can be opened. Such an entry
+	// names no file and is only for Find to count, never to be read.
+	closed error
 }
 
 type fileStamp struct {
@@ -131,6 +135,13 @@ func (s *Store) entries() (out []entry, problems []string) {
 // copies lists every conversation in every store, in store order. An id that
 // several stores hold is listed once for each.
 func (s *Store) copies() (out []entry, problems []string) {
+	out, _, problems = s.scan()
+	return out, problems
+}
+
+// scan is copies, and beside them the ids that a store names only by files that
+// cannot be opened.
+func (s *Store) scan() (out, closed []entry, problems []string) {
 	for _, root := range s.roots {
 		surface := discovery.DetectSurface(root)
 		byID := map[string]int{}
@@ -140,9 +151,13 @@ func (s *Store) copies() (out []entry, problems []string) {
 			problems = append(problems, err.Error())
 		}
 		blocked := map[string]bool{}
+		unopened := map[string]error{}
 		if p := discovery.AsPartialList(err); p != nil {
 			for _, u := range p.Entries {
 				blocked[u.ID] = true
+				if u.ID != "" {
+					unopened[u.ID] = u
+				}
 			}
 		}
 		for _, f := range files {
@@ -166,6 +181,7 @@ func (s *Store) copies() (out []entry, problems []string) {
 			info, err := os.Stat(path)
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				problems = append(problems, fmt.Sprintf("read %s: %v", path, err))
+				unopened[id] = fmt.Errorf("read %s: %w", path, err)
 			}
 			if err != nil || !info.Mode().IsRegular() {
 				continue
@@ -213,8 +229,16 @@ func (s *Store) copies() (out []entry, problems []string) {
 			out[i].older, out[i].sidecar = out[i].sidecar, path
 			out[i].sidecarStamp = stamp
 		}
+		for _, e := range out {
+			if e.root == root {
+				delete(unopened, e.id)
+			}
+		}
+		for _, id := range slices.Sorted(maps.Keys(unopened)) {
+			closed = append(closed, entry{id: id, root: root, surface: surface, blocked: true, closed: unopened[id]})
+		}
 	}
-	return out, problems
+	return out, closed, problems
 }
 
 // firstCopies keeps one entry for each id, given entries in store order.
