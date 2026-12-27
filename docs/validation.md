@@ -124,13 +124,15 @@ release](release-updates.md) shows where this fits in the whole update:
    Optional flags include `--keep-raw`, `--id-start`, `--workspace-path`,
    `--allow-synthetic-secrets`, `--timeout`, and `--only`.
 
-   `--scrub` refuses a whole sweep folder, also with `--only`, if `manifest.json`
-   records any conversation with a `readerSync` other than `verified`, and names
-   each one with its state and reason. To import such a conversation on purpose,
-   as a refusal case, copy its two saved responses into a folder of their own as
-   `default.json` (from `corpus/`) and `full.json` (from `full/`) and scrub that
-   folder. A conversation that failed only when its saved responses were checked
-   has no file in `full/`.
+   `--scrub` refuses a whole sweep folder, also with `--only`, if it has no
+   `manifest.json`, or if that file records any conversation with a `readerSync`
+   other than `verified`, and names each such conversation with its state and
+   reason. To import such a conversation on purpose, as a refusal case, copy its
+   two saved responses into a folder of their own as `default.json` (from
+   `corpus/`) and `full.json` (from `full/`) and scrub that folder. A
+   conversation that failed only when its saved responses were checked has no
+   file in `full/`.
+
 4. Keep placeholder paths and addresses strictly synthetic:
    - Homes: `/home/fixture` or `/Users/fixture`. The scrubber rewrites every
      other home path to `/home/fixture`.

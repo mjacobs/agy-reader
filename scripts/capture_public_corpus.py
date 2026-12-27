@@ -1139,36 +1139,37 @@ def scrub_directory(
         full_ids = {p.name.removesuffix(".full.json") for p in full_dir.glob("*.full.json")}
         # A sweep that failed part way lists only the sessions that succeeded, so
         # the list alone would drop the failed one without a word.
-        if manifest_path.is_file():
-            sweep = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if sweep.get("complete") is not True or sweep.get("failedId"):
-                raise RuntimeError(f"refusing incomplete audit-sweep manifest under {input_dir}; rerun the sweep")
-            sessions = sweep.get("sessions")
-            if not isinstance(sessions, list):
-                raise RuntimeError(f"invalid audit-sweep manifest sessions under {input_dir}")
-            file_ids = []
-            unverified = []
-            for s in sessions:
-                fid = s.get("fileId") if isinstance(s, dict) else None
-                if not isinstance(fid, str) or not fid:
-                    raise RuntimeError(f"invalid audit-sweep session entry under {input_dir}")
-                file_ids.append(fid)
-                if s.get("readerSync") != "verified":
-                    state = s.get("readerSync") or "no state"
-                    unverified.append(f"{fid} ({state}: {s.get('readerSyncReason') or 'no reason'})")
-            if unverified:
-                raise RuntimeError(
-                    f"refusing audit-sweep under {input_dir}, conversations not verified: " + "; ".join(unverified)
-                )
-            if "selected" in sweep and sweep["selected"] != len(set(file_ids)):
-                raise RuntimeError(
-                    f"audit-sweep manifest selected={sweep['selected']} disagrees with "
-                    f"{len(set(file_ids))} sessions under {input_dir}"
-                )
-            expected_ids = set(file_ids)
-        else:
-            expected_ids = corpus_ids | full_ids
-            file_ids = sorted(expected_ids)
+        if not manifest_path.is_file():
+            raise RuntimeError(
+                f"refusing audit-sweep folder without manifest.json under {input_dir}: it records no readerSync, "
+                "so nothing says these conversations were verified; rerun the sweep"
+            )
+        sweep = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if sweep.get("complete") is not True or sweep.get("failedId"):
+            raise RuntimeError(f"refusing incomplete audit-sweep manifest under {input_dir}; rerun the sweep")
+        sessions = sweep.get("sessions")
+        if not isinstance(sessions, list):
+            raise RuntimeError(f"invalid audit-sweep manifest sessions under {input_dir}")
+        file_ids = []
+        unverified = []
+        for s in sessions:
+            fid = s.get("fileId") if isinstance(s, dict) else None
+            if not isinstance(fid, str) or not fid:
+                raise RuntimeError(f"invalid audit-sweep session entry under {input_dir}")
+            file_ids.append(fid)
+            if s.get("readerSync") != "verified":
+                state = s.get("readerSync") or "no state"
+                unverified.append(f"{fid} ({state}: {s.get('readerSyncReason') or 'no reason'})")
+        if unverified:
+            raise RuntimeError(
+                f"refusing audit-sweep under {input_dir}, conversations not verified: " + "; ".join(unverified)
+            )
+        if "selected" in sweep and sweep["selected"] != len(set(file_ids)):
+            raise RuntimeError(
+                f"audit-sweep manifest selected={sweep['selected']} disagrees with "
+                f"{len(set(file_ids))} sessions under {input_dir}"
+            )
+        expected_ids = set(file_ids)
         unmatched = sorted((corpus_ids ^ expected_ids) | (full_ids ^ expected_ids))
         if unmatched:
             raise RuntimeError(
