@@ -63,6 +63,8 @@ func TestMarkdownGolden(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read golden (run with -update to create): %v", err)
 			}
+			// Compare against Git line endings even under core.autocrlf.
+			want = bytes.ReplaceAll(want, []byte("\r\n"), []byte("\n"))
 			if !bytes.Equal(got, want) {
 				t.Errorf("rendered output does not match %s\n--- got ---\n%s\n--- want ---\n%s", golden, got, want)
 			}

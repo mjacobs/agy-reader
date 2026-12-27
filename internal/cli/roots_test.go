@@ -52,6 +52,7 @@ func TestResolveRootsEnvOverrideIsSingleRoot(t *testing.T) {
 func TestResolveRootsBareDiscoversBothStores(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
 	cli := filepath.Join(home, ".gemini", "antigravity-cli")
 	ide := filepath.Join(home, ".gemini", "antigravity")
@@ -76,6 +77,7 @@ func TestResolveRootsBareDiscoversBothStores(t *testing.T) {
 func TestResolveRootsBareDefaultsToCLIRoot(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
 	got, err := ResolveRoots(nil)
 	if err != nil {
