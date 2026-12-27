@@ -410,6 +410,17 @@ class TestScrubber(unittest.TestCase):
             shutil.copy(sweep / "full" / f"{cids[1]}.full.json", pair / "full.json")
             self.assertEqual([c["slug"] for c in cpc.scrub_directory(pair, out)["cases"]], ["refusal-case"])
 
+    def test_scrub_directory_refuses_a_sweep_without_a_manifest(self) -> None:
+        cid = "11111111-2222-4333-8444-555555555555"
+        with tempfile.TemporaryDirectory() as td:
+            sweep, out = Path(td) / "sweep", Path(td) / "out"
+            for sub, ext in (("corpus", "trajectory"), ("full", "full")):
+                (sweep / sub).mkdir(parents=True)
+                (sweep / sub / f"{cid}.{ext}.json").write_text(json.dumps({"cascadeId": cid}), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "without manifest.json .*records no readerSync"):
+                cpc.scrub_directory(sweep, out)
+            self.assertEqual(list(out.iterdir()), [])
+
     def test_main_live_forwards_id_start_and_exits_nonzero_on_zero_captured(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "out"
