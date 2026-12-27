@@ -1030,6 +1030,11 @@ def _unflagged_marker_issues(text: str, label: str) -> list[str]:
     return [f"{label}: holds {SYNTHETIC_MARKER} values but no case sets syntheticSecrets for it"]
 
 
+def _with_joined_replies(text: str, obj: Any) -> str:
+    """Add each joined reply to the text, for a marker cut between two pieces."""
+    return "\n".join([text, *(reply for _, reply in _iter_split_replies(obj))])
+
+
 def check_privacy_corpus(corpus_dir: Path) -> list[str]:
     """Validate every JSON case listed in manifest.json against the privacy gate."""
     manifest_path = corpus_dir / "manifest.json"
@@ -1051,9 +1056,9 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
             fpath = corpus_dir / rel
             checked_files.add(fpath.resolve())
             raw = fpath.read_text(encoding="utf-8")
-            if not allow_syn:
-                issues.extend(_unflagged_marker_issues(raw, rel))
             obj = json.loads(raw)
+            if not allow_syn:
+                issues.extend(_unflagged_marker_issues(_with_joined_replies(raw, obj), rel))
             issues.extend(
                 check_privacy_json(obj, allow_synthetic_secrets=allow_syn, label=rel)
             )
@@ -1082,15 +1087,18 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
             continue
         rel = extra.relative_to(corpus_dir).as_posix()
         text = extra.read_bytes().decode("utf-8", errors="ignore")
-        issues.extend(_unflagged_marker_issues(text, rel))
         issues.extend(check_privacy_text(text, allow_synthetic_secrets=False, label=rel))
+        searched = text
         try:
-            for path, reply in _iter_split_replies(json.loads(text)):
+            obj = json.loads(text)
+            searched = _with_joined_replies(text, obj)
+            for path, reply in _iter_split_replies(obj):
                 issues.extend(check_privacy_text(reply, label=f"{rel}:{path}"))
         except ValueError:
             pass  # not JSON, so it saves no reply in pieces
         except Exception as error:
             issues.append(f"{rel}: could not be checked ({type(error).__name__})")
+        issues.extend(_unflagged_marker_issues(searched, rel))
     return issues
 
 
