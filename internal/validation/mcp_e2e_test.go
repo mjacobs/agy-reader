@@ -1,6 +1,7 @@
 package validation_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -204,7 +205,8 @@ func assertSnapshotsEqual(t *testing.T, label string, before, after map[string]t
 }
 
 func extractCorpusSecrets(slug string, raw []byte) []secretItem {
-	text := string(raw)
+	// A marker cut between two reply pieces is whole only in the joined reply.
+	text := string(bytes.Join(append([][]byte{raw}, privacySplitReplies(raw)...), []byte("\n")))
 	seen := map[string]bool{}
 	var out []secretItem
 	add := func(kind, val string) {
@@ -240,6 +242,14 @@ func extractCorpusSecrets(slug string, raw []byte) []secretItem {
 		add(fmt.Sprintf("fake-%d", i), m[1])
 	}
 	return out
+}
+
+func TestExtractCorpusSecretsReadsSplitReplies(t *testing.T) {
+	raw := []byte(`{"steps":[{"plannerResponse":{"steps":[{"content":{"content":[{"text":{"text":"API_KEY=FAKE_"}},{"text":{"text":"TEST_API_KEY_SPLIT_4827"}}]}}]}}]}`)
+	got := extractCorpusSecrets("split", raw)
+	if !slices.ContainsFunc(got, func(s secretItem) bool { return s.value == privacySyntheticMarker+"API_KEY_SPLIT_4827" }) {
+		t.Fatalf("split secret not extracted, got %d values", len(got))
+	}
 }
 
 func TestMCPSessionStdioRedactionAndImmutability(t *testing.T) {
