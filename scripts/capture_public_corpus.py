@@ -883,33 +883,44 @@ def _iter_strings(obj: Any, path: str = "$"):
             yield from _iter_strings(v, f"{path}.{k}")
 
 
+def _fields(obj: Any, name: str) -> list[Any]:
+    """Every value of obj whose key spells name in any case, in the order of the spellings."""
+    return [obj[k] for k in sorted(obj) if _is_key(k, name)] if isinstance(obj, dict) else []
+
+
+def _field(obj: Any, name: str) -> Any:
+    values = _fields(obj, name)
+    return values[-1] if values else None
+
+
+def _items(obj: Any, name: str) -> list[Any]:
+    """The elements of every list that obj holds under name."""
+    return [item for value in _fields(obj, name) if isinstance(value, list) for item in value]
+
+
 def _iter_split_replies(obj: Any):
     """Yield each reply saved in several text pieces, joined as the reader shows it.
 
     A value cut between two pieces is in none of the strings on its own. The
     order is that of PlannerResponse.ReplyText in internal/daemon/types.go. Only
     a plannerResponse field of a step is a reply: a tool argument may have the
-    same name and any shape.
+    same name and any shape. Keys match in any case, as the reader matches them.
     """
     if not isinstance(obj, dict):
         return
     # A saved response holds its steps at the top or under "trajectory".
-    for prefix, holder in (("$", obj), ("$.trajectory", obj.get("trajectory"))):
-        steps = holder.get("steps") if isinstance(holder, dict) else None
-        for n, step in enumerate(steps if isinstance(steps, list) else []):
-            planner = step.get("plannerResponse") if isinstance(step, dict) else None
-            replies = planner.get("steps") if isinstance(planner, dict) else None
-            for i, reply in enumerate(replies if isinstance(replies, list) else []):
-                if not isinstance(reply, dict):
-                    continue
-                holders = []
+    for prefix, holders in (("$", [obj]), ("$.trajectory", _fields(obj, "trajectory"))):
+        steps = [step for holder in holders for step in _items(holder, "steps")]
+        for n, step in enumerate(steps):
+            replies = [r for planner in _fields(step, "plannerResponse") for r in _items(planner, "steps")]
+            for i, reply in enumerate(replies):
+                texts = []
                 for name in ("content", "modelOutput"):
-                    block = reply.get(name)
-                    items = block.get("content") if isinstance(block, dict) else None
+                    items = _field(_field(reply, name), "content")
                     if isinstance(items, list):
-                        holders += [x.get("text") for x in items if isinstance(x, dict)]
-                holders.append(reply.get("text"))
-                pieces = [h["text"] for h in holders if isinstance(h, dict) and isinstance(h.get("text"), str)]
+                        texts += [_field(x, "text") for x in items]
+                texts.append(_field(reply, "text"))
+                pieces = [p for p in (_field(t, "text") for t in texts) if isinstance(p, str)]
                 if len(pieces) > 1:
                     yield f"{prefix}.steps[{n}].plannerResponse.steps[{i}]<joined>", "".join(pieces)
 

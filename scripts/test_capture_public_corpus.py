@@ -522,6 +522,24 @@ class TestPrivacyGate(unittest.TestCase):
                 got = [i.split(" but no case")[0] for i in cpc.check_privacy_corpus(corpus)]
                 self.assertEqual(got, want)
 
+    def test_reads_reply_keys_in_any_case(self) -> None:
+        def reply(trajectory: str, steps: str, planner: str, content: str, text: str) -> dict:
+            pieces = [{text: {text: "ghp_" + "ABC"}}, {text: {text: "DEFGHIJKLMNOP"}}]
+            step = {planner: {steps: [{content: {content: pieces}}]}}
+            return {trajectory: {steps: [step]}}
+
+        for keys in (
+            ("Trajectory", "steps", "plannerResponse", "content", "text"),
+            ("trajectory", "Steps", "plannerResponse", "content", "text"),
+            ("TRAJECTORY", "STEPS", "PlannerResponse", "content", "text"),
+            ("trajectory", "steps", "plannerResponse", "Content", "Text"),
+        ):
+            with self.subTest(keys=keys):
+                issues = cpc.check_privacy_json(reply(*keys))
+                self.assertTrue(any("<joined>: secret pattern" in i for i in issues), issues)
+        both = {"Steps": reply("t", "steps", "plannerResponse", "content", "text")["t"]["steps"], "steps": []}
+        self.assertTrue(cpc.check_privacy_json(both))
+
     def test_finds_values_on_a_later_line_of_serialized_json(self) -> None:
         token = "ghp_" + "ABCDEFGHIJKLMNOP"
         arguments = json.dumps({"Content": "first line\n" + token})
