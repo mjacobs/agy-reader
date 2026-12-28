@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -37,8 +38,11 @@ func newLargeStore(t *testing.T) *largeStore {
 	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "fixture-secret")
-	l := &largeStore{root: t.TempDir(), d: testfixture.Large.Daemon(30)}
+	l := &largeStore{root: filepath.Join(t.TempDir(), "Jo's store"), d: testfixture.Large.Daemon(30)}
 	l.path = filepath.Join(l.root, "conversations", testfixture.LargeID+".db")
+	if err := os.MkdirAll(filepath.Dir(l.path), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	testfixture.Large.Write(t, l.path)
 	return l
 }
@@ -47,6 +51,11 @@ func (l *largeStore) serve(t *testing.T) {
 	t.Helper()
 	l.url = l.d.Serve(t)
 	t.Setenv("ANTIGRAVITY_DAEMON_URL", l.url)
+}
+
+// command is the printed command that checks id in this store.
+func (l *largeStore) command(id string) string {
+	return "agy-reader --root '" + strings.ReplaceAll(l.root, "'", `'\''`) + "' --sync " + id
 }
 
 func (l *largeStore) exec(t *testing.T, q string, args ...any) {
@@ -78,7 +87,7 @@ func (l *largeStore) sync(t *testing.T) string {
 
 func (l *largeStore) doctor(t *testing.T) (string, doctor.Report) {
 	t.Helper()
-	report := doctor.Report{DaemonURL: l.url, AgyVer: "1.0.13", RecordedVer: "1.0.13", WatchKnown: true, WatchRunning: true}
+	report := doctor.Report{Root: l.root, DaemonURL: l.url, AgyVer: "1.0.13", RecordedVer: "1.0.13", WatchKnown: true, WatchRunning: true}
 	doctor.PopulateSidecarCoverage(&report, l.root)
 	var out bytes.Buffer
 	if code := doctor.WriteReport(&out, report); code != 0 || report.Fresh != 1 {
@@ -112,20 +121,19 @@ func (l *largeStore) sweep(t *testing.T, args ...string) (out, manifest string, 
 func TestSyncChecksWhatWatchLeavesOut(t *testing.T) {
 	l := newLargeStore(t)
 	l.serve(t)
-	const command = "agy-reader --sync " + testfixture.LargeID
-	unchecked := func(why string) {
+	unchecked := func(why, failed string) {
 		t.Helper()
 		out, _ := l.doctor(t)
 		assertOutputStrings(t, out, []string{
 			" 1 verified transcripts,",
-			"1 saved, but with executor metadata not checked -> to check it, run: agy-reader --sync ID\n                 " + testfixture.LargeID + "\n",
+			"1 saved, but with executor metadata not checked -> to check it, run: " + l.command("ID") + "\n                 " + testfixture.LargeID + failed + "\n",
 		}, []string{"checked but not saved"})
-		if out, err := l.qualify(""); err == nil || !strings.Contains(out, "transcript-only: "+completeness.TranscriptReason+"; to check it: "+command+"\n") {
+		if out, err := l.qualify(""); err == nil || !strings.Contains(out, "transcript-only: "+completeness.TranscriptReason+failed+"; to check it: "+l.command(testfixture.LargeID)+"\n") {
 			t.Fatalf("%s: %v\n%s", why, err, out)
 		}
 	}
 	l.watch(t)
-	unchecked("saved by watch")
+	unchecked("saved by watch", "")
 
 	assertOutputStrings(t, l.sync(t), []string{
 		"transcript saved; checking 34 executor metadata records with agy\n",
@@ -140,9 +148,9 @@ func TestSyncChecksWhatWatchLeavesOut(t *testing.T) {
 	assertOutputStrings(t, out, []string{testfixture.LargeID + " VERIFIED WITH EXECUTOR METADATA NOT SAVED (live sidecar attestation): " + completeness.ExecutorsReason + "\n"}, nil)
 
 	l.exec(t, "UPDATE executor_metadata SET data=(SELECT data FROM executor_metadata WHERE idx=1) WHERE idx=2")
-	unchecked("a record changed")
+	unchecked("a record changed", "")
 	assertOutputStrings(t, l.sync(t), []string{"34 executor metadata records omitted (not checked: executor record 2: " + completeness.PersistedRPCMismatch + ")\n"}, nil)
-	unchecked("the check failed")
+	unchecked("the check failed", " (last check failed: executor record 2: "+completeness.PersistedRPCMismatch+")")
 
 	l.exec(t, "UPDATE executor_metadata SET data=zeroblob(4194305) WHERE idx=7")
 	assertOutputStrings(t, l.sync(t), []string{"omitted (too large to check)\n"}, []string{"checking"})

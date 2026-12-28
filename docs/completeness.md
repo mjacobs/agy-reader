@@ -1840,7 +1840,8 @@ session database. If agy deletes that, the digests can prove a record found
 elsewhere, but cannot restore one.
 
 When the comparison fails, the transcript stays as it was saved, and an
-`executorCheck` block and the message say why. `--sync` allows it 5 minutes, and
+`executorCheck` block and the message say why. `doctor` and `audit-qualify` repeat
+that reason beside the command. `--sync` allows the comparison 5 minutes, and
 `audit-sweep` the time in `--timeout`. A session that changes meanwhile has to be
 checked again, so run the command when it is not in use. A record with a
 [source-only field](#source-only-bytes-in-the-comparison-and-the-attestation)

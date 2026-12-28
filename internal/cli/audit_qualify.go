@@ -265,7 +265,7 @@ func liveQualification(sessions []discovery.Session) func(string) (string, strin
 		r := session.Completeness(s)
 		if session.TranscriptOnly(r) {
 			if r.Reason == completeness.TranscriptReason {
-				r.Reason += "; to check it: " + session.CheckCommand(id)
+				r.Reason += session.CheckFailure(s) + "; to check it: " + session.CheckCommand(filepath.Dir(filepath.Dir(s.PBPath)), id)
 			}
 			return "transcript-only", r.Reason
 		}

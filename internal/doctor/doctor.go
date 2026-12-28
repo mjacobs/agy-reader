@@ -323,11 +323,7 @@ func WriteReportBody(w io.Writer, r Report) int {
 		fmt.Fprintf(w, "  sidecars:    %s %d verified,%s %d incomplete, %d unknown (supported daemon projection)\n", label, r.Verified, sourceOnly, r.Incomplete, r.Unknown)
 		if len(r.UncheckedIDs) > 0 {
 			// Not a problem: the transcript is saved and current.
-			check := session.CheckCommand("ID")
-			if surface == discovery.SurfaceIDE && r.Root != "" {
-				check = "agy-reader --root " + r.Root + " --sync ID"
-			}
-			fmt.Fprintf(w, "               %d saved, but with executor metadata not checked -> to check it, run: %s\n", len(r.UncheckedIDs), check)
+			fmt.Fprintf(w, "               %d saved, but with executor metadata not checked -> to check it, run: %s\n", len(r.UncheckedIDs), session.CheckCommand(r.Root, "ID"))
 			writeReportedList(w, r.UncheckedIDs, len(r.UncheckedIDs))
 		}
 
@@ -913,7 +909,7 @@ func PopulateSidecarCoverage(r *Report, root string) {
 		case session.TranscriptOnly(result):
 			r.VerifiedTranscript++
 			if result.Reason == completeness.TranscriptReason {
-				r.UncheckedIDs = append(r.UncheckedIDs, s.CascadeID)
+				r.UncheckedIDs = append(r.UncheckedIDs, s.CascadeID+session.CheckFailure(s))
 			}
 			fresh = true
 		case result.State == completeness.Verified:

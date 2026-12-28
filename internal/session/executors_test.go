@@ -477,7 +477,7 @@ func TestWatchNeverComparesExecutors(t *testing.T) {
 		if asked := d.Asked(); got != synced || upToDate != 1-synced || len(asked) != 0 {
 			t.Fatalf("%s: synced %d, up to date %d, pages %v\n%s", why, got, upToDate, asked, logs.String())
 		}
-		if note := "34 executor metadata records omitted (not checked; to check them: agy-reader --sync " + testfixture.LargeID + ")"; synced == 1 && !strings.Contains(logs.String(), note) {
+		if note := "34 executor metadata records omitted (not checked; to check them: agy-reader --root " + root + " --sync " + testfixture.LargeID + ")"; synced == 1 && !strings.Contains(logs.String(), note) {
 			t.Fatalf("%s:\n%s", why, logs.String())
 		}
 	}

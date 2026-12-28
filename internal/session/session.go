@@ -19,6 +19,7 @@ import (
 	"github.com/mjacobs/agy-reader/internal/completeness"
 	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 type CompletenessError struct {
@@ -545,8 +546,18 @@ func TranscriptOnly(r completeness.Result) bool {
 }
 
 // CheckCommand is the command that compares the executor records of a verified
-// transcript with agy.
-func CheckCommand(id string) string { return "agy-reader --sync " + id }
+// transcript in the store at root with agy.
+func CheckCommand(root, id string) string {
+	return "agy-reader --root " + storepath.ShellWord(root) + " --sync " + storepath.ShellWord(id)
+}
+
+// CheckFailure says why the last comparison of s failed, if its saved copy does.
+func CheckFailure(s discovery.Session) string {
+	if a := savedAttestation(s); a != nil && a.ExecutorCheck != nil {
+		return " (last check failed: " + a.ExecutorCheck.Reason + ")"
+	}
+	return ""
+}
 
 // VerifiedNote is the suffix a sync message adds for a source-only or transcript
 // verification, so that message never reads as a plain verified write.
@@ -562,7 +573,7 @@ func VerifiedNote(t *daemon.Trajectory) string {
 		case t.CheckExecutors == nil:
 			return note + "omitted (too large to check)"
 		}
-		return note + "omitted (not checked; to check them: " + CheckCommand(t.CascadeID) + ")"
+		return note + "omitted (not checked; to check them: " + CheckCommand(filepath.Dir(filepath.Dir(t.SourcePath)), t.CascadeID) + ")"
 	}
 	if t == nil || t.Verification == nil || t.Verification.Reason != completeness.SourceOnlyReason {
 		return ""
