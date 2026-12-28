@@ -71,13 +71,43 @@ func lowerASCII(data []byte) []byte {
 // holdsRuns is false only for data that certainly lacks one of the runs.
 func holdsRuns(data []byte, runs []string) bool {
 	lower := lowerASCII(data)
+	var decoded []byte // read once a run is missing: a link's label shows a name decoded
 	for _, run := range runs {
-		if !bytes.Contains(lower, []byte(run)) && !piecesHoldRun(lower, run) {
+		if bytes.Contains(lower, []byte(run)) || piecesHoldRun(lower, run) {
+			continue
+		}
+		if decoded == nil {
+			decoded = lowerASCII(decodedWords(data))
+		}
+		if !bytes.Contains(decoded, []byte(run)) {
 			// A JSON writer may spell even an ASCII letter as a Unicode escape.
-			return bytes.Contains(data, []byte(`\u00`)) || foldsToASCII(data)
+			return bytes.Contains(data, []byte(`\u00`)) || foldsToASCII(data) || foldsToASCII(decoded)
 		}
 	}
 	return true
+}
+
+// decodedWords returns the words of data that have a percent escape, with each
+// escape decoded once.
+func decodedWords(data []byte) []byte {
+	var out []byte
+	for {
+		i := bytes.IndexByte(data, '%')
+		if i < 0 {
+			return out
+		}
+		for i > 0 && isNameByte(data[i-1]) {
+			i--
+		}
+		for data = data[i:]; len(data) > 0 && (isNameByte(data[0]) || data[0] == '%'); data = data[1:] {
+			c := data[0]
+			if d, ok := escapedByte(data); ok {
+				c, data = d, data[2:]
+			}
+			out = append(out, c)
+		}
+		out = append(out, ' ')
+	}
 }
 
 var textKey = []byte(`"text"`)

@@ -106,7 +106,10 @@ var (
 	// The query of a web address writes the space as "+". This runs last, and
 	// beforeName applies: a token can hold "+" too, so it can seem to go on up to
 	// the name of the next secret.
-	bearerPlusRe = regexp.MustCompile(`(?i)\b(bearer\+\s*)[A-Za-z0-9_\-.~+/]{12,}=*`)
+	bearerPlusRe  = regexp.MustCompile(`(?i)\b(bearer\+\s*)[A-Za-z0-9_\-.~+/]{12,}=*`)
+	paddedTokenRe = regexp.MustCompile(`^\+(\s*)[A-Za-z0-9_\-.~+/]{12,}=+`)
+	// The variable behind a token, which envAssignRe misses after "==".
+	envAfterRe = regexp.MustCompile(`^[&?;]([A-Z_][A-Z0-9_]+=)(` + quotedOrBare + `)`)
 	// A name whose value follows. Group 1 is one that only counts right before it.
 	lastNameRe = regexp.MustCompile(`[^A-Za-z0-9_]?(?:(?i:` + sensitiveWord + `|authorization)\\?["'` + "`" + `]?\s*[:=]\s*|\b([A-Z_][A-Z0-9_]+=))$`)
 
@@ -386,28 +389,42 @@ const maxSpan = 400
 // through it at more than one layer: another pass changes nothing or, in rare
 // tangles of quotes, hides more.
 func redactText(s string) string {
-	if !hasEscape(s) {
+	escaped := hasEscape(s)
+	forms := withBorders(passage{text: s})
+	if !escaped && len(forms) == 0 && (!strings.Contains(s, "+") || !strings.Contains(strings.ToLower(s), "bearer+")) {
 		p := passage{text: s}
-		p.redact()
+		p.redact(nil)
 		return p.text
 	}
 	written := tracked(s)
-	written.redact()
-	var decoded []edit
-	for _, p := range decodings(s) {
-		p.redact()
+	decoded := paddedTokens(written)
+	if escaped || len(forms) > 0 {
+		written.pieces = []piece{}
+	}
+	written.redact(nil)
+	for i := range forms {
+		forms[i].source = tracked(s).source
+	}
+	if escaped {
+		forms = append(forms, decodings(s)...)
+	}
+	for _, p := range forms {
+		decoded = append(decoded, paddedTokens(p)...)
+		p.redact(written.pieces)
 		decoded = append(decoded, p.hidden...)
 	}
 	return hideAlso(s, written, decoded)
 }
 
-// redact applies every pattern to the text in the form it has now.
 func isSecretPath(s string) bool {
 	// Session paths and commands can come from a different OS than the reader.
 	return secretFileRe.MatchString(strings.ReplaceAll(s, `\`, "/"))
 }
 
-func (p *passage) redact() {
+// redact applies every pattern to the text in the form it has now. It passes over
+// the pieces that are the same in seen, in order, from another form of the text:
+// the patterns hid the same there. They then stay as they are in p.text.
+func (p *passage) redact(seen []piece) {
 	if strings.Contains(p.text, "PRIVATE KEY") {
 		p.hide(privateKeyRe, redacted, 0)
 	}
@@ -416,16 +433,19 @@ func (p *passage) redact() {
 	var b strings.Builder
 	b.Grow(len(s))
 	for start := 0; start < len(s); {
-		chunk := firstLine(s[start:])
-		groups := groupsIn(chunk)
-		if groups == 0 {
-			b.WriteString(chunk)
-			start += len(chunk)
+		for len(seen) > 0 && seen[0].from < p.source[start] {
+			seen = seen[1:]
+		}
+		if len(seen) > 0 && seen[0].from == p.source[start] && strings.HasPrefix(s[start:], seen[0].text) && seen[0].to == p.source[start+len(seen[0].text)] {
+			b.WriteString(seen[0].text)
+			start += len(seen[0].text)
 			continue
 		}
+		chunk := firstLine(s[start:])
+		groups := groupsIn(chunk)
 		// A value can continue on later lines: take lines until the quotes
 		// and brackets this one opens are closed.
-		for n := 1; n < maxSpan && start+len(chunk) < len(s) && openEnded(chunk, groups); n++ {
+		for n := 1; groups != 0 && n < maxSpan && start+len(chunk) < len(s) && openEnded(chunk, groups); n++ {
 			more := firstLine(s[start+len(chunk):])
 			groups |= groupsIn(more)
 			chunk = s[start : start+len(chunk)+len(more)]
@@ -433,6 +453,9 @@ func (p *passage) redact() {
 		part := passage{text: chunk}
 		if p.source != nil {
 			part.source = p.source[start : start+len(chunk)+1]
+		}
+		if p.pieces != nil {
+			p.pieces = append(p.pieces, piece{chunk, part.source[0], part.source[len(chunk)]})
 		}
 		part.applyPatterns(groups)
 		b.WriteString(part.text)
@@ -525,6 +548,61 @@ func (p *passage) applyPatterns(groups int) {
 		}
 		p.apply(edits)
 	}
+}
+
+// paddedTokens finds the tokens after "Bearer+" that end in "=" and that the
+// patterns can take for the name of an environment variable, where the text shows
+// that they are not. They are hidden besides what the patterns hide, because a
+// marker inside a longer value would end that value early.
+func paddedTokens(p passage) []edit {
+	var edits []edit
+	done := 0
+	for i := range len(p.text) {
+		if p.text[i] != '+' || i < max(done, 6) || !strings.EqualFold(p.text[i-6:i], "bearer") || i > 6 && isNameByte(p.text[i-7]) {
+			continue
+		}
+		at := paddedTokenRe.FindStringSubmatchIndex(p.text[i:])
+		if at == nil {
+			// No later start in this run of token characters can match either, but
+			// for its last "+", which blanks can follow.
+			end := i + 1
+			for end < len(p.text) && (isNameByte(p.text[end]) || strings.IndexByte("-.~+/", p.text[end]) >= 0) {
+				end++
+			}
+			done = end - 1
+			continue
+		}
+		from, to := i+at[3], i+at[1]
+		done = to
+		if p.text[to-2] == '=' {
+			if m := envAfterRe.FindStringSubmatchIndex(p.text[to:]); m != nil && !notEnvValue(p.text[to+m[4]:to+m[5]]) {
+				edits = append(edits, edit{p.source[to+m[4]], p.source[to+m[5]], redacted})
+				done = to + m[5]
+			}
+		} else if name := lastNameRe.FindStringSubmatchIndex(p.text[max(from, to-100):to]); name == nil || name[2] < 0 || !endsAddress(p.text, i, to) {
+			continue
+		}
+		edits = append(edits, edit{p.source[from], p.source[to], redacted})
+	}
+	return edits
+}
+
+// endsAddress reports text[end:] that goes on with a sign that separates parts of
+// an address or ends one, or with a quote that can close one: at the end, in front of
+// a bracket or comma, or with a quote like it before start.
+func endsAddress(text string, start, end int) bool {
+	rest := text[end:]
+	if rest == "" {
+		return false
+	}
+	if strings.IndexByte("&#/?+<>|*.!:~@^]}", rest[0]) >= 0 {
+		return true
+	}
+	quote := strings.TrimLeft(rest, `\`)
+	if quote == "" || strings.IndexByte("\"'`", quote[0]) < 0 {
+		return rest[0] == '\\' // as in \u0026 and \n
+	}
+	return len(quote) == 1 || strings.IndexByte(",)]}", quote[1]) >= 0 || strings.LastIndexByte(text[:start], quote[0]) >= 0
 }
 
 // beforeName returns the end of the value text[from:to] without the name of

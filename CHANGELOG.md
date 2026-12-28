@@ -130,11 +130,16 @@
 - Those commands and the MCP server show and find an attachment by its file name
   when another part of its address holds a secret. `final%20report.pdf` in a
   folder named after a token was shown with its escape, and a search for "final
-  report.pdf" missed it.
+  report.pdf" missed it. A search also missed it when the address escapes a letter,
+  as in `%66inal%20report.pdf`.
 - Those commands and the MCP server hide the whole value after a secret name that
   is written with percent escapes. In `api%5Fkey=one%2Ctwo` the part after the
   encoded comma was shown, and so was a whole value that starts with an encoded
   dollar sign.
+- Those commands and the MCP server hide a key that follows directly on a written
+  escape, such as `\n` in a JSON log line, or on a terminal code, such as a colour.
+  In a list of variables where each line starts with a colour, they hide the values
+  of lower-case names too, as they do without the colours.
 - Sync a conversation where agy refused a board read with
   `unknown tool: "read_board"`, although later reads worked. That one step blocked
   the whole conversation. See

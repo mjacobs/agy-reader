@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Fake credentials are assembled here so that no file in the repository holds
@@ -671,5 +672,19 @@ func TestPhrasesAndHeadersEndWithTheSecret(t *testing.T) {
 		if got := redactText(text); got != want {
 			t.Errorf("got %q\nwant %q", got, want)
 		}
+	}
+}
+
+// Every "Bearer+" of a long run without "=" once read the rest of the line again:
+// 37 seconds for this one. A padded token after the run is still hidden.
+func TestRedactLongRunOfUnpaddedBearerTokens(t *testing.T) {
+	line := strings.Repeat("Bearer+ABCDEF01234567A/", 8000)
+	start := time.Now()
+	got := redactText(line + " see https://x.example/a?h=Bearer+QWERTYUIOP12345A==&p=1")
+	if spent := time.Since(start); spent > 5*time.Second {
+		t.Errorf("took %s", spent)
+	}
+	if strings.Contains(got, "QWERTYUIOP12345A") {
+		t.Errorf("a padded token shows: %s", got[len(got)-80:])
 	}
 }

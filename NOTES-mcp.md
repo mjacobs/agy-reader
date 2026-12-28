@@ -46,11 +46,28 @@ part that holds the secret is replaced. The rest of an address keeps its spellin
 secrets file is recognized the same way, so the contents of `%2Eenv` are withheld like those of `.env`.
 In `api%5Fkey=one%2Ctwo` the encoded comma is part of the value, as it is after a plain `api_key=`.
 
+An escape such as `\n` or `\u001b[31m`, as JSON writes it, and a real terminal code count as a space in
+front of a key, although they end in a letter. Other spellings count too, such as `\33[31m`, `^[[31m`
+and `#033[31m`. A sign written as `\u0026` or `\x26` counts as a sign. The text as written is checked
+as well. At the start of a line, a terminal code does not keep an assignment such as `region=eu west`
+out of a run of three or more, which is hidden whole.
+
 Limits:
 
 - It works by pattern. A secret with no recognizable form, in ordinary prose, gets through.
-- A quote left open in one field can hide the start of the next field on the printed page, but only by
-  accident: a password without a label, or behind a broken quote, is not hidden reliably there.
+- A password behind a quote that is never closed may be shown. A quote left open in one field can also
+  hide the start of the next field on the printed page, but only by accident, so a password without a
+  label is not hidden reliably there.
+- When a web address holds an encoded quote (`%22`) that nothing closes, hiding ends with the address,
+  or with the text if a name such as `password=` or `key:` follows the quote.
+- A terminal code between a word such as `Bearer` and its token, or inside a key, can still leave the
+  secret visible.
+- A key stays visible directly after a colour that has lost its ESC (`[31m`), after `\033c` and other
+  written codes of one letter, and after bytes above 127 written in octal, such as `\342`.
+- A line with an escape or terminal code directly in front of what may be a key is checked twice. A
+  conversation of source, JSON logs and coloured diffs takes about 35 to 55% more processor time to
+  show for it.
+  The text around such a line needs 20 bytes or more of memory for each byte.
 - Checking the decoded forms takes memory: about 20 to 35 bytes for each byte of a step that has a
   percent escape anywhere, and up to about 120 in made-up text full of escaped line breaks. A step
   without escapes needs about one. Each step is masked whole before the text is cut to a page, so a
