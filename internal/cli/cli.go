@@ -252,7 +252,9 @@ func checkExecutors(ctx context.Context, sidecarPath string, traj *daemon.Trajec
 	}
 	if err := cache.Write(sidecarPath, traj); err != nil {
 		// The conversation changed meanwhile, or the disk is full: the first copy stays.
-		if reason := completeness.ErrExecutorsChanged; errors.Is(err, reason) {
+		// After a new record the cache no longer knows the claim, but the comparison said why.
+		reason, check := completeness.ErrExecutorsChanged, traj.Verification.ExecutorCheck
+		if errors.Is(err, reason) || check != nil && check.Reason == reason.Error() {
 			err = reason
 		} else {
 			err = fmt.Errorf("the result was not saved: %w", err)

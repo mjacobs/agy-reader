@@ -275,6 +275,20 @@ func TestSyncTranscriptChangedDuringComparison(t *testing.T) {
 	assertOutputStrings(t, l.sync(t), []string{"34 executor metadata records omitted (not checked: the conversation changed during the comparison)\n"}, nil)
 }
 
+// So it does when a new record arrives, as with every new turn.
+func TestSyncRecordAddedDuringComparison(t *testing.T) {
+	l := newLargeStore(t)
+	l.d.OnPage = func(at int) {
+		if at == 0 {
+			db := testfixture.OpenSource(t, l.path)
+			defer db.Close()
+			testfixture.Exec(t, db, "INSERT INTO executor_metadata SELECT 34,data FROM executor_metadata WHERE idx=33")
+		}
+	}
+	l.serve(t)
+	assertOutputStrings(t, l.sync(t), []string{"34 executor metadata records omitted (not checked: the conversation changed during the comparison)\n"}, []string{"not saved"})
+}
+
 // Slow storage does not make a checked conversation look changed, and no output
 // sends the user to a check that would not help.
 func TestSlowRereadIsNotAChange(t *testing.T) {
