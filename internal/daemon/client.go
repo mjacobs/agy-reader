@@ -255,7 +255,7 @@ func (c *Client) FetchTrajectoryWithFallback(ctx context.Context, loadID, fallba
 
 // CheckAuthentication checks a read-only RPC without loading any trajectory.
 func (c *Client) CheckAuthentication(ctx context.Context) error {
-	return c.call(ctx, "GetAllCascadeTrajectories", struct{}{}, nil)
+	return c.call(ctx, listingMethod, struct{}{}, nil)
 }
 
 // CheckResponds makes the read-only RPC of CheckAuthentication, with the
@@ -274,10 +274,23 @@ func (c *Client) CheckResponds(ctx context.Context) error {
 	return c.checkListing(ctx, false)
 }
 
+// listingMethod is the read-only RPC that lists a daemon's conversations.
+const listingMethod = "GetAllCascadeTrajectories"
+
 func (c *Client) checkListing(ctx context.Context, requireSummaries bool) error {
-	var out map[string]json.RawMessage
-	if err := c.call(ctx, "GetAllCascadeTrajectories", struct{}{}, &out); err != nil {
+	data, err := c.request(ctx, listingMethod, "application/json", []byte("{}"), responseLimit)
+	if err != nil {
 		return err
+	}
+	return checkListingBody(data, requireSummaries)
+}
+
+// checkListingBody checks the answer to listingMethod. An empty message passes
+// unless requireSummaries is set.
+func checkListingBody(data []byte, requireSummaries bool) error {
+	var out map[string]json.RawMessage
+	if err := json.Unmarshal(data, &out); err != nil {
+		return fmt.Errorf("unmarshal %s response: %w", listingMethod, err)
 	}
 	if out == nil {
 		return errors.New("GetAllCascadeTrajectories answered null, not a response message")

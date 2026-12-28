@@ -129,6 +129,15 @@ for this check or returns an empty JSON object, discovery reports the port
 and log and stops. To use a daemon you have identified independently, set
 `ANTIGRAVITY_DAEMON_URL` to its HTTP address.
 
+Another program can take over the port once the server has ended. So before
+agy-reader sends a token to a T3 Code server, on every new connection, it checks
+again that the server's own process listens there or, where it cannot see that
+process, that the service answers the same listing without credentials. The token
+then goes over that same connection. A service that fails the check gets no token,
+and the watcher looks for T3 Code again. This cannot tell T3 Code from a program
+that answers the listing in the same way. With `ANTIGRAVITY_DAEMON_URL` set there
+is no check: you chose the address.
+
 From agy 1.6.0 on, this server refuses requests without its token. It takes no
 `--csrf_token` flag, so on Linux agy-reader reads the token from a command the
 agent is running, and the watcher then keeps it until that server exits. Until

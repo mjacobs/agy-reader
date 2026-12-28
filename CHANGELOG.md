@@ -118,6 +118,11 @@
   canceled commands, approved MCP calls without timestamps, reads of protected
   files, and some rejected or canceled calls. See
   [`saved164`](docs/completeness.md#supported-representation).
+- The token for T3 Code goes only to T3 Code. Once the watcher had found T3 Code on
+  a port, it kept sending `ANTIGRAVITY_CSRF_TOKEN` there, also after T3 Code had quit
+  and another local program had taken the port. It now identifies the service again
+  on every new connection before it sends a token. See
+  [T3 Code sessions](docs/surfaces.md#t3-code-antigravity-acp-sessions).
 
 ## v0.2.0 (2026-12-24)
 

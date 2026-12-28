@@ -72,6 +72,9 @@ func Unverified(state completeness.State, reason string) error {
 // token found alongside the endpoint is used as-is; only a connection that
 // carries none (a pinned URL, or a rediscovery that found no credential)
 // falls back to a fresh token scan.
+//
+// The client for a T3 Code store identifies the daemon again on every connection
+// that gets a token (daemon.Client.GuardToken), unless the user chose the address.
 func NewDaemonClient(root string, conn discovery.Connection) *daemon.Client {
 	c := daemon.NewClient(conn.BaseURL)
 	c.CSRFToken = conn.Token
@@ -79,6 +82,9 @@ func NewDaemonClient(root string, conn discovery.Connection) *daemon.Client {
 	if c.CSRFToken == "" {
 		token, shared := discovery.DiscoverCredentialForURL(root, conn.BaseURL)
 		c.CSRFToken, c.Shared = token, c.Shared || shared
+	}
+	if conn.BaseURL != "" && strings.TrimSpace(os.Getenv("ANTIGRAVITY_DAEMON_URL")) == "" && discovery.UsesACPLog(root) {
+		c.GuardToken(func() bool { return discovery.OwnsEndpoint(root, conn.BaseURL) })
 	}
 	return c
 }

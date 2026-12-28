@@ -2524,7 +2524,8 @@ func IsConnRefused(err error, proxied bool) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, syscall.ECONNREFUSED) {
+	// Another service at the daemon's address means that the daemon is gone.
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, daemon.ErrUnidentified) {
 		return true
 	}
 	var dnsErr *net.DNSError

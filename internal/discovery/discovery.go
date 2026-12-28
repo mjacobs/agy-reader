@@ -809,6 +809,27 @@ func newestACPServerLog(root string) (string, error) {
 	return newest, nil
 }
 
+// UsesACPLog reports whether the daemon of root is looked up in T3 Code's
+// log/acp-server-*.log files, whose port another program can take over once the
+// server has ended.
+func UsesACPLog(root string) bool {
+	if DetectSurface(root) == SurfaceIDE || fileExists(filepath.Join(root, "cli.log")) {
+		return false
+	}
+	log, err := newestACPServerLog(root)
+	return err != nil || log != ""
+}
+
+// OwnsEndpoint reports whether a process that discovery accepts as a daemon of
+// root listens at baseURL now. Where processes cannot be inspected it is false.
+func OwnsEndpoint(root, baseURL string) bool {
+	if base, _ := discoverCLIEndpoint(root, baseURL); base != "" {
+		return true
+	}
+	shared, ok, _ := SharedServerConnection(root)
+	return ok && SameNumericEndpoint(baseURL, shared.BaseURL)
+}
+
 // isACPServerLog reports whether path is an ACP server log directly in
 // root/log.
 func isACPServerLog(root, path string) bool {

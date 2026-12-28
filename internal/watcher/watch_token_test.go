@@ -1,0 +1,89 @@
+package watcher
+
+import (
+	"bytes"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/mjacobs/agy-reader/internal/daemon"
+	"github.com/mjacobs/agy-reader/internal/discovery"
+)
+
+// agy-reader#cry0: a poll used to send the configured token to whatever listened at
+// the address where T3 Code had been found, for as long as the port stayed open.
+func TestWatchSendsNoTokenToServiceThatTakesT3Port(t *testing.T) {
+	const token = "made-up-token"
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")
+	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", token)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	root := t.TempDir()
+	first := acpDaemon(t)
+	advertiseACPLog(t, root, first.URL)
+	seedPB(t, root, "conversations", "aaa", time.Now().Add(-time.Hour))
+	saved := func(id string) bool {
+		_, err := os.Stat(filepath.Join(root, "conversations", id+".trajectory.json"))
+		return err == nil
+	}
+
+	conn, err := discovery.DiscoverConnection(root)
+	if err != nil || conn.Token != token {
+		t.Fatalf("daemon not discovered with its token: %v", err)
+	}
+	var logs bytes.Buffer
+	w := NewWatcher(t.Context(), root, conn, false, log.New(&logs, "", 0), time.Second, 0, nil)
+	w.Tick()
+	if !saved("aaa") {
+		t.Fatalf("not synced from the identified daemon: %s", logs.String())
+	}
+
+	// Another service takes the port between two polls.
+	addr := first.Listener.Addr().String()
+	first.Close()
+	var requests, tokens atomic.Int32
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := &httptest.Server{Listener: ln, Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if body, _ := io.ReadAll(r.Body); r.Header.Get(daemon.CSRFHeader) != "" || strings.Contains(string(body), token) {
+			tokens.Add(1)
+		}
+		http.NotFound(w, r)
+	})}}
+	other.Start()
+	defer other.Close()
+	seedPB(t, root, "conversations", "bbb", time.Now().Add(-time.Hour))
+	seedPB(t, root, "conversations", "ccc", time.Now().Add(-time.Hour))
+	w.Tick()
+	if got := requests.Load(); got != 1 {
+		t.Errorf("the service got %d requests in the first poll, want one listing", got)
+	}
+	w.Tick()
+	if tokens.Load() != 0 {
+		t.Fatalf("the service that took the port got the token %d time(s)", tokens.Load())
+	}
+	if w.BaseURL != "" {
+		t.Fatalf("kept the address %s of a service that is not T3 Code", w.BaseURL)
+	}
+	if strings.Contains(logs.String(), token) || !strings.Contains(logs.String(), "no token was sent") {
+		t.Fatalf("want a log line that says why, without the token: %s", logs.String())
+	}
+
+	// T3 Code starts again on another port.
+	second := acpDaemon(t)
+	advertiseACPLog(t, root, second.URL)
+	w.Tick()
+	if !saved("bbb") || !saved("ccc") {
+		t.Fatalf("not synced after T3 Code came back: %s", logs.String())
+	}
+}
