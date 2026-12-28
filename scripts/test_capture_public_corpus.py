@@ -795,6 +795,23 @@ class TestPrivacyGate(unittest.TestCase):
                 (corpus / "extra.json").write_text("{}", encoding="utf-8")
                 self.assertIn("extra.json: could not be checked (TypeError)", cpc.check_privacy_corpus(corpus))
 
+    def test_a_very_deeply_nested_file_is_refused_in_plain_words(self) -> None:
+        cid = "10000000-0000-4000-8000-000000000001"
+        with tempfile.TemporaryDirectory() as td:
+            corpus, out = Path(td) / "corpus", Path(td) / "out"
+            corpus.mkdir()
+            case = {"id": cid, "slug": "deep", "fullFile": "full.json"}
+            (corpus / "manifest.json").write_text(json.dumps({"cases": [case]}), encoding="utf-8")
+            for name in ("full.json", "default.json"):
+                for depth in (5000, 200000):
+                    (corpus / name).write_text("[" * depth + "]" * depth, encoding="utf-8")
+                    with self.subTest(name=name, depth=depth):
+                        issues = cpc.check_privacy_corpus(corpus)
+                        self.assertTrue(any("could not be checked (RecursionError)" in i for i in issues), issues)
+            (corpus / "full.json").write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
+            with mock.patch("sys.stderr"):
+                self.assertEqual(cpc.main(["--scrub", str(corpus), "--out", str(out)]), 1)
+
     def test_scrub_from_inside_a_single_conversation_directory(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             conv = Path(td) / "one"

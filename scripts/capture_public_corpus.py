@@ -1127,13 +1127,15 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
             raw = fpath.read_text(encoding="utf-8")
             try:
                 docs = list(_documents(raw))
-            except ValueError:
-                docs = []
+                searched = raw if allow_syn else _with_decoded(raw, docs)
+            except (ValueError, RecursionError) as error:
+                issues.append(f"{rel}: could not be checked ({type(error).__name__})")
+                continue
             if not docs:
-                issues.append(f"{rel}: could not be checked (not JSON)")
+                issues.append(f"{rel}: could not be checked (empty)")
                 continue
             if not allow_syn:
-                issues.extend(_unflagged_marker_issues(_with_decoded(raw, docs), rel))
+                issues.extend(_unflagged_marker_issues(searched, rel))
             for obj in docs:
                 issues.extend(
                     check_privacy_json(obj, allow_synthetic_secrets=allow_syn, label=rel)
