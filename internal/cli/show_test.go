@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -614,6 +615,175 @@ func TestShowLatestJudgesTheFileThatOpens(t *testing.T) {
 				contains(t, command, out.String(), tc.latest)
 			}
 		})
+	}
+}
+
+// timed is a conversation with a first and a last request at noon on the given
+// days of January 2026, which on the last day started the named workers.
+func timed(id, message string, first, last int, workers ...string) []byte {
+	at := func(day int) string {
+		return time.Date(2026, 1, day, 12, 0, 0, 0, time.Local).UTC().Format(time.RFC3339)
+	}
+	request := func(day int) string {
+		return fmt.Sprintf(`{"type":"CORTEX_STEP_TYPE_USER_INPUT","metadata":{"createdAt":%q},"userInput":{"userResponse":%q}}`, at(day), message)
+	}
+	steps := request(first) + "," + request(last)
+	for _, w := range workers {
+		steps += fmt.Sprintf(`,{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","metadata":{"createdAt":%q},"invokeSubagent":{"results":[{"conversationId":%q}]}}`, at(last), w)
+	}
+	return fmt.Appendf(nil, `{"cascadeId":%q,"metadata":{},"steps":[%s]}`, id, steps)
+}
+
+// Only the parent says that it started the worker, and its copy is from before.
+func TestShowLatestAsksAParentWithAnOlderCopy(t *testing.T) {
+	root, dir := showStore(t)
+	saveAt(t, filepath.Join(dir, exHealth+".trajectory.json"), timed(exHealth, "parent prompt", 1, 1), 1)
+	saveDatabase(t, filepath.Join(dir, exHealth+".db"), timed(exHealth, "parent prompt", 1, 2, exChild), 2)
+	saveAt(t, filepath.Join(dir, exChild+".trajectory.json"), timed(exChild, "worker prompt", 2, 3), 3)
+	for _, command := range []string{"show", "brief"} {
+		var out, msg bytes.Buffer
+		if err := Run([]string{command, "--root", root, "latest"}, &out, &msg); err != nil {
+			t.Fatal(err)
+		}
+		contains(t, command, out.String(), "parent prompt")
+		contains(t, command+" warnings", msg.String(), "skipping "+exChild, "subagent's")
+	}
+}
+
+// What cannot be read may have started the one that opens, if it changed since.
+func TestShowLatestSaysWhenAParentCannotBeRead(t *testing.T) {
+	const unsure = "cannot tell for certain that " + exChild
+	for name, save := range map[string]func(t *testing.T, dir string, day int){
+		"damaged": func(t *testing.T, dir string, day int) {
+			saveAt(t, filepath.Join(dir, exHealth+".db"), []byte("not a database"), day)
+		},
+		"damaged beside an older copy": func(t *testing.T, dir string, day int) {
+			saveAt(t, filepath.Join(dir, exHealth+".trajectory.json"), timed(exHealth, "parent prompt", 1, 1), 1)
+			saveAt(t, filepath.Join(dir, exHealth+".db"), []byte("not a database"), day)
+		},
+		"closed": func(t *testing.T, dir string, day int) {
+			if day > 3 { // a closed file does not tell when it changed
+				closedLink(t, dir, exHealth, ".db", "parent prompt", true)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for day, want := range map[int]bool{2: false, 4: true} {
+				root, dir := showStore(t)
+				saveAt(t, filepath.Join(dir, exChild+".trajectory.json"), timed(exChild, "newest prompt", 3, 5), 5)
+				save(t, dir, day)
+				out, msg, err := show("--root", root, "latest")
+				if err != nil {
+					t.Fatal(err)
+				}
+				contains(t, "latest", out, "newest prompt")
+				if strings.Contains(msg, unsure) != want {
+					t.Errorf("changed on day %d: said it is not sure %v, want %v: %s", day, !want, want, msg)
+				}
+			}
+		})
+	}
+}
+
+// Restoring a session file dates it later than the last step in it.
+func TestShowLatestGoesByTheLastStepOfARestoredFile(t *testing.T) {
+	root, dir := showStore(t)
+	saveAt(t, filepath.Join(dir, exHealth+".trajectory.json"), timed(exHealth, "old prompt", 1, 1), 1)
+	saveDatabase(t, filepath.Join(dir, exHealth+".db"), timed(exHealth, "old prompt", 1, 1), 9)
+	saveAt(t, filepath.Join(dir, exPricing+".trajectory.json"), timed(exPricing, "newer prompt", 2, 2), 2)
+	out, _, err := show("--root", root, "latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "latest", out, "newer prompt")
+}
+
+// In made-up stores of parents, workers, restored and renamed files, latest
+// opens the newest conversation of the user, or says that it is not sure.
+func TestShowLatestInRandomStores(t *testing.T) {
+	type talk struct {
+		id, text   string
+		worker     bool
+		began, day int // of the last step
+		older, now []byte
+	}
+	opened, unsure := 0, 0
+	for seed := range uint64(150) {
+		rng := rand.New(rand.NewPCG(seed, 78))
+		root, dir := showStore(t)
+		talks := make([]talk, 3+rng.IntN(4))
+		for i := range talks {
+			c := &talks[i]
+			c.id, c.text = fmt.Sprintf("%08x-1111-4111-8111-111111111111", rng.Uint32()), fmt.Sprintf("prompt number %d.", i)
+			c.began = 1 + rng.IntN(20)
+			c.day = c.began + rng.IntN(3)
+			c.older = timed(c.id, c.text, c.began, c.began)
+		}
+		for i := range talks { // the first one is the user's
+			if parent := &talks[rng.IntN(i+1)]; parent != &talks[i] && rng.IntN(2) == 0 {
+				talks[i].worker = true
+				parent.day = max(parent.day, talks[i].began, parent.began+1)
+				parent.now = append(parent.now, talks[i].id...)
+			}
+		}
+		for i := range talks {
+			c := &talks[i]
+			var workers []string
+			for ids := string(c.now); ids != ""; ids = ids[36:] {
+				workers = append(workers, ids[:36])
+			}
+			c.now = timed(c.id, c.text, c.began, c.day, workers...)
+		}
+		best, story := talk{}, ""
+		for i := range talks {
+			c, opens := talks[i], talks[i]
+			database, saved := filepath.Join(dir, c.id+".db"), filepath.Join(dir, c.id+".trajectory.json")
+			kind := rng.IntN(7)
+			switch kind {
+			case 0:
+				saveDatabase(t, database, c.now, c.day)
+			case 1:
+				saveAt(t, saved, c.now, c.day)
+			case 2: // the copy is from before the last steps
+				saveAt(t, saved, c.older, c.began)
+				saveDatabase(t, database, c.now, c.day)
+			case 3: // restored later
+				saveAt(t, saved, c.older, c.began)
+				saveDatabase(t, database, c.now, 25)
+			case 4: // damaged
+				saveAt(t, saved, c.older, c.began)
+				saveAt(t, database, []byte("not a database"), c.day)
+			case 5: // another conversation, renamed, beside the copy of this one
+				opens = talks[rng.IntN(len(talks))]
+				saveAt(t, saved, c.now, c.day)
+				saveDatabase(t, database, opens.now, 1+rng.IntN(25))
+			case 6:
+				saveDatabase(t, database, c.now, c.day)
+				saveAt(t, saved, c.now, 25)
+			}
+			story += fmt.Sprintf("%s kind %d, opens %q, worker %v, day %d\n", c.id, kind, opens.text, opens.worker, opens.day)
+			if !opens.worker && opens.day > best.day {
+				best = opens
+			} else if !opens.worker && opens.day == best.day {
+				best.text += " " + opens.text // a tie: either will do
+			}
+		}
+		out, msg, err := show("--root", root, "latest")
+		if strings.Contains(msg, "cannot tell for certain") || best.text == "" && err != nil && strings.Contains(err.Error(), "no readable conversation") {
+			unsure++
+			continue
+		}
+		if err != nil {
+			t.Fatalf("seed %d: %v\n%s%s", seed, err, msg, story)
+		}
+		_, got, _ := strings.Cut(out, "prompt number")
+		if got, _, _ = strings.Cut(got, "."); !strings.Contains(best.text, "prompt number"+got+".") {
+			t.Errorf("seed %d: opened number%s, want %q\n%s%s", seed, got, best.text, msg, story)
+		}
+		opened++
+	}
+	if opened < 75 {
+		t.Errorf("only %d stores opened one and %d were unsure", opened, unsure)
 	}
 }
 

@@ -39,8 +39,9 @@ type Conversation struct {
 	Unsure   bool   // it may be a subagent's, but its saved data does not tell
 	Problem  string // a file that could not be read, even if another could
 
-	entry  entry
-	inside string // the id it records
+	entry   entry
+	inside  string    // the id it records
+	created time.Time // its first recorded step, zero if none has a time
 }
 
 // Redact hides what looks like a secret in text.
@@ -119,7 +120,7 @@ func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 			}
 		}
 		c.Title, c.Active, c.Subagent, c.Unsure = sum.summary.Title, sum.latest, sum.subagent, sum.unsure
-		c.inside = strings.ToLower(sum.recorded)
+		c.inside, c.created = strings.ToLower(sum.recorded), sum.created
 		if sum.err != nil {
 			c.State = StateUnreadable
 			c.Problem = redactText(sum.err.Error())
@@ -162,22 +163,51 @@ func (e entry) holdsAnother(sum cachedSummary) bool {
 	return !strings.EqualFold(cmp.Or(id, e.id), sum.recorded)
 }
 
-// SessionSaysSubagent reports whether the session file of a conversation that
-// was listed from a saved copy says it is a subagent's: the copy can be from
-// before that file was restored. Decoding a session file takes seconds, so ask
-// only about one that is to be opened. A file that cannot be read says nothing,
-// nor does an older one beside a session file that cannot be opened: the copy
-// is opened before it, and a listing that had to read it judged by it already.
-func (s *Store) SessionSaysSubagent(ctx context.Context, c Conversation) bool {
+// AskSession corrects c, listed from a saved copy, by its session file: whether
+// that says it is a subagent's and, if the copy is older, when it was last
+// active. Decoding a session file takes seconds, so ask only about one that is
+// to be opened. A file that cannot be read says nothing, nor does an older one
+// beside a session file that cannot be opened: the copy is opened before it.
+func (s *Store) AskSession(ctx context.Context, c *Conversation) {
 	if c.entry.source == "" || c.entry.blocked || c.State != StateBoth && c.State != StateOlderCopy {
-		return false
+		return
 	}
-	data, err := readOffline(ctx, c.entry.source)
-	if err != nil {
-		return false
+	sum := s.summarize(ctx, c.entry.original())
+	if sum.err != nil {
+		return
 	}
-	sum, err := parseSummary(data)
-	return err == nil && sum.subagent
+	c.Subagent = c.Subagent || sum.subagent
+	if c.State == StateOlderCopy && sum.latest.Before(c.Active) {
+		c.Active = sum.latest
+	}
+}
+
+// Started reports whether another conversation started c: one known already, or
+// one of found by a step that only its session file has, as its copy is older. It
+// asks those that changed after c began. unread names the ones that could not be
+// read as they are now and may have started it.
+func (s *Store) Started(ctx context.Context, c Conversation, found []Conversation) (started bool, unread []string) {
+	if c.Subagent {
+		return true, nil
+	}
+	asked := slices.DeleteFunc(slices.Clone(found), func(p Conversation) bool {
+		return p.entry.key() == c.entry.key() || p.State != StateOlderCopy && p.State != StateUnreadable || p.entry.modTime().Before(c.created)
+	})
+	sums := make([]cachedSummary, len(asked))
+	_ = forEach(ctx, len(asked), func(i int) { // the caller checks ctx
+		if p := asked[i]; p.State == StateOlderCopy && !p.entry.blocked {
+			sums[i] = s.summarize(ctx, p.entry.original())
+		} else {
+			sums[i].err = errors.New("no current session file to read")
+		}
+	})
+	for i, sum := range sums {
+		started = started || slices.Contains(sum.others(), c.inside)
+		if sum.err != nil {
+			unread = append(unread, asked[i].ID)
+		}
+	}
+	return started, unread
 }
 
 // readSaved selects the same transcript and reports the same fallback evidence
