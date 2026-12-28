@@ -35,7 +35,7 @@ try {
         'TestOfflineTerminalExitCode', 'TestOfflineTerminalCommandAndCwd',
         'TestOfflineDriveFiles', 'TestOfflineDriveFailedFiles', 'TestOfflineDriveMCP', 'TestOfflineDriveCanceled',
         'TestCLIHealthyRootCannotHideUnknownSQLiteCoverage', 'TestExportOfflineStandalone',
-        'TestBriefSample', 'TestAuditSweepFreshRawCorpus', 'TestAuditSweepSaveFull',
+        'TestBriefSample', 'TestBriefQuotesStore', 'TestAuditSweepFreshRawCorpus', 'TestAuditSweepSaveFull',
         'TestAuditSweepSaveFullRejectsEmptyOrOversizedFull',
         'TestAuditSweepSaveFullNeverKeepsAMismatchedPair',
         'TestMovedArchiveLogFollowsDatabase', 'TestCheckMovedArchiveCleanAndWAL',

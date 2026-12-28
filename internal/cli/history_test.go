@@ -87,10 +87,7 @@ func TestHistorySample(t *testing.T) {
 		t.Errorf("unexpected trace:\n%s", out)
 	}
 	contains(t, "open", c.Open, "agy-reader show --around 3", "--root", root, shSample)
-	opened, _, err := show("--root", c.Root, "--around", fmt.Sprint(c.Step), c.SessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	opened := openShowCommand(t, c.Open)
 	contains(t, "opened", opened, "## Step 3: CODE_ACTION", "PingContext")
 }
 
