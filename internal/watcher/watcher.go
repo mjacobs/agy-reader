@@ -95,6 +95,11 @@ type Watcher struct {
 	slowCurrent slowCurrent
 	// daemonSightings lists the daemons that fallback discovery has found.
 	daemonSightings daemonSightings
+	// lookup finds the daemon of this root. undecided is set while a T3 Code port
+	// has not answered it yet: that poll syncs nothing, keeps the daemon it knew,
+	// and is no evidence for or against the idle timeout (agy-reader#zf3b).
+	lookup    discovery.ACPLookup
+	undecided bool
 
 	Interval    time.Duration
 	IdleTimeout time.Duration
@@ -154,6 +159,9 @@ func (w *Watcher) Tick() (idleExpired bool) {
 	if ctx.Err() != nil {
 		return false
 	}
+	// A silent service at a T3 Code address must not hold up the other stores.
+	ctx = daemon.LimitIdentification(ctx, discovery.ACPAnswerLimit)
+	w.undecided = false
 	haveScannedToken := false
 	wasAuthBlocked := w.AuthBlocked
 	priorURL, priorToken := w.BaseURL, ""
@@ -161,7 +169,7 @@ func (w *Watcher) Tick() (idleExpired bool) {
 		priorToken = w.Client.CSRFToken
 	}
 	if (w.ConsecutiveFailures > 0 || w.AuthBlocked || w.authRefused || w.BaseURL == "") && !w.UrlPinned {
-		next, moved := RediscoverDaemonConnectionContext(ctx, w.Root, w.BaseURL, w.Logger)
+		next, moved := w.rediscover(ctx, w.BaseURL)
 		if ctx.Err() != nil {
 			return false
 		}
@@ -178,10 +186,11 @@ func (w *Watcher) Tick() (idleExpired bool) {
 	}
 	if holds, dropped := w.confirmSharedServer(); holds {
 		haveScannedToken = true
+		w.undecided = false
 	} else if dropped {
 		// Look for a standalone session or a replacement shared server
 		// now rather than idling a poll.
-		if next, moved := RediscoverDaemonConnectionContext(ctx, w.Root, "", w.Logger); moved {
+		if next, moved := w.rediscover(ctx, ""); moved {
 			w.BaseURL = next.BaseURL
 			w.Client = session.NewDaemonClient(w.Root, next)
 			haveScannedToken = w.Client.CSRFToken != ""
@@ -189,6 +198,10 @@ func (w *Watcher) Tick() (idleExpired bool) {
 		if ctx.Err() != nil {
 			return false
 		}
+	}
+	if w.undecided {
+		w.Logger.Printf("tick: 0 synced, 0 skipped, 0 up-to-date, 0 failed (waiting for T3 Code to answer; retrying every %s)", w.Interval)
+		return false
 	}
 	if w.BaseURL == "" {
 		w.Logger.Printf("tick: 0 synced, 0 skipped, 0 up-to-date, 0 failed (agy daemon not found yet; retrying every %s)", w.Interval)
@@ -659,7 +672,7 @@ func (w *Watcher) connect(verifier verifierConfig) bool {
 	conn := discovery.Connection{}
 	if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_DAEMON_URL")); v != "" {
 		conn.BaseURL = v
-	} else if discovered, err := discoverDaemonConnection(w.Ctx, w.Root); err == nil {
+	} else if discovered, err := w.discover(w.Ctx); err == nil {
 		conn = discovered
 	} else if w.Ctx.Err() == nil {
 		w.Logger.Printf("watch: daemon not running yet; starting with auto-discovery pending: %v", err)
@@ -1222,9 +1235,9 @@ func (w *Watcher) idleWhileLockUnwritable() bool {
 	conn := discovery.Connection{BaseURL: w.BaseURL}
 	if !w.UrlPinned {
 		var err error
-		conn, err = discoverDaemonConnection(ctx, w.Root)
+		conn, err = w.discover(ctx)
 		if err != nil {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || w.undecided {
 				return false
 			}
 			return w.UpdateIdle(true)
@@ -1267,6 +1280,27 @@ func RediscoverDaemonConnectionContext(ctx context.Context, root, current string
 		ctx = context.Background()
 	}
 	next, err := discoverDaemonConnection(ctx, root)
+	return judgeRediscovery(ctx, next, err, current, logger)
+}
+
+// discover looks for the daemon of w's root without letting a slow or silent T3 Code
+// port hold up every poll, and records whether that port is still undecided.
+func (w *Watcher) discover(ctx context.Context) (discovery.Connection, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	conn, err := w.lookup.Discover(ctx, w.Root)
+	w.undecided = errors.Is(err, discovery.ErrACPUndecided)
+	return conn, err
+}
+
+// rediscover is RediscoverDaemonConnectionContext through discover.
+func (w *Watcher) rediscover(ctx context.Context, current string) (discovery.Connection, bool) {
+	next, err := w.discover(ctx)
+	return judgeRediscovery(ctx, next, err, current, w.Logger)
+}
+
+func judgeRediscovery(ctx context.Context, next discovery.Connection, err error, current string, logger *log.Logger) (discovery.Connection, bool) {
 	if ctx.Err() != nil {
 		return discovery.Connection{}, false
 	}

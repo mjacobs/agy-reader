@@ -726,6 +726,16 @@ func DiscoverConnection(root string) (Connection, error) {
 // DiscoverConnectionContext is DiscoverConnection bound to ctx for daemon
 // identification probes.
 func DiscoverConnectionContext(ctx context.Context, root string) (Connection, error) {
+	return discoverConnection(ctx, root, func(ctx context.Context, _, base string) error {
+		return daemon.IdentifyDaemon(ctx, base)
+	})
+}
+
+// identifyACP asks the service at base, the address in a T3 Code server log,
+// whether it is the daemon.
+type identifyACP func(ctx context.Context, log, base string) error
+
+func discoverConnection(ctx context.Context, root string, identify identifyACP) (Connection, error) {
 	if DetectSurface(root) == SurfaceIDE {
 		logsDir, err := IDELogsDir()
 		if err != nil {
@@ -744,14 +754,14 @@ func DiscoverConnectionContext(ctx context.Context, root string) (Connection, er
 		}
 		return shared, nil
 	}
-	conn, err := discoverCLIConnection(ctx, root)
+	conn, err := discoverCLIConnection(ctx, root, identify)
 	if err != nil && sharedErr != nil {
 		return Connection{}, fmt.Errorf("%w (published shared CLI server not used: %v)", err, sharedErr)
 	}
 	return conn, err
 }
 
-func discoverCLIConnection(ctx context.Context, root string) (Connection, error) {
+func discoverCLIConnection(ctx context.Context, root string, identify identifyACP) (Connection, error) {
 	if base, token := discoverCLIEndpoint(root, ""); base != "" {
 		if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN")); v != "" {
 			token = v
@@ -766,7 +776,7 @@ func discoverCLIConnection(ctx context.Context, root string) (Connection, error)
 				return Connection{}, logErr
 			}
 			if log != "" {
-				base, err = daemonURLFromACPLog(ctx, log)
+				base, err = daemonURLFromACPLog(ctx, log, identify)
 			}
 		}
 		if err != nil {
@@ -849,12 +859,14 @@ type DaemonNotRunningError struct {
 func (e *DaemonNotRunningError) Error() string { return e.cause.Error() }
 func (e *DaemonNotRunningError) Unwrap() error { return e.cause }
 
-func daemonURLFromACPLog(ctx context.Context, log string) (string, error) {
+func daemonURLFromACPLog(ctx context.Context, log string, identify identifyACP) (string, error) {
 	base, err := daemonURLFromLog(log)
 	if err != nil {
 		return "", fmt.Errorf("%w from %s: %w", ErrUnverifiedACPDaemon, log, err)
 	}
-	if err := daemon.IdentifyDaemon(ctx, base); err != nil {
+	if err := identify(ctx, log, base); errors.Is(err, ErrACPUndecided) {
+		return "", fmt.Errorf("%w at %s from %s", ErrACPUndecided, base, log)
+	} else if err != nil {
 		// An unidentified HTTP service controls its response body. Include
 		// the address and source log in the diagnostic, not that body.
 		return "", fmt.Errorf("%w at %s from %s: expected a tokenless trajectory listing", ErrUnverifiedACPDaemon, base, log)

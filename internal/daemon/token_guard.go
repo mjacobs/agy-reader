@@ -21,6 +21,14 @@ var ErrUnidentified = errors.New("the service at the daemon's address could not 
 // the client's own timeout, so that a silent service ends as ErrUnidentified.
 const identifyTimeout = 25 * time.Second
 
+type identifyLimitKey struct{}
+
+// LimitIdentification returns a context whose requests spend at most limit on the
+// identification of a connection (GuardToken).
+func LimitIdentification(ctx context.Context, limit time.Duration) context.Context {
+	return context.WithValue(ctx, identifyLimitKey{}, limit)
+}
+
 // GuardToken makes c identify the daemon again before it sends a token, for an
 // address that is known only from a log and that another program can take over
 // (agy-reader#cry0).
@@ -90,7 +98,11 @@ func (g *tokenGuard) RoundTrip(req *http.Request) (*http.Response, error) {
 // identifyConn sends the listing request of IdentifyDaemon over conn, without a
 // token, and leaves conn ready for the next request.
 func identifyConn(ctx context.Context, conn net.Conn, base *url.URL) error {
-	ctx, cancel := context.WithTimeout(ctx, identifyTimeout)
+	timeout := identifyTimeout
+	if limit, ok := ctx.Value(identifyLimitKey{}).(time.Duration); ok {
+		timeout = min(timeout, limit)
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	// Closing conn ends a read or write that waits for the service.
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })

@@ -18,6 +18,29 @@ import (
 	"github.com/mjacobs/agy-reader/internal/discovery"
 )
 
+// takePort ends srv and starts another service at its address, which answers 404. It
+// counts the requests and the ones that carry token.
+func takePort(t *testing.T, srv *httptest.Server, token string) (requests, tokens *atomic.Int32) {
+	t.Helper()
+	requests, tokens = &atomic.Int32{}, &atomic.Int32{}
+	addr := srv.Listener.Addr().String()
+	srv.Close()
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := &httptest.Server{Listener: ln, Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if body, _ := io.ReadAll(r.Body); r.Header.Get(daemon.CSRFHeader) != "" || strings.Contains(string(body), token) {
+			tokens.Add(1)
+		}
+		http.NotFound(w, r)
+	})}}
+	other.Start()
+	t.Cleanup(other.Close)
+	return requests, tokens
+}
+
 // agy-reader#cry0: a poll used to send the configured token to whatever listened at
 // the address where T3 Code had been found, for as long as the port stayed open.
 func TestWatchSendsNoTokenToServiceThatTakesT3Port(t *testing.T) {
@@ -46,22 +69,7 @@ func TestWatchSendsNoTokenToServiceThatTakesT3Port(t *testing.T) {
 	}
 
 	// Another service takes the port between two polls.
-	addr := first.Listener.Addr().String()
-	first.Close()
-	var requests, tokens atomic.Int32
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	other := &httptest.Server{Listener: ln, Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		if body, _ := io.ReadAll(r.Body); r.Header.Get(daemon.CSRFHeader) != "" || strings.Contains(string(body), token) {
-			tokens.Add(1)
-		}
-		http.NotFound(w, r)
-	})}}
-	other.Start()
-	defer other.Close()
+	requests, tokens := takePort(t, first, token)
 	seedPB(t, root, "conversations", "bbb", time.Now().Add(-time.Hour))
 	seedPB(t, root, "conversations", "ccc", time.Now().Add(-time.Hour))
 	w.Tick()

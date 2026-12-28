@@ -21,6 +21,13 @@ daemon has been idle that long. A root is never idle after a single poll: when
 the interval is at least the timeout, it still gets a second poll before the
 process exits (agy-reader#kgvv).
 
+The stores take turns within a poll. When T3 Code's port accepts connections but does
+not answer, the watcher waits up to 2 seconds once and then goes on with the other
+stores. The request stays open for up to 10 seconds, and the next poll of that store uses the
+answer. Until then the store keeps the address it had and the poll does not count toward
+the idle timeout. A port that has not answered within 10 seconds counts as idle again, and each
+later request to it holds up a poll for at most 150 milliseconds.
+
 When the daemon's full response matches the saved conversation but its
 ordinary response keeps differing in content, watch retries that conversation
 after 30 seconds, 2 minutes, 10 minutes, then hourly. The first poll after

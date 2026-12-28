@@ -123,6 +123,10 @@
   and another local program had taken the port. It now identifies the service again
   on every new connection before it sends a token. See
   [T3 Code sessions](docs/surfaces.md#t3-code-antigravity-acp-sessions).
+- One T3 Code port that does not answer no longer delays every other store by 2
+  seconds at each poll. A T3 Code server that needs 2 to 10 seconds to list its
+  conversations is now found, and a watch with an idle timeout no longer ends while
+  it waits for that list. See [Watch mode](docs/watch-mode.md).
 
 ## v0.2.0 (2026-12-24)
 
