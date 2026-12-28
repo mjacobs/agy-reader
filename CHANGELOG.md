@@ -128,6 +128,10 @@
   seconds at each poll. A T3 Code server that needs 2 to 10 seconds to list its
   conversations is now found, and a watch with an idle timeout no longer ends while
   it waits for that list. See [Watch mode](docs/watch-mode.md).
+- Watch mode no longer goes back to re-checking quiet conversations every few
+  minutes when a second upgrade soon after the first changes the verification
+  rules without rewriting the sidecars. It forgot which sidecars it had written
+  and took them for recent activity. See [Watch mode](docs/watch-mode.md).
 
 ## v0.2.0 (2026-12-24)
 

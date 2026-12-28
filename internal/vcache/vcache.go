@@ -159,7 +159,7 @@ func Open(root, dir, boot string) *Cache {
 	var disk DiskCache
 	// A damaged or unexpectedly large cache is a miss, never a watch failure.
 	dec := json.NewDecoder(io.LimitReader(f, 16<<20))
-	if dec.Decode(&disk) != nil || dec.Decode(new(any)) != io.EOF || disk.Version != Version || disk.Profile != cacheProfile || disk.Boot != boot || disk.Root != root {
+	if dec.Decode(&disk) != nil || dec.Decode(new(any)) != io.EOF || disk.Version != Version || disk.Boot != boot || disk.Root != root {
 		return c
 	}
 	if disk.Entries != nil {
@@ -172,6 +172,14 @@ func Open(root, dir, boot string) *Cache {
 		if _, newer := c.written[path]; entry.OwnWrite && !newer {
 			c.written[path] = entry.Files.Sidecar
 		}
+	}
+	// Other rules may refuse what these results passed. Who wrote a sidecar does
+	// not depend on them, and rules that only refuse more leave it in place, so
+	// forgetting that here would bring back the short limit for every session
+	// an earlier install had just rewritten (agy-reader#mfkv).
+	if disk.Profile != cacheProfile {
+		c.entries = make(map[string]Entry)
+		c.dirty = true
 	}
 	return c
 }

@@ -170,7 +170,13 @@ commit, still forces a full check on the next tick, however long the limit; the
 limit only bounds how long a change that leaves all of that metadata as it was
 could go unnoticed. ctime is set by the kernel and cannot be set back, so
 backdating a file's mtime cannot lengthen reuse. Entries are discarded
-across reboots or verification-profile/cache-format changes. Only full successful
+across reboots or verification-profile/cache-format changes. Which sidecars the
+watcher wrote is kept across a restart, also into a build with other verification
+rules: every session is then checked once under the new rules, and quiet ones get
+their long limit back at once. A reboot or a new cache format forgets it, on
+macOS every restart of the watcher does, and so
+does a watcher killed before it finishes a poll for that poll's writes; those
+sessions start again from the short limit. Only full successful
 checks create entries; errors and incomplete results remain retryable. The cache
 contains paths, file metadata (including that of each sidecar the watcher
 wrote), and an optional `Read` diagnostic (`"private"` or
