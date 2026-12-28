@@ -428,6 +428,38 @@ func TestExecutorChangeDuringComparison(t *testing.T) {
 	}
 }
 
+// The source is looked at again directly before the claim is written, whatever
+// changed: a record, or the transcript.
+func TestExecutorChangeBeforeClaimIsWritten(t *testing.T) {
+	slowUnderRace(t)
+	template := largeTemplate(t)
+	for name, change := range map[string]func(path string){
+		"record":     func(path string) { execSource(t, path, changeOneRecord) },
+		"transcript": func(path string) { large.SetCommand(t, path, "echo newer") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := copyLarge(t, template)
+			tr := fetchLarge(t, large.Daemon(30).Serve(t), s)
+			tr.CheckExecutors(t.Context())
+			wantCompared(t, tr.Verification, large.N)
+			look := tr.SnapshotRecheck
+			tr.SnapshotRecheck = func() error {
+				change(s.PBPath)
+				if look == nil {
+					return nil
+				}
+				return look()
+			}
+			if err := cache.WriteVerified(s.SidecarPath, tr, time.Now()); !errors.Is(err, completeness.ErrExecutorsChanged) {
+				t.Errorf("write: %v", err)
+			}
+			if a := savedLarge(t, s); a.Representation != completeness.TranscriptRepresentation {
+				t.Fatalf("saved %+v", a)
+			}
+		})
+	}
+}
+
 // Records the reader will not compare leave the result as it was, without a
 // request to agy.
 func TestExecutorRecordOverLimit(t *testing.T) {

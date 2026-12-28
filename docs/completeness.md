@@ -1843,7 +1843,11 @@ When the comparison fails, the transcript stays as it was saved, and an
 `executorCheck` block and the message say why. `doctor` and `audit-qualify` repeat
 that reason beside the command. `--sync` allows the comparison 5 minutes, and
 `audit-sweep` the time in `--timeout`. A session that changes meanwhile has to be
-checked again, so run the command when it is not in use. A record with a
+checked again, so run the command when it is not in use. After the comparison the
+reader reads the transcript and every record once more, and directly before it saves
+the result it looks whether the database files were written to since. Only a write
+in the instant between that look and the saving goes unnoticed; the next `doctor`
+or `audit-qualify` finds it. A record with a
 [source-only field](#source-only-bytes-in-the-comparison-and-the-attestation)
 fails the comparison, since agy never sends that field. Records over a limit (4 MiB
 for one, 512 MiB or 10,000 records in total) are not compared.

@@ -244,3 +244,33 @@ func TestExecutorDigestsBesideSourceOnlyField(t *testing.T) {
 		assertOutputStrings(t, out, []string{"VERIFIED WITH SOURCE-ONLY FIELDS (" + source + "): " + both + "\n"}, []string{"NOT VERIFIED"})
 	}
 }
+
+// A sweep does not count a conversation as verified when its transcript changed
+// while the records were compared.
+func TestSweepTranscriptChangedDuringComparison(t *testing.T) {
+	l := newLargeStore(t)
+	pages := 0
+	l.d.OnPage = func(int) {
+		if pages++; pages == 3 { // the first two are for the response to save
+			testfixture.Large.SetCommand(t, l.path, "echo newer")
+		}
+	}
+	l.serve(t)
+	out, _, m, err := l.sweep(t)
+	if err != nil || m.ReaderSync.Verified != 0 || m.Sessions[0].ReaderSync != "transcript-only" {
+		t.Fatalf("%v, manifest %+v\n%s", err, m, out)
+	}
+	assertOutputStrings(t, out, []string{completeness.TranscriptReason + " (not checked: the conversation changed during the comparison)\n"}, nil)
+}
+
+// --sync says in plain words that the conversation changed.
+func TestSyncTranscriptChangedDuringComparison(t *testing.T) {
+	l := newLargeStore(t)
+	l.d.OnPage = func(at int) {
+		if at == 0 {
+			testfixture.Large.SetCommand(t, l.path, "echo newer")
+		}
+	}
+	l.serve(t)
+	assertOutputStrings(t, l.sync(t), []string{"34 executor metadata records omitted (not checked: the conversation changed during the comparison)\n"}, nil)
+}

@@ -216,7 +216,7 @@ func fetchOnce(ctx context.Context, client *daemon.Client, s discovery.Session) 
 			served.HTTP = &unhurried
 		}
 		presentation.CheckExecutors = func(ctx context.Context) {
-			presentation.Verification = checkExecutors(ctx, &served, s, id, attestation)
+			presentation.Verification, presentation.SnapshotRecheck = checkExecutors(ctx, &served, s, id, attestation)
 		}
 	}
 	return presentation, nil
@@ -229,7 +229,8 @@ var ExecutorBudget = 5 * time.Minute
 // checkExecutors compares the executor records of s with agy, one at a time, and
 // returns a, the attestation of its transcript, with the outcome. Records that the
 // saved copy says were compared before, and that are unchanged, are not asked for.
-func checkExecutors(ctx context.Context, client *daemon.Client, s discovery.Session, id string, a *completeness.Attestation) *completeness.Attestation {
+// unchanged fails once the source is no longer what a claim was made for.
+func checkExecutors(ctx context.Context, client *daemon.Client, s discovery.Session, id string, a *completeness.Attestation) (_ *completeness.Attestation, unchanged func() error) {
 	if _, bounded := ctx.Deadline(); !bounded {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, ExecutorBudget)
@@ -243,15 +244,51 @@ func checkExecutors(ctx context.Context, client *daemon.Client, s discovery.Sess
 		err = compareExecutors(ctx, client, s, id, set)
 	}
 	if err == nil {
-		var after *completeness.ExecutorSet
-		if after, err = completeness.ReadExecutorSet(ctx, s.PBPath); err == nil && !set.Equal(after) {
-			err = completeness.ErrExecutorsChanged
+		unchanged = sourceUnchanged(s.PBPath)
+		if err = sameContent(ctx, s.PBPath, a, set); err == nil {
+			err = unchanged()
 		}
 	}
 	if err != nil && ctx.Err() != nil {
 		err = ctx.Err()
 	}
-	return a.WithExecutors(set, executorFailure(err))
+	return a.WithExecutors(set, executorFailure(err)), unchanged
+}
+
+// sameContent reads the source again and fails unless it still holds the
+// transcript of a and the records in set.
+func sameContent(ctx context.Context, path string, a *completeness.Attestation, set *completeness.ExecutorSet) error {
+	transcript, err := completeness.ReadSyncSnapshot(ctx, path)
+	if err != nil {
+		return err
+	}
+	records, err := completeness.ReadExecutorSet(ctx, path)
+	if err == nil && (transcript.Digest != a.SourceDigest || !set.Equal(records)) {
+		err = completeness.ErrExecutorsChanged
+	}
+	return err
+}
+
+// sourceUnchanged returns a check that fails once the database at path has been
+// written to. It compares size and time only: it runs under the lock that watch
+// needs to save, where reading the records again would take too long.
+func sourceUnchanged(path string) func() error {
+	look := func() (seen string) {
+		for _, name := range []string{path, path + "-wal"} {
+			// Opening a database can create an empty log.
+			if info, err := os.Stat(name); err == nil && info.Size() > 0 {
+				seen += fmt.Sprintln(name, info.Size(), info.ModTime().UnixNano())
+			}
+		}
+		return seen
+	}
+	before := look()
+	return func() error {
+		if look() != before {
+			return completeness.ErrExecutorsChanged
+		}
+		return nil
+	}
 }
 
 func compareExecutors(ctx context.Context, client *daemon.Client, s discovery.Session, id string, set *completeness.ExecutorSet) error {

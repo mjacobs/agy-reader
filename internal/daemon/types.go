@@ -41,7 +41,8 @@ type Trajectory struct {
 	SnapshotPath     string                                                `json:"-"`
 	SnapshotFallback func(context.Context) (*completeness.Snapshot, error) `json:"-"`
 	// SnapshotRecheck, if set, runs immediately before a transcript checked
-	// against SnapshotFallback is published, and stops it by failing.
+	// against SnapshotFallback, or a claim about executor records, is published,
+	// and stops it by failing.
 	SnapshotRecheck func() error `json:"-"`
 	// CheckExecutors, set when Verification omits executor records that can be
 	// compared, compares them and puts the outcome in Verification. It can take

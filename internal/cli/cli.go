@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mjacobs/agy-reader/internal/cache"
+	"github.com/mjacobs/agy-reader/internal/completeness"
 	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/doctor"
@@ -250,8 +251,13 @@ func checkExecutors(ctx context.Context, sidecarPath string, traj *daemon.Trajec
 		return ctx.Err()
 	}
 	if err := cache.Write(sidecarPath, traj); err != nil {
-		// The transcript changed meanwhile, or the disk is full: the first copy stays.
-		traj.Verification = transcript.WithExecutors(nil, fmt.Errorf("the result was not saved: %w", err))
+		// The conversation changed meanwhile, or the disk is full: the first copy stays.
+		if reason := completeness.ErrExecutorsChanged; errors.Is(err, reason) {
+			err = reason
+		} else {
+			err = fmt.Errorf("the result was not saved: %w", err)
+		}
+		traj.Verification = transcript.WithExecutors(nil, err)
 	}
 	return nil
 }
