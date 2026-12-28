@@ -220,15 +220,19 @@ func privacySplitReplies(data []byte) [][]byte {
 	var replies [][]byte
 	walk := func(holder json.RawMessage) {
 		for _, step := range privacyItems(holder, "steps") {
-			for _, planner := range privacyFields(step, "plannerResponse") {
-				for _, item := range privacyItems(planner, "steps") {
-					// A value of the wrong type is skipped and the rest still decoded.
-					var one daemon.PlannerStep
-					_ = json.Unmarshal(item, &one)
-					response := daemon.PlannerResponse{Steps: []daemon.PlannerStep{one}}
-					if reply := response.ReplyText(); reply != "" {
-						replies = append(replies, []byte(reply))
-					}
+			// Decode the step as the reader does: a key spelled twice merges in written order.
+			// A value of the wrong type is skipped and the rest still decoded.
+			var decoded struct {
+				PlannerResponse *daemon.PlannerResponse `json:"plannerResponse"`
+			}
+			_ = json.Unmarshal(step, &decoded)
+			if decoded.PlannerResponse == nil {
+				continue
+			}
+			for _, one := range decoded.PlannerResponse.Steps {
+				response := daemon.PlannerResponse{Steps: []daemon.PlannerStep{one}}
+				if reply := response.ReplyText(); reply != "" {
+					replies = append(replies, []byte(reply))
 				}
 			}
 		}
@@ -421,11 +425,24 @@ func TestSplitMarkerRequiresSyntheticFlag(t *testing.T) {
 	}
 }
 
-func TestSplitReplyReadsKeysInWireOrder(t *testing.T) {
-	data := []byte(`{"steps":[{"plannerResponse":{"steps":[{"content":{"content":[{"text":{"text":"ok","Text":"API_KEY=FAKE_"}},{"text":{"text":"TEST_API_KEY_1234567890abcdef"}}]}}]}}]}`)
-	replies := privacySplitReplies(data)
-	if want := "API_KEY=FAKE_TEST_API_KEY_1234567890abcdef"; len(replies) != 1 || string(replies[0]) != want {
-		t.Errorf("replies = %q, want %q", replies, want)
+// The capture script's test reads the same table.
+func TestSplitReplyReadsKeysAsTheReader(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "reply_spellings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name, Want string
+		Step       json.RawMessage
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		replies := privacySplitReplies(fmt.Appendf(nil, `{"steps":[%s]}`, c.Step))
+		if len(replies) != 1 || string(replies[0]) != c.Want {
+			t.Errorf("%s: replies = %q, want %q", c.Name, replies, c.Want)
+		}
 	}
 }
 

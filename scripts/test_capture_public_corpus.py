@@ -623,6 +623,14 @@ class TestPrivacyGate(unittest.TestCase):
                 replies = [reply for _, reply in cpc._iter_split_replies({"steps": [step]})]
                 self.assertEqual(replies, [head + tail])
 
+    def test_joins_replies_as_the_reader_does(self) -> None:
+        # The Go test TestSplitReplyReadsKeysAsTheReader reads the same table.
+        table = Path(__file__).resolve().parent.parent / "internal/validation/testdata/reply_spellings.json"
+        for case in json.loads(table.read_text(encoding="utf-8")):
+            with self.subTest(case["name"]):
+                replies = [reply for _, reply in cpc._iter_split_replies({"steps": [case["step"]]})]
+                self.assertEqual(replies, [case["want"]])
+
     def test_finds_an_escaped_marker_and_reads_several_documents(self) -> None:
         cid = "10000000-0000-4000-8000-000000000001"
         pieces = [{"text": {"text": "API_KEY=FAKE_"}}, {"text": {"text": "TEST_API_KEY_1234567890abcdef"}}]

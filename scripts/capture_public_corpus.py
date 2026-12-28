@@ -899,14 +899,50 @@ def _fields(obj: Any, name: str) -> list[Any]:
     return [v for k, v in obj.items() if _is_key(k, name)] if isinstance(obj, dict) else []
 
 
-def _last(values: list[Any], kind: type) -> Any:
-    """The last value of this kind: the reader keeps it when a later spelling has none."""
-    return next((v for v in reversed(values) if isinstance(v, kind)), None)
-
-
 def _items(obj: Any, name: str) -> list[Any]:
     """The elements of every list that obj holds under name."""
     return [item for value in _fields(obj, name) if isinstance(value, list) for item in value]
+
+
+# The parts of daemon.PlannerResponse that make a reply: a dict is a struct, a list a slice.
+_TEXT = {"text": str}
+_PARTS = {"content": [{"text": _TEXT}]}
+_PLANNER = {"steps": [{"content": _PARTS, "modelOutput": _PARTS, "text": _TEXT}]}
+
+
+def _decode(shape: Any, old: Any, value: Any) -> Any:
+    """Decode value onto old as Go does when a later spelling of a key names the same field.
+
+    A struct merges, and null clears it. A list is (length, elements): a later one
+    merges into the elements an earlier one left, even past a shorter list between
+    them, while an empty list or null drops them. A value of the wrong type, and
+    a null string or element, changes nothing.
+    """
+    if shape is str:
+        return value if isinstance(value, str) else old
+    if value is None or (isinstance(shape, list) and value == []):
+        return None
+    if isinstance(shape, list):
+        if not isinstance(value, list):
+            return old
+        items = list(old[1]) if old else []
+        items += [None] * (len(value) - len(items))
+        for i, item in enumerate(value):
+            if item is not None:
+                items[i] = _decode(shape[0], items[i], item)
+        return len(value), items
+    if not isinstance(value, dict):
+        return old
+    out = dict(old or {})
+    for key, item in value.items():
+        for name, field in shape.items():
+            if _is_key(key, name):
+                out[name] = _decode(field, out.get(name), item)
+    return out
+
+
+def _elements(decoded: Any) -> list[Any]:
+    return [item or {} for item in decoded[1][: decoded[0]]] if decoded else []
 
 
 def _iter_split_replies(obj: Any):
@@ -923,15 +959,16 @@ def _iter_split_replies(obj: Any):
     for prefix, holders in (("$", [obj]), ("$.trajectory", _fields(obj, "trajectory"))):
         steps = [step for holder in holders for step in _items(holder, "steps")]
         for n, step in enumerate(steps):
-            replies = [r for planner in _fields(step, "plannerResponse") for r in _items(planner, "steps")]
-            for i, reply in enumerate(replies):
+            planner = None
+            for value in _fields(step, "plannerResponse"):
+                planner = _decode(_PLANNER, planner, value)
+            for i, reply in enumerate(_elements((planner or {}).get("steps"))):
                 holders = []
                 for name in ("content", "modelOutput"):
-                    contents = [v for block in _fields(reply, name) for v in _fields(block, "content")]
-                    holders += _last(contents, list) or []
+                    holders += _elements((reply.get(name) or {}).get("content"))
                 holders.append(reply)
-                texts = ([p for t in _fields(h, "text") for p in _fields(t, "text")] for h in holders)
-                pieces = [p for p in (_last(found, str) for found in texts) if p is not None]
+                texts = ((holder.get("text") or {}).get("text") for holder in holders)
+                pieces = [p for p in texts if p is not None]
                 if len(pieces) > 1:
                     yield f"{prefix}.steps[{n}].plannerResponse.steps[{i}]<joined>", "".join(pieces)
 
