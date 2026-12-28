@@ -895,13 +895,13 @@ def _iter_strings(obj: Any, path: str = "$"):
 
 
 def _fields(obj: Any, name: str) -> list[Any]:
-    """Every value of obj whose key spells name in any case, in the order of the spellings."""
-    return [obj[k] for k in sorted(obj) if _is_key(k, name)] if isinstance(obj, dict) else []
+    """Every value of obj whose key spells name in any case, in the order they are written."""
+    return [v for k, v in obj.items() if _is_key(k, name)] if isinstance(obj, dict) else []
 
 
-def _field(obj: Any, name: str) -> Any:
-    values = _fields(obj, name)
-    return values[-1] if values else None
+def _last(values: list[Any], kind: type) -> Any:
+    """The last value of this kind: the reader keeps it when a later spelling has none."""
+    return next((v for v in reversed(values) if isinstance(v, kind)), None)
 
 
 def _items(obj: Any, name: str) -> list[Any]:
@@ -925,13 +925,13 @@ def _iter_split_replies(obj: Any):
         for n, step in enumerate(steps):
             replies = [r for planner in _fields(step, "plannerResponse") for r in _items(planner, "steps")]
             for i, reply in enumerate(replies):
-                texts = []
+                holders = []
                 for name in ("content", "modelOutput"):
-                    items = _field(_field(reply, name), "content")
-                    if isinstance(items, list):
-                        texts += [_field(x, "text") for x in items]
-                texts.append(_field(reply, "text"))
-                pieces = [p for p in (_field(t, "text") for t in texts) if isinstance(p, str)]
+                    contents = [v for block in _fields(reply, name) for v in _fields(block, "content")]
+                    holders += _last(contents, list) or []
+                holders.append(reply)
+                texts = ([p for t in _fields(h, "text") for p in _fields(t, "text")] for h in holders)
+                pieces = [p for p in (_last(found, str) for found in texts) if p is not None]
                 if len(pieces) > 1:
                     yield f"{prefix}.steps[{n}].plannerResponse.steps[{i}]<joined>", "".join(pieces)
 

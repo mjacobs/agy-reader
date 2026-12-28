@@ -155,10 +155,12 @@ func privacyScanBytes(path string, data []byte, allowSyntheticSecrets bool) []st
 }
 
 // privacyFields returns the value of every key of v that spells name, in any
-// case as the reader matches keys, in the order of the spellings.
-func privacyFields(v any, name string) []any {
-	object, _ := v.(map[string]any)
-	var values []any
+// case as the reader matches keys, in the order of the spellings. Each value
+// keeps its bytes, so a key spelled two ways inside it keeps its written order.
+func privacyFields(v json.RawMessage, name string) []json.RawMessage {
+	var object map[string]json.RawMessage
+	_ = json.Unmarshal(v, &object)
+	var values []json.RawMessage
 	for _, key := range slices.Sorted(maps.Keys(object)) {
 		if strings.EqualFold(key, name) {
 			values = append(values, object[key])
@@ -168,10 +170,11 @@ func privacyFields(v any, name string) []any {
 }
 
 // privacyItems returns the elements of every list that v holds under name.
-func privacyItems(v any, name string) []any {
-	var items []any
+func privacyItems(v json.RawMessage, name string) []json.RawMessage {
+	var items []json.RawMessage
 	for _, value := range privacyFields(v, name) {
-		list, _ := value.([]any)
+		var list []json.RawMessage
+		_ = json.Unmarshal(value, &list)
 		items = append(items, list...)
 	}
 	return items
@@ -185,17 +188,13 @@ func privacyItems(v any, name string) []any {
 // (_iter_split_replies).
 func privacySplitReplies(data []byte) [][]byte {
 	var replies [][]byte
-	walk := func(holder any) {
+	walk := func(holder json.RawMessage) {
 		for _, step := range privacyItems(holder, "steps") {
 			for _, planner := range privacyFields(step, "plannerResponse") {
 				for _, item := range privacyItems(planner, "steps") {
-					raw, err := json.Marshal(item)
-					if err != nil {
-						continue
-					}
 					// A value of the wrong type is skipped and the rest still decoded.
 					var one daemon.PlannerStep
-					_ = json.Unmarshal(raw, &one)
+					_ = json.Unmarshal(item, &one)
 					response := daemon.PlannerResponse{Steps: []daemon.PlannerStep{one}}
 					if reply := response.ReplyText(); reply != "" {
 						replies = append(replies, []byte(reply))
@@ -206,7 +205,7 @@ func privacySplitReplies(data []byte) [][]byte {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	for {
-		var v any
+		var v json.RawMessage
 		if decoder.Decode(&v) != nil {
 			return replies
 		}
@@ -389,6 +388,14 @@ func TestSplitMarkerRequiresSyntheticFlag(t *testing.T) {
 				t.Errorf("findings for the unflagged case = %v", findings)
 			}
 		})
+	}
+}
+
+func TestSplitReplyReadsKeysInWireOrder(t *testing.T) {
+	data := []byte(`{"steps":[{"plannerResponse":{"steps":[{"content":{"content":[{"text":{"text":"ok","Text":"API_KEY=FAKE_"}},{"text":{"text":"TEST_API_KEY_1234567890abcdef"}}]}}]}}]}`)
+	replies := privacySplitReplies(data)
+	if want := "API_KEY=FAKE_TEST_API_KEY_1234567890abcdef"; len(replies) != 1 || string(replies[0]) != want {
+		t.Errorf("replies = %q, want %q", replies, want)
 	}
 }
 

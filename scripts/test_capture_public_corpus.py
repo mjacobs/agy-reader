@@ -608,6 +608,21 @@ class TestPrivacyGate(unittest.TestCase):
         both = {"Steps": reply("t", "steps", "plannerResponse", "content", "text")["t"]["steps"], "steps": []}
         self.assertTrue(cpc.check_privacy_json(both))
 
+    def test_reads_two_spellings_of_a_reply_key_in_wire_order(self) -> None:
+        head, tail = "API_KEY=FAKE_", "TEST_API_KEY_1234567890abcdef"
+        rest = {"text": {"text": tail}}
+        layouts = {
+            "string": [{"text": {"text": "ok", "Text": head}}, rest],
+            "object": [{"text": {"text": "ok"}, "Text": {"text": head}}, rest],
+            "kept": [{"text": {"text": head}, "Text": {}}, rest],
+            "null": [{"text": {"text": head, "Text": None}}, rest],
+        }
+        for name, pieces in layouts.items():
+            with self.subTest(name):
+                step = {"plannerResponse": {"steps": [{"content": {"content": pieces}}]}}
+                replies = [reply for _, reply in cpc._iter_split_replies({"steps": [step]})]
+                self.assertEqual(replies, [head + tail])
+
     def test_finds_values_on_a_later_line_of_serialized_json(self) -> None:
         token = "ghp_" + "ABCDEFGHIJKLMNOP"
         arguments = json.dumps({"Content": "first line\n" + token})
