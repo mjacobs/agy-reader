@@ -951,6 +951,14 @@ func sameOrEmptyCascadeID(current, fresh []byte) bool {
 func (s sidecarTarget) liveSourceCheck(path string, t *daemon.Trajectory) func() error {
 	before, statErr := storepath.Identity(path)
 	previous, prevErr := s.lstat()
+	sameSidecar := func() bool {
+		current, err := s.lstat()
+		if errors.Is(prevErr, fs.ErrNotExist) && errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+		return prevErr == nil && err == nil && previous.Mode().IsRegular() &&
+			os.SameFile(previous, current) && previous.Size() == current.Size() && previous.ModTime().Equal(current.ModTime())
+	}
 	return func() error {
 		if statErr != nil {
 			return fmt.Errorf("stat live conversation: %w", statErr)
@@ -963,6 +971,10 @@ func (s sidecarTarget) liveSourceCheck(path string, t *daemon.Trajectory) func()
 			if !os.SameFile(before, now) {
 				return errors.New("cache: live conversation replaced before publication")
 			}
+			// A manual sync may have added an executor check since watch read the sidecar.
+			if t.Verification != nil && t.Verification.OmittedExecutors > 0 && !sameSidecar() {
+				return errors.New("cache: sidecar changed before publication")
+			}
 			return nil
 		}
 		if !errors.Is(err, fs.ErrNotExist) || !sourceNotExist(s, path) {
@@ -972,10 +984,7 @@ func (s sidecarTarget) liveSourceCheck(path string, t *daemon.Trajectory) func()
 		// The live read succeeded, but the database moved during staging.
 		// A pre-existing export can be updated only if it is still ours to
 		// replace. Never clobber a manual sync that won the directory lock.
-		current, err := s.lstat()
-		bothAbsent := errors.Is(prevErr, fs.ErrNotExist) && errors.Is(err, fs.ErrNotExist)
-		if !bothAbsent && (prevErr != nil || err != nil || !previous.Mode().IsRegular() ||
-			!os.SameFile(previous, current) || previous.Size() != current.Size() || !previous.ModTime().Equal(current.ModTime())) {
+		if !sameSidecar() {
 			return errRefuseSnapshotOverwrite
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

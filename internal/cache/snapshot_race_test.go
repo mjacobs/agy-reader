@@ -374,3 +374,33 @@ func TestReplaceVerifiedArchiveAfterLiveCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestWatchKeepsExecutorCheckPublishedDuringStaging(t *testing.T) {
+	for _, previous := range []bool{false, true} {
+		t.Run(fmt.Sprintf("previous=%v", previous), func(t *testing.T) {
+			dir := t.TempDir()
+			source := filepath.Join(dir, "sample.db")
+			if err := os.WriteFile(source, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			dst := sidecarTarget{path: filepath.Join(dir, "sample.trajectory.json")}
+			transcript := []byte(`{"agyReader":{"completeness":{"omittedExecutors":2}}}`)
+			if previous {
+				if err := os.WriteFile(dst.path, transcript, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check := dst.liveSourceCheck(source, &daemon.Trajectory{Verification: &completeness.Attestation{OmittedExecutors: 2}})
+			checked := []byte(`{"agyReader":{"completeness":{"representation":"verified-transcript-executors-v1"}}}`)
+			if _, _, err := dst.writeAtomicWithStamp(checked, time.Now(), dst.chtimes); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := dst.writeAtomicChecked(transcript, time.Now(), dst.chtimes, check); err == nil {
+				t.Fatal("watch published over the completed executor check")
+			}
+			if got, err := dst.readFile(); err != nil || !bytes.Equal(got, checked) {
+				t.Fatalf("manual check after watch: %s, %v", got, err)
+			}
+		})
+	}
+}
