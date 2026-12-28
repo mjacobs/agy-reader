@@ -1,6 +1,7 @@
 # Windows (experimental, amd64)
 
-From this fork in PowerShell, with Go 1.25+ and Git on PATH:
+Build the CLI and MCP server from a Git checkout on Windows x86-64. Open
+PowerShell at the repository root with Go 1.25+ and Git on `PATH`.
 
 ```powershell
 .\scripts\build-windows.ps1 -Plain
@@ -30,7 +31,14 @@ Offline export recognizes saved drive-letter file reads and edits, including a c
 
 ## Windows CI and local checks
 
-The `Windows (amd64, selected Go tests)` job in `ci.yml` runs on Windows Server 2025 for pull requests, pushes to `main` and manual CI runs. Reproduce it from the repository root in PowerShell 7 with the Go bin directory on `PATH`:
+The [Windows (experimental) workflow](../.github/workflows/windows.yml) runs on
+Windows Server 2025 for pull requests and pushes to `main`. You can also run it
+manually from GitHub Actions. It reports results separately so a Windows failure
+doesn't block Linux or macOS releases.
+
+To run the same checks locally, use PowerShell 7 at the repository root. Put
+Go's bin directory on `PATH` and use an account that can create both file and
+directory symlinks.
 
 ```powershell
 $env:CGO_ENABLED = '0'
@@ -40,4 +48,8 @@ go install github.com/tc-hib/go-winres@v0.3.3
 .\scripts\test-windows.ps1
 ```
 
-The job builds both resource-bearing executables and runs `--version`. It runs six packages in full (`privatefs`, `cache`, `discovery`, `vcache`, `mcp`, `render`), then selected CLI, archive, stdio and watcher tests. Required tests must pass, not just match a filter or skip. Use an account permitted to create directory symlinks. This is not a full Windows suite, a live daemon check or a Windows release job.
+The job builds both executables with their Windows resources and runs
+`--version` on each. It runs all Windows tests in six packages (`privatefs`,
+`cache`, `discovery`, `vcache`, `mcp`, `render`), then selected CLI, archive,
+stdio and watcher tests. The job fails if a required test is missing or
+skipped. It uses a mock daemon and publishes no release archives.

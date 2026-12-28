@@ -31,12 +31,14 @@ try {
         './internal/privatefs', './internal/cache', './internal/discovery',
         './internal/vcache', './internal/mcp', './internal/render'
     ) -Required @(
+        'TestFingerprintWithInProcessReuseOnly',
         'TestPrivateCreation', 'TestPrivateRepair', 'TestWindowsSensitivePaths',
         'TestChangeTimeUsesUnixNanoseconds', 'TestReplaceVerifiedArchiveAfterLiveCheck',
         'TestReplaceVerifiedSnapshotDoesNotClobberConcurrentManualWrite'
     )
 
     $required = @(
+        'TestHistoryOfflineDrivePaths',
         'TestOfflineTerminalExitCode', 'TestOfflineTerminalCommandAndCwd',
         'TestOfflineDriveFiles', 'TestOfflineDriveFailedFiles', 'TestOfflineDriveMCP', 'TestOfflineDriveCanceled',
         'TestCLIHealthyRootCannotHideUnknownSQLiteCoverage', 'TestExportOfflineStandalone',
