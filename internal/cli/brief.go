@@ -14,7 +14,11 @@ import (
 
 // RunBrief reports recorded work without contacting a daemon or a model.
 func RunBrief(ctx context.Context, argv []string, stdout, stderr io.Writer) error {
-	err := runBrief(ctx, argv, stdout, redactedWriter{stderr})
+	return maskedError(runBrief(ctx, argv, stdout, redactedWriter{stderr}))
+}
+
+// maskedError keeps err itself, for errors.Is, unless its text needs masking.
+func maskedError(err error) error {
 	if err != nil {
 		if masked := mcp.Redact(err.Error()); masked != err.Error() {
 			return errors.New(masked)

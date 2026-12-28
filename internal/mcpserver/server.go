@@ -31,6 +31,9 @@ func NewServer(store *mcp.Store, version string) *sdk.Server {
 	addTool(server, "get_tool_calls", "List a session's tool calls",
 		"List the tool calls an Antigravity session made, in order, with arguments, status and error. Set include_results for their output.",
 		store.GetToolCalls)
+	addTool(server, "get_handoff", "Summarize a session for another agent",
+		"Return a bounded Markdown handoff of one session: the requests, where the work stands, what the agent said, recorded edits and check results, and what was left out. Writes no file. Masking can miss secrets, so the user should review the text before sharing it.",
+		store.GetHandoff)
 	return server
 }
 

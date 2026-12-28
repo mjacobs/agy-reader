@@ -21,6 +21,9 @@
 - `agy-reader brief latest` summarizes a saved conversation offline. It shows
   recorded check results, flags later edits and gives a command to open each
   step. See [Session brief](docs/offline-export.md#session-brief).
+- `agy-reader handoff latest --out handoff.md` writes a short, masked Markdown
+  summary of a conversation for another agent. The MCP server returns the same
+  text from `get_handoff`. See [Hand a session to another agent](docs/handoff.md).
 - `agy-reader history FILE` traces a recorded file change back to the request,
   shows the diff and the commands that followed, and separates the agent's
   claims from recorded exit codes. Each entry opens offline with `show --around`.
