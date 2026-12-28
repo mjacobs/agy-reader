@@ -87,8 +87,8 @@ func TestCompareSamples(t *testing.T) {
 	if again, _, err := compare(shSample, cmpOther, "--root", root); err != nil || again != out {
 		t.Errorf("the output changed: %v\n%s", err, again)
 	}
-	if !maps.Equal(before, testfixture.SnapshotTree(t, root)) {
-		t.Error("compare changed the store")
+	if after := testfixture.SnapshotTree(t, root); !maps.Equal(before, after) {
+		t.Errorf("compare changed the store:\nbefore %v\nafter  %v", before, after)
 	}
 }
 

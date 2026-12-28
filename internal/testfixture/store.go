@@ -124,7 +124,9 @@ func SnapshotTree(t testing.TB, root string) map[string]FileDigest {
 		if rel == "." {
 			return nil
 		}
-		info, err := d.Info()
+		// Not d.Info: on Windows it gives the folder's copy of the size and time,
+		// which can be out of date until somebody opens the file.
+		info, err := os.Lstat(p)
 		if err != nil {
 			return err
 		}
