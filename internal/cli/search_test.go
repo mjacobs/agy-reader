@@ -11,8 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -59,11 +59,10 @@ func searchJSON(t *testing.T, args ...string) searchResultJSON {
 // real dispatch without relying on an installed agy-reader.
 func openSearchMatch(t *testing.T, command string) string {
 	t.Helper()
-	raw, err := exec.Command("sh", "-c", "set -- "+command+`; printf '%s\000' "$@"`).Output()
+	args, err := parseCommand(t, command)
 	if err != nil {
 		t.Fatalf("parse %q: %v", command, err)
 	}
-	args := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
 	if len(args) < 3 || args[0] != "agy-reader" || args[1] != "show" {
 		t.Fatalf("want a show command, got %q", args)
 	}
@@ -245,9 +244,10 @@ func TestSearchOfflineReadOnlyAndMasked(t *testing.T) {
 	saveAt(t, filepath.Join(dir, token+".trajectory.json"), raw, 1)
 	saveDatabase(t, filepath.Join(dir, exHealth+".db"), raw, 2)
 	scratch := t.TempDir()
-	for _, name := range []string{"HOME", "TMPDIR", "XDG_CACHE_HOME"} {
+	for _, name := range []string{"HOME", "TMPDIR", "XDG_CACHE_HOME", "USERPROFILE", "TMP", "TEMP", "LOCALAPPDATA"} {
 		t.Setenv(name, scratch)
 	}
+	setDay(t, dir, 1)
 	before := testfixture.SnapshotTree(t, root)
 	for _, format := range []string{"--format=json", "--format=text"} {
 		miss, missMsg, err := search("no-such-word", format)
@@ -337,6 +337,20 @@ func TestSearchTerminalSafePaths(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "store\n\x1b[31m")
 	if _, _, err := search("--root", root, "word"); err == nil || strings.ContainsAny(err.Error(), "\n\x1b") {
 		t.Errorf("missing root with terminal controls: %q", err)
+	}
+	if runtime.GOOS == "windows" {
+		// NTFS cannot create these names via Win32. Render the same hit directly.
+		hit := mcp.SearchHit{Root: root, Matches: []mcp.Match{{Step: 1}}}
+		hit.ID = exHealth
+		h := describeSearchHit(hit)
+		var out bytes.Buffer
+		if err := (searchPage{Sessions: []searchSession{h}}).writeText(&out, 0); err != nil {
+			t.Fatal(err)
+		}
+		lacks(t, "terminal controls", out.String(), "\x1b", "store\n")
+		contains(t, "open", out.String(), h.Matches[0].Open)
+		checkShowArgs(t, h.Matches[0].Open, root, exHealth)
+		return
 	}
 	writeFileT(t, filepath.Join(root, "conversations", exHealth+".trajectory.json"), exportSession(exHealth, "alpha", "word", ""))
 	out, msg, err := search("--root", root, "word")

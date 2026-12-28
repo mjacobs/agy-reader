@@ -15,7 +15,7 @@ func TestResolveRootsExplicitWinInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveRoots: %v", err)
 	}
-	if len(got) != 2 || got[0] != "/a/cli-root" || got[1] != "/b/ide-root" {
+	if len(got) != 2 || got[0] != filepath.FromSlash("/a/cli-root") || got[1] != filepath.FromSlash("/b/ide-root") {
 		t.Fatalf("explicit roots should pass through in order, got %v", got)
 	}
 }
@@ -27,7 +27,7 @@ func TestResolveRootsDedupesExplicitDuplicates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveRoots: %v", err)
 	}
-	if len(got) != 2 || got[0] != "/a/root" || got[1] != "/b/root" {
+	if len(got) != 2 || got[0] != filepath.FromSlash("/a/root") || got[1] != filepath.FromSlash("/b/root") {
 		t.Fatalf("duplicate roots should collapse, got %v", got)
 	}
 }

@@ -1,15 +1,14 @@
-# Run the same bounded Windows gate locally and on GitHub Actions.
-#Requires -Version 7.0
+# Run the full Go suite locally and on GitHub Actions.
+#Requires -Version 7.3
 $ErrorActionPreference = 'Stop'
-if (!$IsWindows) { throw 'Run on Windows with PowerShell 7' }
+if (!$IsWindows) { throw 'Run on Windows with PowerShell 7.3 or later' }
 
-function Invoke-GoTests([string[]]$Packages, [string[]]$Required, [string]$Filter) {
+function Invoke-GoTests([string[]]$Required) {
     $flags = @('-json', '-count=1', '-timeout=10m')
-    if ($Filter) { $flags += @('-run', $Filter) }
     $passed = @{}
     $count = 0
     $skipped = 0
-    go test @flags @Packages | ForEach-Object {
+    go test @flags ./... | ForEach-Object {
         $event = ConvertFrom-Json -InputObject $_
         if ($event.Output) { Write-Host -NoNewline $event.Output }
         if ($event.Test -and $event.Test -notlike '*/*') {
@@ -17,9 +16,9 @@ function Invoke-GoTests([string[]]$Packages, [string[]]$Required, [string]$Filte
             if ($event.Action -eq 'skip') { $skipped++ }
         }
     }
-    if ($LASTEXITCODE) { throw "go test failed ($LASTEXITCODE): $Packages" }
+    if ($LASTEXITCODE) { throw "go test failed ($LASTEXITCODE)" }
     Write-Host "Top-level tests: $count passed, $skipped skipped"
-    # Go returns success for an empty -run or a skipped test. Neither proves coverage.
+    # Go can return success even when a required test is missing or skipped.
     foreach ($test in $Required) {
         if (!$passed.ContainsKey($test)) { throw "Required Windows test did not pass: $test" }
     }
@@ -27,17 +26,11 @@ function Invoke-GoTests([string[]]$Packages, [string[]]$Required, [string]$Filte
 
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
-    Invoke-GoTests -Packages @(
-        './internal/privatefs', './internal/cache', './internal/discovery',
-        './internal/vcache', './internal/mcp', './internal/render'
-    ) -Required @(
+    Invoke-GoTests -Required @(
         'TestFingerprintWithInProcessReuseOnly',
         'TestPrivateCreation', 'TestPrivateRepair', 'TestWindowsSensitivePaths',
         'TestChangeTimeUsesUnixNanoseconds', 'TestReplaceVerifiedArchiveAfterLiveCheck',
-        'TestReplaceVerifiedSnapshotDoesNotClobberConcurrentManualWrite'
-    )
-
-    $required = @(
+        'TestReplaceVerifiedSnapshotDoesNotClobberConcurrentManualWrite',
         'TestHistoryOfflineDrivePaths',
         'TestOfflineTerminalExitCode', 'TestOfflineTerminalCommandAndCwd',
         'TestOfflineDriveFiles', 'TestOfflineDriveFailedFiles', 'TestOfflineDriveMCP', 'TestOfflineDriveCanceled',
@@ -49,12 +42,46 @@ try {
         'TestMCPSessionStdioRedactionAndImmutability', 'TestBackupConversationIncludesCommittedWAL',
         'TestRunLoopWaitsForOtherProcessAndTakesOverAfterCrash', 'TestWatchTickDaemonDown',
         'TestRunLoopSyncsIDEStoreReachedThroughCLISymlink', 'TestPollThatSyncsKeepsWatchRunning',
-        'TestDeferredCheckKeepsStaleCopyWait'
+        'TestDeferredCheckKeepsStaleCopyWait',
+        'TestHistorySample', 'TestFetchByIDRejectsWrongConversationFromSymlinkedWAL',
+        'TestShellWord', 'TestMaskedShowRoot', 'TestWatchMovedWALImage',
+        'TestWatchDropsFetchWhenItsLinkLeadsElsewhere',
+        'TestWatchReleasesStoreItsOtherNameLeft',
+        'TestWatchWaitsForOwnerOfStoreItsLinkNowLeadsTo',
+        'TestBriefControlCharactersInNames',
+        'TestCLIDoctorHealthAndVersionSkew',
+        'TestCollectSidecarsTreatsDirectoryMetacharactersLiterally',
+        'TestDoctorReportsProvidersDirThatCannotBeSearched',
+        'TestListWarnsWhenProvidersDirCannotBeSearched',
+        'TestResolveRootsDedupesExplicitDuplicates',
+        'TestResolveRootsExplicitWinInOrder',
+        'TestRunFetchRefusesWhenTheUnreadableDatabaseMayBeTheSourceBesideReadablePB',
+        'TestRunUsageFailsWhenProvidersDirHidesOnlyStore',
+        'TestRunUsageReadsTheFolderTheRootOpens',
+        'TestSearchAcrossStores',
+        'TestSearchCommandEvidence',
+        'TestSearchLiteralIDs',
+        'TestSearchMasksStoreNamesAndReportsListingFailures',
+        'TestSearchOfflineReadOnlyAndMasked',
+        'TestSearchSampleAndOpenEachStep',
+        'TestSearchTerminalSafePaths',
+        'TestShowIsOfflineReadOnlyAndMasked',
+        'TestShowNeverWritesToAStore',
+        'TestEvidenceCacheBoundedLRUEviction',
+        'TestEvidenceCacheEvictsAfterSelfStamp',
+        'TestEvidenceCacheNeverCachesCorruptAndEvictsOnCorruption',
+        'TestEvidenceCacheReusesSettledFilesAndSupportsRoot',
+        'TestEvidenceCacheSkipsRecentMtimeAndCtimeAndClockRegression',
+        'TestRepairExistingCycleAndUnsupportedStamp',
+        'TestScanRootsFailsOnlyWhenNothingWasRead',
+        'TestScanRootsFailsWhenNoSidecarOpens',
+        'TestScanRootsFailsWhenNoStoreIsReadable',
+        'TestScanRootsSkipsUnreadableStoreWhenAsked',
+        'TestRefusalMemoPrunesMissingSources',
+        'TestRunLoopDefaultRootsSkipsCircularSymlinkT3Store',
+        'TestRunLoopRetargetedAliasDeleteEdgeCases',
+        'TestWatchCaptureRefusalRefusesSwappedConversationsLink'
     )
-    $filter = '^(' + ($required -join '|') + ')$|^Test(FetchByID|History)'
-    Invoke-GoTests -Packages @(
-        '.', './internal/cli', './internal/completeness', './internal/validation', './internal/watcher'
-    ) -Filter $filter -Required ($required + 'TestHistorySample' + 'TestFetchByIDRejectsWrongConversationFromSymlinkedWAL')
 } finally {
     Pop-Location
 }

@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   windows:
-    name: Windows (amd64, selected Go tests)
+    name: Windows (amd64, Go tests)
     runs-on: windows-2025
     timeout-minutes: 30
     env:
@@ -39,6 +39,5 @@ jobs:
       - name: Build and start native CLI and MCP binaries
         run: ./scripts/build-windows.ps1
 
-      # The full suite still includes Unix-only filesystem and shell assumptions.
-      - name: Windows packages and selected integration tests
+      - name: Run the full Go suite on Windows
         run: ./scripts/test-windows.ps1
