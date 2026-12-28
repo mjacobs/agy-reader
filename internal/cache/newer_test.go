@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mjacobs/agy-reader/internal/testperm"
 	"time"
 
 	"github.com/mjacobs/agy-reader/internal/cache"
@@ -66,8 +68,10 @@ func TestCaptureKeepsVerifiedSidecarAndSavesNewerBesideIt(t *testing.T) {
 			t.Fatalf("newer transcript lacks step %s: %s", last, got)
 		}
 	}
-	if info, err := os.Stat(newer); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatal(info, err)
+	if info, err := os.Stat(newer); err != nil {
+		t.Fatal(err)
+	} else {
+		testperm.Check(t, newer, info, true)
 	}
 
 	// An unverified reply equal to the sidecar can be an older copy, so only a

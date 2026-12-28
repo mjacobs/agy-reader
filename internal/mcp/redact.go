@@ -402,6 +402,11 @@ func redactText(s string) string {
 }
 
 // redact applies every pattern to the text in the form it has now.
+func isSecretPath(s string) bool {
+	// Session paths and commands can come from a different OS than the reader.
+	return secretFileRe.MatchString(strings.ReplaceAll(s, `\`, "/"))
+}
+
 func (p *passage) redact() {
 	if strings.Contains(p.text, "PRIVATE KEY") {
 		p.hide(privateKeyRe, redacted, 0)
@@ -957,7 +962,7 @@ func revealingCommand(command string) bool {
 // namesSecretFile reports a command that names a secrets file. JavaScript's
 // process.env is spelled like a dotenv file.
 func namesSecretFile(command string) bool {
-	return secretFileRe.MatchString(strings.NewReplacer("process.env", "", "meta.env", "").Replace(command))
+	return isSecretPath(strings.NewReplacer("process.env", "", "meta.env", "").Replace(command))
 }
 
 // inAnyForm reports text that matches as written or once its percent escapes are
@@ -1178,7 +1183,7 @@ func revealingField(key string, v any) bool {
 		for name, child := range t {
 			if k == "workspaceuristorelativepaths" {
 				// A secrets path can span both the workspace and the file.
-				if rel, ok := child.(string); ok && inAnyForm(filepath.Join(name, rel), secretFileRe.MatchString) {
+				if rel, ok := child.(string); ok && inAnyForm(filepath.Join(name, rel), isSecretPath) {
 					return true
 				}
 			}
@@ -1211,7 +1216,7 @@ func revealingField(key string, v any) bool {
 		case isCommand:
 			return revealingCommand(t)
 		case strings.Contains(k, "path"), strings.Contains(k, "file"), strings.Contains(k, "uri"), strings.Contains(k, "directory"):
-			return inAnyForm(t, secretFileRe.MatchString)
+			return inAnyForm(t, isSecretPath)
 		}
 	}
 	return false

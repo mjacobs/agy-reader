@@ -35,6 +35,12 @@ var sourceTables = []struct {
 	{"battle_mode_infos", []string{"idx", "data"}},
 }
 
+// SQLiteSourceURI builds the file URI shared by snapshot, backup and recheck
+// connections. Callers supply an absolute path and set their own query flags.
+func SQLiteSourceURI(path string) url.URL {
+	return sqliteSourceURI(path, runtime.GOOS)
+}
+
 // sqliteSourceURI receives an absolute filesystem path. Windows drive paths
 // need a leading slash; otherwise URL.String puts the drive in the authority.
 // Keep UNC paths in the path component too, with an empty URI authority.

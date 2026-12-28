@@ -13,6 +13,7 @@ import (
 
 	"github.com/mjacobs/agy-reader/internal/completeness"
 	"github.com/mjacobs/agy-reader/internal/discovery"
+	"github.com/mjacobs/agy-reader/internal/storepath"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
 )
 
@@ -182,7 +183,10 @@ func TestCheckMovedArchiveCleanAndWAL(t *testing.T) {
 				t.Fatalf("VerifyResponses: state=%s reason=%q", res.State, res.Reason)
 			}
 
-			origInfo, err := os.Stat(live)
+			if mode == "wal" {
+				testfixture.FreezeForMove(t, db, live)
+			}
+			origInfo, err := storepath.Identity(live)
 			if err != nil {
 				t.Fatal(err)
 			}

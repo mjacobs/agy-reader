@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mjacobs/agy-reader/internal/storepath"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
 )
 
@@ -30,7 +31,8 @@ func TestMovedArchiveLogFollowsDatabase(t *testing.T) {
 			if result.State != Verified {
 				t.Fatal(result)
 			}
-			info, err := os.Stat(live)
+			testfixture.FreezeForMove(t, db, live)
+			info, err := storepath.Identity(live)
 			if err != nil {
 				t.Fatal(err)
 			}

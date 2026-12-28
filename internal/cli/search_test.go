@@ -11,8 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -55,25 +55,6 @@ func searchJSON(t *testing.T, args ...string) searchResultJSON {
 	return page
 }
 
-// Let the shell parse the printed command, then pass its arguments to the
-// real dispatch without relying on an installed agy-reader.
-func openSearchMatch(t *testing.T, command string) string {
-	t.Helper()
-	raw, err := exec.Command("sh", "-c", "set -- "+command+`; printf '%s\000' "$@"`).Output()
-	if err != nil {
-		t.Fatalf("parse %q: %v", command, err)
-	}
-	args := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
-	if len(args) < 3 || args[0] != "agy-reader" || args[1] != "show" {
-		t.Fatalf("want a show command, got %q", args)
-	}
-	var out, msg bytes.Buffer
-	if err := Run(args[1:], &out, &msg); err != nil {
-		t.Fatalf("%s: %v\n%s", command, err, &msg)
-	}
-	return out.String()
-}
-
 func TestSearchSampleAndOpenEachStep(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "store's $backup")
 	sample, err := os.ReadFile("../render/testdata/readme_sample.trajectory.json")
@@ -106,7 +87,7 @@ func TestSearchSampleAndOpenEachStep(t *testing.T) {
 			}
 			contains(t, "text", out, strings.TrimPrefix(m.Snippet, "## "), m.Open)
 			lacks(t, "text", out, fmt.Sprintf("Step %d: ## Step", m.Step))
-			context := openSearchMatch(t, m.Open)
+			context := openShowCommand(t, m.Open)
 			contains(t, "show", context, fmt.Sprintf("## Step %d: %s", m.Step, m.Type),
 				fmt.Sprintf("Steps: %d to %d of 5", max(1, m.Step-2), min(5, m.Step+2)), "- Store: "+root)
 		}
@@ -154,7 +135,7 @@ func TestSearchAcrossStores(t *testing.T) {
 			if h.Store != want {
 				t.Errorf("store for %s = %q, want %q", h.ID, h.Store, want)
 			}
-			contains(t, "open", openSearchMatch(t, h.Matches[0].Open), "- Store: "+want, h.Title)
+			contains(t, "open", openShowCommand(t, h.Matches[0].Open), "- Store: "+want, h.Title)
 		}
 		if !slices.Equal(ids, tc.ids) || page.NextOffset != tc.next || len(page.Warnings) != 0 {
 			t.Errorf("%v: got %+v, want %v, next %d", tc.args, page, tc.ids, tc.next)
@@ -245,9 +226,10 @@ func TestSearchOfflineReadOnlyAndMasked(t *testing.T) {
 	saveAt(t, filepath.Join(dir, token+".trajectory.json"), raw, 1)
 	saveDatabase(t, filepath.Join(dir, exHealth+".db"), raw, 2)
 	scratch := t.TempDir()
-	for _, name := range []string{"HOME", "TMPDIR", "XDG_CACHE_HOME"} {
+	for _, name := range []string{"HOME", "TMPDIR", "XDG_CACHE_HOME", "USERPROFILE", "TMP", "TEMP", "LOCALAPPDATA"} {
 		t.Setenv(name, scratch)
 	}
+	setDay(t, dir, 1)
 	before := testfixture.SnapshotTree(t, root)
 	for _, format := range []string{"--format=json", "--format=text"} {
 		miss, missMsg, err := search("no-such-word", format)
@@ -285,7 +267,7 @@ func TestSearchMasksStoreNamesAndReportsListingFailures(t *testing.T) {
 	h := page.Sessions[0]
 	contains(t, "masked store", h.Store, "[REDACTED]")
 	lacks(t, "masked result", fmt.Sprint(h), token[4:20])
-	contains(t, "open", openSearchMatch(t, h.Matches[0].Open), "beacon")
+	contains(t, "open", openShowCommand(t, h.Matches[0].Open), "beacon")
 
 	name := token + ".db"
 	if err := os.Symlink(name, filepath.Join(dir, name)); err != nil {
@@ -327,7 +309,7 @@ func TestSearchLiteralIDs(t *testing.T) {
 	}
 	for _, h := range page.Sessions {
 		t.Run(h.ID, func(t *testing.T) {
-			out := openSearchMatch(t, h.Matches[0].Open)
+			out := openShowCommand(t, h.Matches[0].Open)
 			contains(t, "context", out, "# Antigravity session "+h.ID+"\n", "match "+h.ID)
 		})
 	}
@@ -338,13 +320,27 @@ func TestSearchTerminalSafePaths(t *testing.T) {
 	if _, _, err := search("--root", root, "word"); err == nil || strings.ContainsAny(err.Error(), "\n\x1b") {
 		t.Errorf("missing root with terminal controls: %q", err)
 	}
+	if runtime.GOOS == "windows" {
+		// NTFS cannot create these names via Win32. Render the same hit directly.
+		hit := mcp.SearchHit{Root: root, Matches: []mcp.Match{{Step: 1}}}
+		hit.ID = exHealth
+		h := describeSearchHit(hit)
+		var out bytes.Buffer
+		if err := (searchPage{Sessions: []searchSession{h}}).writeText(&out, 0); err != nil {
+			t.Fatal(err)
+		}
+		lacks(t, "terminal controls", out.String(), "\x1b", "store\n")
+		contains(t, "open", out.String(), h.Matches[0].Open)
+		checkShowArgs(t, h.Matches[0].Open, root, exHealth)
+		return
+	}
 	writeFileT(t, filepath.Join(root, "conversations", exHealth+".trajectory.json"), exportSession(exHealth, "alpha", "word", ""))
 	out, msg, err := search("--root", root, "word")
 	if err != nil || strings.Contains(out+msg, "\x1b") || !strings.Contains(out, `\0012\0033[31m')" -- `) {
 		t.Fatalf("unsafe text: %q %q %v", out, msg, err)
 	}
 	page := searchJSON(t, "--root", root, "word")
-	contains(t, "open", openSearchMatch(t, page.Sessions[0].Matches[0].Open), "word")
+	contains(t, "open", openShowCommand(t, page.Sessions[0].Matches[0].Open), "word")
 }
 
 func TestSearchFiltersCannotConfirmHiddenValues(t *testing.T) {
@@ -434,7 +430,7 @@ func TestSearchCommandEvidence(t *testing.T) {
 	contains(t, "proposal", proposal.Snippet, "Proposed", "planned")
 	lacks(t, "proposal", proposal.Snippet, "Command Execution")
 	contains(t, "actual", actual.Snippet, "actual", "Exit Code:** `unknown`")
-	contains(t, "context", openSearchMatch(t, proposal.Open), "Proposed", "planned")
+	contains(t, "context", openShowCommand(t, proposal.Open), "Proposed", "planned")
 }
 
 func TestSearchEscapesAndLongQueries(t *testing.T) {

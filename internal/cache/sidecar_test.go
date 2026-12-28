@@ -8,8 +8,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/mjacobs/agy-reader/internal/privatefs"
+	"github.com/mjacobs/agy-reader/internal/testperm"
 	"time"
 
 	"github.com/mjacobs/agy-reader/internal/cache"
@@ -188,9 +192,7 @@ func TestWriteRestrictsExistingSidecarEvenWhenBytesMatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Fatalf("mode = %o, want 600", got)
-	}
+	testperm.Check(t, path, info, true)
 }
 
 func TestWriteAdvancesMtimeWhenContentMatches(t *testing.T) {
@@ -258,9 +260,7 @@ func TestStampParentCascadeIDPreservesReaderFieldsAndIsIdempotent(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Errorf("mode = %o, want 600", got)
-	}
+	testperm.Check(t, path, info, true)
 	mtime := info.ModTime()
 
 	// Give a rewrite enough time to produce an observably different mtime.
@@ -292,7 +292,15 @@ func TestStampParentCascadeIDTreatsUUIDCaseAsEquivalent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "child.trajectory.json")
 	const upper = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
 	original := []byte(`{"cascadeId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","agyReader":{"parentCascadeId":"` + upper + `"},"steps":[]}`)
-	if err := os.WriteFile(path, original, 0o600); err != nil {
+	// Start private on both Windows and Unix so a permission repair is not a stamp.
+	f, err := privatefs.Create(nil, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.Write(original); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.Close(); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(path)
@@ -358,9 +366,7 @@ func TestClearParentCascadeIDPreservesPayloadAndReaderSiblings(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if info.Mode().Perm() != 0o600 {
-				t.Fatal("sidecar is not owner-only")
-			}
+			testperm.Check(t, path, info, true)
 			changed, err = cache.ClearParentCascadeID(path)
 			if err != nil || changed {
 				t.Fatalf("second clear: %v, %v", changed, err)
@@ -455,8 +461,8 @@ func TestWriteVerifiedDoesNotRewindMtimeForPermissionOnlyRepair(t *testing.T) {
 	}
 	if info, err := os.Stat(path); err != nil {
 		t.Fatal(err)
-	} else if info.Mode().Perm() != 0o644 {
-		t.Fatalf("precondition: mode = %o, want 644", info.Mode().Perm())
+	} else {
+		testperm.Check(t, path, info, false)
 	}
 	newer := time.Now().Truncate(time.Second)
 	if err := os.Chtimes(path, newer, newer); err != nil {
@@ -471,9 +477,7 @@ func TestWriteVerifiedDoesNotRewindMtimeForPermissionOnlyRepair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Fatalf("mode = %o, want 600", got)
-	}
+	testperm.Check(t, path, info, true)
 	if !info.ModTime().Equal(newer) {
 		t.Fatalf("mtime = %v, want the existing newer mtime %v", info.ModTime(), newer)
 	}
@@ -761,6 +765,12 @@ func TestReplaceVerifiedInRefusesMismatchedSourceDir(t *testing.T) {
 	if err := os.Symlink("new", tmpLink); err != nil {
 		t.Fatal(err)
 	}
+	// Windows cannot rename a directory link over an existing link.
+	if runtime.GOOS == "windows" {
+		if err := os.Remove(convLink); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := os.Rename(tmpLink, convLink); err != nil {
 		t.Fatal(err)
 	}
@@ -825,7 +835,9 @@ func TestReplaceVerifiedInSnapshotFallback(t *testing.T) {
 	// Modified live source in convDir must still be refused rather than falling back.
 	liveDB := filepath.Join(convDir, id+".db")
 	changedRaw := []byte(`{"cascadeId":"` + id + `","steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"changed"},"metadata":{}}],"metadata":{}}`)
-	testfixture.Source(t, liveDB, changedRaw)
+	if err := testfixture.Source(t, liveDB, changedRaw).Close(); err != nil {
+		t.Fatal(err)
+	}
 	modified := &daemon.Trajectory{
 		RawJSON:      raw,
 		Verification: att,
@@ -1009,6 +1021,12 @@ func TestCaptureInRefusesMismatchedSourceDir(t *testing.T) {
 	tmpLink := convLink + ".next"
 	if err := os.Symlink("new", tmpLink); err != nil {
 		t.Fatal(err)
+	}
+	// Windows cannot rename a directory link over an existing link.
+	if runtime.GOOS == "windows" {
+		if err := os.Remove(convLink); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.Rename(tmpLink, convLink); err != nil {
 		t.Fatal(err)

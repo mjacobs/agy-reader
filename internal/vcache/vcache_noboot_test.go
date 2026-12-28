@@ -1,3 +1,5 @@
+//go:build darwin || windows
+
 package vcache
 
 import (
@@ -9,9 +11,8 @@ import (
 	"github.com/mjacobs/agy-reader/internal/discovery"
 )
 
-// macOS has no boot ID: verification is reused within the process and never
-// persisted (agy-reader#wsqy).
-func TestDarwinFingerprintWithInProcessReuseOnly(t *testing.T) {
+// Without a boot identifier, verification may be reused only in this process.
+func TestFingerprintWithInProcessReuseOnly(t *testing.T) {
 	root := t.TempDir()
 	s := discovery.Session{PBPath: filepath.Join(root, "session.db"), SidecarPath: filepath.Join(root, "session.trajectory.json")}
 	for _, path := range []string{s.PBPath, s.SidecarPath} {

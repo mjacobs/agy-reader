@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/mjacobs/agy-reader/internal/testperm"
 	"time"
 
 	"github.com/mjacobs/agy-reader/internal/render"
@@ -73,9 +75,7 @@ func TestExportOfflineStandalone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0600 {
-		t.Fatalf("mode %v", info.Mode())
-	}
+	testperm.Check(t, target, info, true)
 }
 
 func TestExportOfflineCommittedWAL(t *testing.T) {

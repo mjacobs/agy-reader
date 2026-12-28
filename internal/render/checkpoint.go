@@ -132,12 +132,14 @@ func checkpointMediaReference(uri, displayName string, escaped bool) string {
 	return checkpointLink(uri, u.Path, target)
 }
 
+// cutFileScheme returns the text after "file://". A drive path comes back with
+// forward slashes, so that a location and its masked copy are read alike.
 func cutFileScheme(uri string) (rest string, ok bool) {
 	const scheme = "file://"
 	if len(uri) < len(scheme) || !strings.EqualFold(uri[:len(scheme)], scheme) {
 		return uri, false
 	}
-	return uri[len(scheme):], true
+	return driveURLPath(uri[len(scheme):]), true
 }
 
 // MaskMediaLocations writes masked, a copy of m in which parts of the values

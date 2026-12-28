@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mjacobs/agy-reader/internal/testperm"
 	"time"
 
 	"github.com/mjacobs/agy-reader/internal/cache"
@@ -71,9 +73,7 @@ func TestCacheRestartAndIndependentCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, _ := os.Stat(c.path)
-	if info.Mode().Perm() != 0600 {
-		t.Fatalf("cache permissions: %v", info.Mode())
-	}
+	testperm.Check(t, c.path, info, true)
 	restarted := openSettled(dir, filepath.Dir(filepath.Dir(c.path)))
 	called := false
 	stale, reason := restarted.IsStale(s, func(discovery.Session) (bool, string) {

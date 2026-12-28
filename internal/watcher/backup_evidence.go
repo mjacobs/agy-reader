@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 
 	"github.com/mjacobs/agy-reader/internal/completeness"
@@ -167,7 +166,8 @@ func sqliteSeesWholeWAL(ctx context.Context, path string, wal *openedFile) error
 	if err != nil {
 		return err
 	}
-	uri := url.URL{Scheme: "file", Path: absolute, RawQuery: "mode=ro&_pragma=busy_timeout%28250%29"}
+	uri := completeness.SQLiteSourceURI(absolute)
+	uri.RawQuery = "mode=ro&_pragma=busy_timeout%28250%29"
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return err

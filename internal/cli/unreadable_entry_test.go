@@ -19,11 +19,12 @@ import (
 	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/session"
+	"github.com/mjacobs/agy-reader/internal/testperm"
 )
 
 // deniedLink writes conversations/<name> in root as a symbolic link to a copy
-// in a mode-000 folder: the link lists, but following it fails with EACCES. It
-// skips when the account can search a mode-000 folder (root).
+// in an inaccessible folder. The link lists, but following it fails with a
+// permission error.
 func deniedLink(t *testing.T, root, name string) string {
 	t.Helper()
 	conv := filepath.Join(root, "conversations")
@@ -37,12 +38,9 @@ func deniedLink(t *testing.T, root, name string) string {
 	if err := os.WriteFile(target, []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(archive, 0o000); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(archive, 0o755) })
-	if _, err := os.Stat(target); err == nil {
-		t.Skip("the current account can search a mode-000 directory")
+	testperm.DenyRead(t, archive)
+	if _, err := os.Stat(target); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("stat %s: want permission denied, got %v", target, err)
 	}
 	link := filepath.Join(conv, name)
 	if err := os.Symlink(target, link); err != nil {
@@ -496,8 +494,7 @@ func countingDaemon(t *testing.T) (*httptest.Server, *atomic.Int64) {
 // The daemon is pinned to one that holds a different transcript for the ID.
 func aqdwHome(t *testing.T, id, kind string) (home, cliRoot, link string, requests *atomic.Int64) {
 	t.Helper()
-	home = t.TempDir()
-	t.Setenv("HOME", home)
+	home = tempCLIHome(t)
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
 	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
 	if err := os.MkdirAll(filepath.Join(home, ".gemini", "antigravity"), 0o755); err != nil {
@@ -596,8 +593,7 @@ func TestRunFetchStillSucceedsWithReadableDatabaseBesideUnreadableEntries(t *tes
 	const id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 	for _, kind := range []string{"unrelated loop", "unrelated denied", "shadowed old pb"} {
 		t.Run(kind, func(t *testing.T) {
-			home := t.TempDir()
-			t.Setenv("HOME", home)
+			home := tempCLIHome(t)
 			t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
 			t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
 			if err := os.MkdirAll(filepath.Join(home, ".gemini", "antigravity"), 0o755); err != nil {

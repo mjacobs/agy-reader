@@ -7,9 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mjacobs/agy-reader/internal/privatefs"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,7 +144,7 @@ func prepareCopy(ctx context.Context, config verifierConfig, source discovery.Se
 		p.origWAL = origWAL
 	}
 
-	dir, err := os.MkdirTemp(config.Directory, "agy-reader-verify-")
+	dir, err := privatefs.MkdirTemp(config.Directory, "agy-reader-verify-")
 	if err != nil {
 		p.close()
 		return nil, err
@@ -382,7 +382,8 @@ func backupConversation(ctx context.Context, source, destination string) error {
 	if err != nil {
 		return err
 	}
-	uri := url.URL{Scheme: "file", Path: absolute, RawQuery: "mode=ro&_pragma=busy_timeout%28250%29"}
+	uri := completeness.SQLiteSourceURI(absolute)
+	uri.RawQuery = "mode=ro&_pragma=busy_timeout%28250%29"
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return err
