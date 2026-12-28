@@ -32,6 +32,10 @@ const ExecutorsSourceOnlyReason = SourceOnlyReason + "; executor metadata checke
 // a limit of the comparison, so that no command can check them.
 const TranscriptTooLargeReason = TranscriptReason + " (too large to check)"
 
+// TranscriptLateReason is TranscriptReason for executor records that were checked,
+// but could not be read again within ExecutorReadLimit to see whether they changed.
+const TranscriptLateReason = TranscriptReason + " (could not be checked in time)"
+
 const (
 	maxExecutorRecord = 4 << 20
 	// MaxExecutorJSON bounds one record's RPC JSON.
@@ -252,7 +256,8 @@ func (s *Snapshot) transcriptClaim(a *Attestation) *Attestation {
 // for the transcript alone.
 func (s *Snapshot) ReadExecutors(path string, a *Attestation) {
 	if s.OmittedExecutors > 0 && a != nil && a.Executors != nil {
-		_, _ = s.ExecutorsDigest(path)
+		_, err := s.ExecutorsDigest(path)
+		s.executorsLate = errors.Is(err, context.DeadlineExceeded)
 	}
 }
 
@@ -276,6 +281,8 @@ func (s *Snapshot) transcriptReason(a *Attestation) string {
 		return a.ExecutorsVerifiedReason()
 	case s.ExecutorsTooLarge:
 		return TranscriptTooLargeReason
+	case s.executorsLate && a.compared() != nil:
+		return TranscriptLateReason
 	}
 	return TranscriptReason
 }

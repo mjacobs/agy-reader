@@ -222,6 +222,9 @@ func sourceSinceSweep(entry SweepSession, current map[string]discovery.Session) 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	digest, err := sourceDigest(ctx, s.PBPath, executors)
+	if err != nil && (errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil) {
+		return "source could not be checked in time; run audit-qualify again"
+	}
 	if err != nil {
 		return "source unreadable since the sweep (" + err.Error() + "); rerun audit-sweep"
 	}
@@ -264,8 +267,11 @@ func liveQualification(sessions []discovery.Session) func(string) (string, strin
 		}
 		r := session.Completeness(s)
 		if session.TranscriptOnly(r) {
-			if r.Reason == completeness.TranscriptReason {
+			switch r.Reason {
+			case completeness.TranscriptReason:
 				r.Reason += session.CheckFailure(s) + "; to check it: " + session.CheckCommand(filepath.Dir(filepath.Dir(s.PBPath)), id)
+			case completeness.TranscriptLateReason:
+				r.Reason += "; run audit-qualify again"
 			}
 			return "transcript-only", r.Reason
 		}

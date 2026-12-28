@@ -87,6 +87,7 @@ type Report struct {
 	UnreadableReason                      string   // the first unreadable source's error
 	VerifiedTranscript                    int
 	UncheckedIDs                          []string // of those, the ones whose executor metadata a sync can check
+	LateIDs                               []string // of those, the ones that were checked but could not be read again in time
 	VerifiedExecutorDigests               int      // verified with executor metadata checked but not saved; fresh, not in verified
 	VerifiedSourceOnly                    int      // verified with declared source-only fields; fresh, not in verified
 	CoverageErr                           error    // non-nil when sidecar coverage could not be read
@@ -325,6 +326,10 @@ func WriteReportBody(w io.Writer, r Report) int {
 			// Not a problem: the transcript is saved and current.
 			fmt.Fprintf(w, "               %d saved, but with executor metadata not checked -> to check it, run: %s\n", len(r.UncheckedIDs), session.CheckCommand(r.Root, "ID"))
 			writeReportedList(w, r.UncheckedIDs, len(r.UncheckedIDs))
+		}
+		if len(r.LateIDs) > 0 {
+			fmt.Fprintf(w, "               %d saved, but executor metadata could not be checked in time -> run doctor again\n", len(r.LateIDs))
+			writeReportedList(w, r.LateIDs, len(r.LateIDs))
 		}
 
 		if r.Unsupported > 0 {
@@ -908,8 +913,11 @@ func PopulateSidecarCoverage(r *Report, root string) {
 			fresh = true
 		case session.TranscriptOnly(result):
 			r.VerifiedTranscript++
-			if result.Reason == completeness.TranscriptReason {
+			switch result.Reason {
+			case completeness.TranscriptReason:
 				r.UncheckedIDs = append(r.UncheckedIDs, s.CascadeID+session.CheckFailure(s))
+			case completeness.TranscriptLateReason:
+				r.LateIDs = append(r.LateIDs, s.CascadeID)
 			}
 			fresh = true
 		case result.State == completeness.Verified:

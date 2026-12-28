@@ -274,3 +274,27 @@ func TestSyncTranscriptChangedDuringComparison(t *testing.T) {
 	l.serve(t)
 	assertOutputStrings(t, l.sync(t), []string{"34 executor metadata records omitted (not checked: the conversation changed during the comparison)\n"}, nil)
 }
+
+// Slow storage does not make a checked conversation look changed, and no output
+// sends the user to a check that would not help.
+func TestSlowRereadIsNotAChange(t *testing.T) {
+	l := newLargeStore(t)
+	l.serve(t)
+	l.sync(t)
+	_, manifest, _, err := l.sweep(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func(limit time.Duration) { completeness.ExecutorReadLimit = limit }(completeness.ExecutorReadLimit)
+	completeness.ExecutorReadLimit = time.Nanosecond
+	wrong := []string{"--sync", "changed", "unreadable", "rerun audit-sweep"}
+	out, _ := l.doctor(t)
+	assertOutputStrings(t, out, []string{"1 saved, but executor metadata could not be checked in time -> run doctor again\n                 " + testfixture.LargeID + "\n"}, wrong)
+	for _, manifest := range []string{"", manifest} {
+		out, err := l.qualify(manifest)
+		if err == nil {
+			t.Fatalf("qualified without a check:\n%s", out)
+		}
+		assertOutputStrings(t, out, []string{"could not be checked in time", "; run audit-qualify again\n"}, wrong)
+	}
+}

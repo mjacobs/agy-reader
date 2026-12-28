@@ -579,7 +579,7 @@ func SourceOnlyVerified(state, reason string) bool {
 // TranscriptOnly reports a verified result whose executor records were left out
 // and are not known to be checked.
 func TranscriptOnly(r completeness.Result) bool {
-	return r.State == completeness.Verified && (r.Reason == completeness.TranscriptReason || r.Reason == completeness.TranscriptTooLargeReason)
+	return r.State == completeness.Verified && (r.Reason == completeness.TranscriptReason || r.Reason == completeness.TranscriptTooLargeReason || r.Reason == completeness.TranscriptLateReason)
 }
 
 // CheckCommand is the command that compares the executor records of a verified

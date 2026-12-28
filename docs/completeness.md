@@ -1834,6 +1834,10 @@ the stored bytes again, so they notice a change in a single record, and count an
 unchanged session as fully checked. `doctor`, the sync message and `audit-qualify`
 name the command for a session that has not been checked.
 
+Reading the stored bytes again may take 15 seconds. On slower storage the session is
+reported as not checked in time, which says nothing about a change: run the same
+command again.
+
 The records themselves are not in the sidecar: why a turn ended early, the
 settings each turn ran with, and the customizations it loaded. They stay in the
 session database. If agy deletes that, the digests can prove a record found

@@ -537,6 +537,7 @@ type Snapshot struct {
 	// comparison; executors identifies them once ReadExecutors has read them.
 	ExecutorsTooLarge bool
 	executors         *ExecutorSet
+	executorsLate     bool // reading them ran out of time
 	trajectory        proto.Message
 	sourceOnly        []SourceOnlyField
 	implicitScope     json.RawMessage
