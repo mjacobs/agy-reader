@@ -533,7 +533,9 @@ def _fetch_trajectory(
             continue
         if type(total) is not int or not 0 <= total <= 100000:
             raise RuntimeError(f"invalid {total_key}={total!r} for {cascade_id}")
-        items = list(traj.get(field) or [])
+        items = traj.get(field) or []
+        if not isinstance(items, list):
+            raise RuntimeError(f"trajectory {field} is not a list for {cascade_id}")
         if len(items) > total:
             raise RuntimeError(f"{field} has {len(items)} items, more than {total_key}={total} for {cascade_id}")
         while len(items) < total:
@@ -548,6 +550,8 @@ def _fetch_trajectory(
             if len(spellings) > 1:
                 raise RuntimeError(f"{method} gave {resp_key} more than once for {cascade_id}")
             chunk = (page[spellings[0]] if spellings else None) or []
+            if not isinstance(chunk, list):
+                raise RuntimeError(f"{method} gave {resp_key} that is not a list for {cascade_id}")
             if not chunk or len(chunk) > total - len(items):
                 raise RuntimeError(
                     f"{method} returned invalid page length {len(chunk)} at offset {len(items)} of {total} for {cascade_id}"

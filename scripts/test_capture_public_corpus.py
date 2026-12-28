@@ -329,6 +329,19 @@ class TestScrubber(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "more than once"):
                     fetch({page_key: [{}], other: [{}]})
 
+    def test_fetch_trajectory_refuses_an_object_where_a_list_belongs(self) -> None:
+        cid = "10000000-0000-4000-8000-000000000001"
+
+        def fetch(steps: object, *pages: dict) -> dict:
+            first = {"trajectory": {"cascadeId": cid, "steps": steps}, "numTotalSteps": 2}
+            with mock.patch.object(cpc, "_post_json", side_effect=[first, *pages]):
+                return cpc._fetch_trajectory("http://127.0.0.1:1", cid, full=True)
+
+        with self.assertRaisesRegex(RuntimeError, "not a list"):
+            fetch([{}], {"Steps": {"next": {"status": "done"}}})
+        with self.assertRaisesRegex(RuntimeError, "not a list"):
+            fetch({"first": {}}, {"steps": [{}]})
+
     def test_post_json_refuses_a_total_written_twice(self) -> None:
         def post(body: str) -> dict:
             with mock.patch.object(cpc.urllib.request, "urlopen") as urlopen:
