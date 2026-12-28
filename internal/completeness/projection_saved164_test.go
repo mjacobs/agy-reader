@@ -420,3 +420,58 @@ func TestSaved164Profile(t *testing.T) {
 		t.Fatal("missing saved164 profile change")
 	}
 }
+
+// A sandboxed timed command that was not asked to bypass the sandbox, did not
+// run as a daemon and exited 1 with a sandbox error, in the foreground and after
+// it moved to the background (agy-reader#y2zw).
+func TestSandboxFailedTimedCommand164(t *testing.T) {
+	const failure = "fixture sandbox error"
+	for name, background := range map[string]bool{"foreground": false, "background": true} {
+		t.Run(name, func(t *testing.T) {
+			step, generic := desktopTool236(t, "run_command", "DONE", map[string]any{"CommandLine": "echo fixture", "IsDaemon": false,
+				"NotificationTimeoutSeconds": 300, "WaitMsBeforeAsync": 10000, "toolSummary": "Fixture"}, "PENDING", "RUNNING", "DONE")
+			result := commandResult164(1)
+			result["payload"].(map[string]any)["sandboxDetails"] = map[string]any{"ranInSandbox": true, "sandboxErrors": failure}
+			generic["result"] = result
+			if background {
+				task164(step)
+			}
+			body := shownCommand164("10000", 1, !background)
+			body["ranInSandbox"], body["sandboxErrors"] = true, failure
+			raw, shown := verify164(t, step, "RUN_COMMAND", "runCommand", body)
+			s := snapshot1216(t, raw)
+			for _, change := range [][2]string{
+				{`"exitCode":1`, `"exitCode":0`},
+				{`"sandboxErrors":"` + failure + `",`, ``},
+				{`"ranInSandbox":true`, `"ranInSandbox":false`},
+				{`"waitMsBeforeAsync":"10000"`, `"waitMsBeforeAsync":"5000"`},
+			} {
+				require1216(t, s, raw, replace1216(t, shown, change[0], change[1]), Incomplete)
+			}
+			refuse164(t, raw, shown, [][2]string{
+				{`"NotificationTimeoutSeconds":"300"`, `"NotificationTimeoutSeconds":"301"`},
+				{`"IsDaemon":"false"`, `"IsDaemon":"true"`},
+				{`"sandboxDetails":{`, `"exitCodeUnknown":true,"sandboxDetails":{`},
+			})
+		})
+	}
+}
+
+// A completed read from a byte offset whose path holds ".." segments, which the
+// ordinary response keeps in its file URI (agy-reader#y2zw).
+func TestByteOffsetParentSegmentRead164(t *testing.T) {
+	const dots = "/fixture/brain/one/../two/../../notes.md"
+	step, generic := desktopTool236(t, "read_file", "DONE", map[string]any{"Path": dots, "StartLine": 1, "EndLine": 3, "ByteOffset": 4}, "PENDING", "RUNNING", "DONE")
+	generic["result"] = map[string]any{"result": "two\nthree", "payload": map[string]any{"@type": "type.googleapis.com/exa.cortex.core.tools.ReadFile",
+		"path": dots, "startLine": 1, "endLine": 3, "fileNumLines": 3, "fileNumBytes": 13, "lineRangeBytes": 13}}
+	raw, shown := verify164(t, step, "VIEW_FILE", "viewFile", map[string]any{"absolutePathUri": "file://" + dots, "endLine": 2, "numLines": 3, "numBytes": 13,
+		"lineRangeBytes": 13, "content": "two\nthree"})
+	s := snapshot1216(t, raw)
+	require1216(t, s, raw, replace1216(t, shown, dots, "/fixture/notes.md"), Incomplete)
+	require1216(t, s, raw, replace1216(t, shown, `"endLine":2`, `"endLine":1`), Incomplete)
+	refuse164(t, raw, shown, [][2]string{
+		{`"ByteOffset":"4"`, `"ByteOffset":"04"`},
+		{`"ByteOffset":"4"`, `"ByteOffset":"5"`},
+		{`"path":"` + dots, `"path":"/fixture/../notes.md`},
+	})
+}
