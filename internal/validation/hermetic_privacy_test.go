@@ -201,6 +201,7 @@ func privacyDecodedStrings(data []byte) [][]byte {
 		}
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber() // a number like 1e400 does not fit a float64
 	for {
 		var v any
 		if decoder.Decode(&v) != nil {
@@ -447,8 +448,15 @@ func TestSplitReplyReadsKeysAsTheReader(t *testing.T) {
 }
 
 func TestEscapedMarkerRequiresSyntheticFlag(t *testing.T) {
+	for _, body := range []string{`{"note":"FAKE_TEST\u005f1"}`, `{"size":1e400,"note":"FAKE_TEST\u005f1"}`} {
+		testEscapedMarker(t, body)
+	}
+}
+
+func testEscapedMarker(t *testing.T, body string) {
+	t.Helper()
 	dir := t.TempDir()
-	for name, body := range map[string]string{"case.json": `{"note":"FAKE_TEST\u005f1"}`, "manifest.json": `{"version":1,"cases":[]}`} {
+	for name, body := range map[string]string{"case.json": body, "manifest.json": `{"version":1,"cases":[]}`} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
