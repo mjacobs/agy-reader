@@ -221,16 +221,19 @@ func fetchOnce(ctx context.Context, client *daemon.Client, s discovery.Session) 
 	return presentation, nil
 }
 
-// ExecutorBudget bounds the comparison of one conversation's executor records. It
-// is a variable for tests, which may run on a busy machine.
+// ExecutorBudget bounds the comparison of one conversation's executor records when
+// the caller sets no deadline. It is a variable for tests, which may run on a busy machine.
 var ExecutorBudget = 5 * time.Minute
 
 // checkExecutors compares the executor records of s with agy, one at a time, and
 // returns a, the attestation of its transcript, with the outcome. Records that the
 // saved copy says were compared before, and that are unchanged, are not asked for.
 func checkExecutors(ctx context.Context, client *daemon.Client, s discovery.Session, id string, a *completeness.Attestation) *completeness.Attestation {
-	ctx, cancel := context.WithTimeout(ctx, ExecutorBudget)
-	defer cancel()
+	if _, bounded := ctx.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, ExecutorBudget)
+		defer cancel()
+	}
 	set, err := completeness.ReadExecutorSet(ctx, s.PBPath)
 	if err == nil && len(set.Records) != a.OmittedExecutors {
 		err = completeness.ErrExecutorsChanged

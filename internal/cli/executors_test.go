@@ -160,6 +160,9 @@ func TestSweepChecksLargeConversation(t *testing.T) {
 	l.serve(t)
 	l.sync(t)
 	l.d.Asked()
+	// Only --timeout bounds a sweep: this limit is for a check that has none.
+	defer func(budget time.Duration) { session.ExecutorBudget = budget }(session.ExecutorBudget)
+	session.ExecutorBudget = time.Nanosecond
 	out, manifest, m, err := l.sweep(t)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
