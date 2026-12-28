@@ -106,17 +106,7 @@ func TestBriefSample(t *testing.T) {
 			t.Fatalf("%s: %s", kind, raw)
 		}
 		// The command must open the indicated step, even for a custom store.
-		parts := strings.Fields(e.Show)
-		for i, word := range parts {
-			parts[i] = strings.Trim(word, "'")
-		}
-		if len(parts) < 6 || parts[0] != "agy-reader" || parts[1] != "show" {
-			t.Fatalf("bad link: %q", e.Show)
-		}
-		body, _, err := show(parts[2:]...)
-		if err != nil || !strings.Contains(body, fmt.Sprintf("## Step %d:", e.Step)) {
-			t.Errorf("link %q: %v\n%s", e.Show, err, body)
-		}
+		contains(t, "opened step", openShowCommand(t, e.Show), fmt.Sprintf("## Step %d:", e.Step))
 	}
 	if after := testfixture.SnapshotTree(t, root); !maps.Equal(before, after) {
 		t.Error("brief changed the store")
@@ -363,7 +353,13 @@ func TestBriefQuotesStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	contains(t, "quoted root", out, `--root '`+strings.ReplaceAll(root, "'", `'\''`)+`'`)
+	for line := range strings.SplitSeq(out, "\n") {
+		if command := strings.TrimSpace(line); strings.HasPrefix(command, "agy-reader show ") {
+			contains(t, "opened step", openShowCommand(t, command), "One request")
+			return
+		}
+	}
+	t.Fatalf("missing show command in %q", out)
 }
 
 func TestBriefProposalsWithoutExecution(t *testing.T) {

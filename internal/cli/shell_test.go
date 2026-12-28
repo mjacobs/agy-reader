@@ -40,6 +40,24 @@ func parseCommand(t *testing.T, command string) ([]string, error) {
 	return args, err
 }
 
+// Let the shell parse the printed command, then pass its arguments to the
+// real dispatch without relying on an installed agy-reader.
+func openShowCommand(t *testing.T, command string) string {
+	t.Helper()
+	args, err := parseCommand(t, command)
+	if err != nil {
+		t.Fatalf("parse %q: %v", command, err)
+	}
+	if len(args) < 3 || args[0] != "agy-reader" || args[1] != "show" {
+		t.Fatalf("want a show command, got %q", args)
+	}
+	var out, msg bytes.Buffer
+	if err := Run(args[1:], &out, &msg); err != nil {
+		t.Fatalf("%s: %v\n%s", command, err, &msg)
+	}
+	return out.String()
+}
+
 func TestShellWord(t *testing.T) {
 	if os.Getenv("AGY_TEST_ARGV") != "" {
 		if err := json.NewEncoder(os.Stdout).Encode(flag.Args()); err != nil {
