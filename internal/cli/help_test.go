@@ -22,7 +22,7 @@ func TestHelpSucceeds(t *testing.T) {
 			if !strings.Contains(stderr.String(), "agy-reader search ") {
 				t.Errorf("missing search command in help")
 			}
-			contains(t, "help", stderr.String(), "agy-reader history [--workspace=DIR] [--format=text|json] FILE")
+			contains(t, "help", stderr.String(), "agy-reader compare A B", "agy-reader history [--workspace=DIR] [--format=text|json] FILE")
 		})
 	}
 }

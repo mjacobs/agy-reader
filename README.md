@@ -214,6 +214,7 @@ separately, and flags turns that ended early. Each numbered item includes a
 files as `show` and makes no model call.
 See [Session brief](docs/offline-export.md#session-brief).
 To pass the work on, `agy-reader handoff latest --out handoff.md` writes a [masked summary for another agent](docs/handoff.md).
+If you ran a task twice, `agy-reader compare A B` sets the two [side by side](docs/offline-export.md#compare-two-sessions).
 
 ### Trace a file change
 
