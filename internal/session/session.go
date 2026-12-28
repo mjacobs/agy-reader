@@ -620,7 +620,8 @@ func VerifiedNote(t *daemon.Trajectory) string {
 		case t.CheckExecutors == nil:
 			return note + "omitted (too large to check)"
 		}
-		return note + "omitted (not checked; to check them: " + CheckCommand(filepath.Dir(filepath.Dir(t.SourcePath)), t.CascadeID) + ")"
+		fileID := strings.TrimSuffix(filepath.Base(t.SourcePath), filepath.Ext(t.SourcePath))
+		return note + "omitted (not checked; to check them: " + CheckCommand(filepath.Dir(filepath.Dir(t.SourcePath)), fileID) + ")"
 	}
 	if t == nil || t.Verification == nil || t.Verification.Reason != completeness.SourceOnlyReason {
 		return ""

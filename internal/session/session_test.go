@@ -889,3 +889,17 @@ func TestCheckSidecarSessionAndFetchDiskReturnContextErrWhenCanceled(t *testing.
 		t.Fatalf("FetchDisk traj = %+v, want nil on canceled context", traj)
 	}
 }
+
+func TestVerifiedNoteUsesConversationFilename(t *testing.T) {
+	root := t.TempDir()
+	tr := &daemon.Trajectory{
+		CascadeID:      testCascadeID,
+		SourcePath:     filepath.Join(root, "conversations", "imported.db"),
+		Verification:   &completeness.Attestation{OmittedExecutors: 2},
+		CheckExecutors: func(context.Context) {},
+	}
+	want := CheckCommand(root, "imported") + ")"
+	if note := VerifiedNote(tr); !strings.HasSuffix(note, want) {
+		t.Fatalf("note ends with the wrong sync command: %q, want suffix %q", note, want)
+	}
+}
