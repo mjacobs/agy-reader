@@ -106,6 +106,45 @@ func TestWriteMultiDoctorReportDiscoveredSoftFails(t *testing.T) {
 	}
 }
 
+// agy-reader#4r35: the agy on PATH is not what serves an IDE store, so its
+// version is only a warning there. A CLI store still fails, also when it is a
+// discovered root beside a healthy IDE store, but not when it does not exist.
+func TestDoctorVersionSkewFailsOnlyCLIStores(t *testing.T) {
+	skewed := func(root string, surface discovery.Surface) Report {
+		r := healthyReport(root, surface)
+		r.AgyVer = "1.0.15"
+		return r
+	}
+	cli, ide := skewed("/a", discovery.SurfaceCLI), skewed("/b", discovery.SurfaceIDE)
+	absent := cli
+	absent.Absent = true
+	staleIDE := staleReport("/b", discovery.SurfaceIDE)
+	staleIDE.AgyVer = "1.0.15"
+	for _, tc := range []struct {
+		name     string
+		reports  []Report
+		explicit bool
+		want     int
+	}{
+		{"IDE store", []Report{ide}, true, 0},
+		{"stale IDE store", []Report{staleIDE}, true, 1},
+		{"CLI store", []Report{cli}, true, 1},
+		{"both named", []Report{cli, ide}, true, 1},
+		{"both discovered", []Report{cli, ide}, false, 1},
+		{"only the IDE store exists", []Report{absent, ide}, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if got := WriteMultiReport(&buf, tc.reports, tc.explicit); got != tc.want {
+				t.Errorf("exit %d, want %d:\n%s", got, tc.want, buf.String())
+			}
+			if !strings.Contains(buf.String(), "1.0.15") || !strings.Contains(buf.String(), "recorded 1.0.16") {
+				t.Errorf("both versions must be shown:\n%s", buf.String())
+			}
+		})
+	}
+}
+
 // A published shared server the reader would not use is named with its
 // reason, so "not running" does not stand alone while agy runs.
 func TestDoctorReportsUnusedSharedServer(t *testing.T) {

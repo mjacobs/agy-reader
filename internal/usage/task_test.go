@@ -223,6 +223,65 @@ func TestTaskViewUsesOnlySavedParentLinks(t *testing.T) {
 	}
 }
 
+// agy-reader#k2c8: every call of a conversation is in the task total or in the
+// unassigned total, also when an unlinked subagent has subagents of its own.
+func TestTaskViewTotalsAddUp(t *testing.T) {
+	files := map[string]string{
+		"parent": taskDoc(idParent, "", []taskCall{{"p", 1, 1, 0}}, launchStep(idChild, idNoStamp, idGone)),
+		"child":  taskDoc(idChild, idParent, []taskCall{{"c", 2, 10, 0}}),
+		// Unlinked, with one linked and one unlinked subagent, which launches
+		// the first again and its own launcher.
+		"nostamp": taskDoc(idNoStamp, "", []taskCall{{"n", 3, 100, 0}}, launchStep(idGrand, idOrphan)),
+		"grand":   taskDoc(idGrand, idNoStamp, []taskCall{{"g", 4, 1000, 0}}),
+		"orphan":  taskDoc(idOrphan, "", []taskCall{{"o", 5, 10000, 0}}, launchStep(idGrand, idNoStamp, idParent)),
+		// Linked below a subagent that has no saved copy.
+		"below": taskDoc(idLoopA, idGone, []taskCall{{"b", 6, 100000, 0}}),
+	}
+	r, scan := buildTasks(t, files, idParent, time.Time{}, time.Time{})
+	task := r.Tasks[0]
+	var all, rows, unlinked Totals
+	for _, c := range scan.Calls {
+		all.Add(c)
+	}
+	add := func(sum *Totals, u Usage) {
+		sum.Calls += u.Calls
+		sum.Uncached += u.Uncached
+		sum.Cached += u.Cached
+		sum.Output += u.Output
+	}
+	for _, s := range task.Sessions {
+		add(&rows, s.Total)
+	}
+	var got []string
+	for _, u := range task.Unlinked {
+		got = append(got, fmt.Sprintf("%s by %s: %s", u.Session[35:], u.LaunchedBy[35:], u.Reason))
+		if u.Total != nil {
+			add(&unlinked, *u.Total)
+		}
+	}
+	// Session ids end as in the constants above.
+	want := []string{
+		"4 by 1: its saved copy has no parent link",
+		"3 by 4: its parent is not linked to this task",
+		"8 by 4: its saved copy has no parent link",
+		"5 by 1: no readable saved copy",
+		"6 by 5: its parent is not linked to this task",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("unlinked = %q, want %q", got, want)
+	}
+	if rows != task.Total.Totals || rows.Uncached != 11 {
+		t.Errorf("rows add up to %+v, task total %+v, want 11 uncached", rows, task.Total)
+	}
+	if unlinked != task.Unassigned.Totals {
+		t.Errorf("unlinked sessions add up to %+v, unassigned %+v", unlinked, task.Unassigned)
+	}
+	add(&rows, task.Unassigned)
+	if rows != all || all.Uncached != 111111 {
+		t.Errorf("task and unassigned add up to %+v, the conversation has %+v", rows, all)
+	}
+}
+
 func TestTaskViewReadsAndCacheChange(t *testing.T) {
 	const day = "2026-12-05T10:"
 	inherited := fmt.Sprintf(`{"type":"CORTEX_STEP_TYPE_VIEW_FILE","status":"CORTEX_STEP_STATUS_DONE","metadata":{"createdAt":"%s14:00Z","sourceTrajectoryStepInfo":{"cascadeId":%q}},"viewFile":{"absolutePathUri":"file:///fixture/private-name.txt"}}`, day, idGone)
