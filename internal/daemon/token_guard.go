@@ -45,7 +45,8 @@ func LimitIdentification(ctx context.Context, limit time.Duration) context.Conte
 // Requests without a token use other connections and are not checked.
 //
 // owned, if not nil, reports whether a process known to be the daemon listens at
-// the address now. It is asked after the connection is open, and replaces the
+// the address now. It can identify a stable Linux listener at setup or an
+// open connection at dial time, and replaces the
 // listing, which a daemon that wants a token for everything refuses.
 //
 // On Linux the listening socket that passed is remembered. A new connection to that
@@ -61,6 +62,14 @@ func (c *Client) GuardToken(owned func() bool) {
 		plain = c.HTTP.Transport
 	}
 	g := &tokenGuard{plain: plain, base: base, owned: owned}
+	// A quiet store may lose its log before the first fetch. Bind current
+	// process evidence to one socket, even if no connection is needed yet.
+	if owned != nil {
+		addr := DaemonDialAddr(base)
+		if before := listenerID(addr); before != "" && owned() && before == listenerID(addr) {
+			g.listener = before
+		}
+	}
 	g.identified = &http.Transport{
 		// The address is on this machine: there is no proxy, which would be
 		// identified in place of the daemon.
