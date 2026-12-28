@@ -96,6 +96,19 @@ type Report struct {
 	WatchKnown                            bool
 }
 
+// surface is Surface, with the zero value read as the CLI.
+func (r Report) surface() discovery.Surface {
+	if r.Surface == "" {
+		return discovery.SurfaceCLI
+	}
+	return r.Surface
+}
+
+// versionSkew reports whether the agy on PATH is not the recorded version.
+func (r Report) versionSkew() bool {
+	return r.AgyVer != "" && r.RecordedVer != "" && r.AgyVer != r.RecordedVer
+}
+
 // WriteReport prints the human-readable single-root report (body plus
 // exit line) and returns the number of actionable problems (0 = healthy).
 func WriteReport(w io.Writer, r Report) int {
@@ -125,7 +138,7 @@ func WriteMultiReportWithProblems(w io.Writer, reports []Report, explicit bool, 
 	multi := len(reports) > 1
 	unhealthy := 0
 	present, unhealthyPresent := 0, 0
-	authRejected := false
+	authRejected, cliSkew := false, false
 	for i, r := range reports {
 		if multi {
 			if i > 0 {
@@ -142,6 +155,7 @@ func WriteMultiReportWithProblems(w io.Writer, reports []Report, explicit bool, 
 			if bad {
 				unhealthyPresent++
 			}
+			cliSkew = cliSkew || r.versionSkew() && r.surface() == discovery.SurfaceCLI
 		}
 		authRejected = authRejected || r.AuthRejected || r.Incomplete > 0 || r.Unknown > 0 || r.SavedUnverified > 0 || r.SavedNewer > 0 || r.UnreadableSidecars > 0
 	}
@@ -158,6 +172,8 @@ func WriteMultiReportWithProblems(w io.Writer, reports []Report, explicit bool, 
 	// A reachable daemon rejecting credentials is blocked, not waiting for
 	// the user to open another surface. A healthy IDE must not hide it.
 	fail = fail || authRejected
+	// Nor is a CLI store waiting when its agy is not the recorded version.
+	fail = fail || cliSkew
 	// A store whose conversations could not all be read is no evidence of
 	// health, and a healthy store beside it does not make up for it.
 	for _, r := range reports {
@@ -197,17 +213,15 @@ func WriteExitLine(w io.Writer, fail bool, waiting int) {
 
 // WriteReportBody prints one root's report lines (no exit line) and
 // returns the number of actionable problems (0 = healthy). Stale sidecars
-// and a version skew are actionable; an unreachable daemon alone is
-// informational.
+// and, for a CLI store, a version skew are actionable; an unreachable daemon
+// alone is informational. The agy on PATH does not serve an IDE store, so a
+// skew there is only a warning (agy-reader#4r35).
 func WriteReportBody(w io.Writer, r Report) int {
 	problems := 0
 
 	// surface: which Antigravity product's daemon serves this root. The zero
 	// value renders as the CLI so hand-built reports stay valid.
-	surface := r.Surface
-	if surface == "" {
-		surface = discovery.SurfaceCLI
-	}
+	surface := r.surface()
 	fmt.Fprintf(w, "  surface:     %s\n", surface)
 
 	// daemon
@@ -273,7 +287,10 @@ func WriteReportBody(w io.Writer, r Report) int {
 	switch {
 	case r.AgyVer == "":
 		fmt.Fprintf(w, "  agy version: unknown (agy not on PATH)\n")
-	case r.RecordedVer != "" && r.AgyVer != r.RecordedVer:
+	case r.versionSkew() && surface == discovery.SurfaceIDE:
+		fmt.Fprintf(w, "  agy version: %s  (warning: recorded %s; this is the separate CLI, which does not serve this store)\n",
+			r.AgyVer, r.RecordedVer)
+	case r.versionSkew():
 		fmt.Fprintf(w, "  agy version: %s  (recorded %s — re-run agy-format-audit)\n",
 			r.AgyVer, r.RecordedVer)
 		problems++

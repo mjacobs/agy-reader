@@ -200,7 +200,8 @@ type Task struct {
 	Reads       []RepeatedRead `json:"repeatedReads"`
 	UndatedRead int            `json:"undatedReads"`
 	// Unlinked lists sessions this task's sidecars name as subagents but that
-	// no saved parent link puts in the task.
+	// no saved parent link puts in the task, each followed by the sessions
+	// below it.
 	Unlinked []Unlinked `json:"unlinked"`
 	// Unassigned totals the saved calls of the Unlinked sessions. It is not
 	// part of Total.
@@ -271,9 +272,10 @@ type RepeatedRead struct {
 	Steps   []int  `json:"steps"`
 }
 
-// Unlinked is a launched session outside the task.
+// Unlinked is a launched session outside the task, or a session below one.
 type Unlinked struct {
-	Session    string `json:"session"`
+	Session string `json:"session"`
+	// LaunchedBy is the session that names it, or its saved parent.
 	LaunchedBy string `json:"launchedBy"`
 	Reason     string `json:"reason"`
 	// Total is that session's own calls, when it has a readable sidecar.
@@ -468,30 +470,25 @@ func (t Task) hasOwnData() bool {
 	return slices.ContainsFunc(t.Sessions, func(s TaskSession) bool { return s.Undated > 0 || s.Duplicates > 0 })
 }
 
-// unlinkedInRange reports whether a subagent the sessions of a task name, but
-// that is not in it, has something to show for the range: saved calls in the
-// range, or no readable saved copy and a launch in the range or without a time.
-func (g *taskGraph) unlinkedInRange(members map[string]bool) bool {
-	for key := range members {
-		for _, child := range g.named[key] {
-			if !members[child] && len(g.calls[child]) > 0 {
-				return true
-			}
+// unlinkedInRange reports whether the unlinked sessions of a task have something
+// to show for the range: saved calls in the range, or no readable saved copy and
+// a launch in the range or without a time.
+func (g *taskGraph) unlinkedInRange(members, unlinked map[string]bool) bool {
+	for key := range unlinked {
+		if len(g.calls[key]) > 0 {
+			return true
 		}
-		s := g.scan.sessions[key]
-		if s == nil {
-			continue
-		}
-		for _, l := range s.launched {
-			if members[l.child] {
+	}
+	for _, launchers := range []map[string]bool{members, unlinked} {
+		for key := range launchers {
+			s := g.scan.sessions[key]
+			if s == nil {
 				continue
 			}
-			if g.scan.sessions[l.child] != nil {
-				if len(g.calls[l.child]) > 0 {
+			for _, l := range s.launched {
+				if unlinked[l.child] && g.scan.sessions[l.child] == nil && (l.at.IsZero() || g.inRange(l.at)) {
 					return true
 				}
-			} else if l.at.IsZero() || g.inRange(l.at) {
-				return true
 			}
 		}
 	}
@@ -543,34 +540,30 @@ func (g *taskGraph) task(root string, countedIn map[string]string, largeInput in
 	walk(root, 0)
 
 	var unassigned Totals
-	seenUnlinked := map[string]bool{}
-	for _, key := range order {
-		for _, c := range g.calls[key] {
-			total.Add(c)
-			if models[c.Model] == nil {
-				models[c.Model] = &Totals{}
-			}
-			models[c.Model].Add(c)
-		}
-		g.addEvidence(&t, key, largeInput)
-
-		s := g.scan.sessions[key]
-		launched := append([]string(nil), g.named[key]...)
-		if s != nil {
+	unlinked := map[string]bool{}
+	// addUnlinked lists the sessions that key names or, for a session that is
+	// itself unlinked, that are linked below it, and then those below each.
+	var addUnlinked func(key string)
+	addUnlinked = func(key string) {
+		below := append([]string(nil), g.named[key]...)
+		if s := g.scan.sessions[key]; s != nil {
 			for _, l := range s.launched {
-				launched = append(launched, l.child)
+				below = append(below, l.child)
 			}
 		}
-		sort.Strings(launched)
-		for _, child := range launched {
-			if members[child] || seenUnlinked[child] || child == key {
+		below = append(below, g.children[key]...)
+		sort.Strings(below)
+		for _, child := range below {
+			if members[child] || unlinked[child] {
 				continue
 			}
-			seenUnlinked[child] = true
+			unlinked[child] = true
 			u := Unlinked{Session: g.name(child), LaunchedBy: g.name(key)}
 			switch info := g.scan.sessions[child]; {
 			case info == nil:
 				u.Reason = "no readable saved copy"
+			case g.parents[child] == key:
+				u.Reason = "its parent is not linked to this task"
 			case g.cycle[child]:
 				u.Reason = "its parent links form a cycle"
 			case info.invalidLink:
@@ -581,15 +574,27 @@ func (g *taskGraph) task(root string, countedIn map[string]string, largeInput in
 				u.Reason = "its saved copy links to another parent"
 			}
 			if g.scan.sessions[child] != nil {
-				own := g.total(child)
-				sum := usageOf(own)
-				u.Total = &sum
+				own := usageOf(g.total(child))
+				u.Total = &own
 				for _, c := range g.calls[child] {
 					unassigned.Add(c)
 				}
 			}
 			t.Unlinked = append(t.Unlinked, u)
+			addUnlinked(child)
 		}
+	}
+	for _, key := range order {
+		for _, c := range g.calls[key] {
+			total.Add(c)
+			if models[c.Model] == nil {
+				models[c.Model] = &Totals{}
+			}
+			models[c.Model].Add(c)
+		}
+		g.addEvidence(&t, key, largeInput)
+
+		addUnlinked(key)
 	}
 	t.Total, t.Unassigned = usageOf(total), usageOf(unassigned)
 	byModel := make([]Group, 0, len(models))
@@ -599,7 +604,7 @@ func (g *taskGraph) task(root string, countedIn map[string]string, largeInput in
 	for _, group := range byTokens(byModel) {
 		t.ByModel = append(t.ByModel, ModelUsage{Model: group.Key, Usage: usageOf(group.Totals)})
 	}
-	return t, members, g.unlinkedInRange(members)
+	return t, members, g.unlinkedInRange(members, unlinked)
 }
 
 // addEvidence adds one session's large calls, retries and repeated reads.

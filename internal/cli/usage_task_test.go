@@ -79,6 +79,7 @@ func TestRunUsageTaskAllKeepsWhatIsMissingOrUnassigned(t *testing.T) {
 	const (
 		parent = "00000000-0000-4000-8000-00000000000a"
 		child  = "00000000-0000-4000-8000-00000000000b"
+		nested = "00000000-0000-4000-8000-00000000000c"
 	)
 	// A sidecar with one call at the given time, and extra steps.
 	doc := func(id, response, at string, extra ...string) string {
@@ -91,18 +92,32 @@ func TestRunUsageTaskAllKeepsWhatIsMissingOrUnassigned(t *testing.T) {
 	const before, inside = "2026-12-01T10:00:00Z", "2026-12-06T10:00:00Z"
 	idle := func(step string) string { return doc(parent, "p", before, step) }
 
+	native := func(doc string) string {
+		return strings.Replace(doc, `"steps"`, fmt.Sprintf(`"metadata":{"parentConversationId":%q},"steps"`, parent), 1)
+	}
+	linked := func(doc string) string {
+		return strings.Replace(doc, `"steps"`, fmt.Sprintf(`"agyReader":{"parentCascadeId":%q},"steps"`, child), 1)
+	}
+
 	for _, tc := range []struct {
 		name   string
 		files  []string
 		listed string // the one task's session, "" for none
-		unlink string // its unlinked reason
-		dups   int
+		// beside is set when the calls in range are also unassigned in the task
+		// of parent, which has none of its own.
+		beside  bool
+		unlink  string // its unlinked reason
+		dups    int
+		undated int
 	}{
-		{name: "saved unlinked child", files: []string{idle(launched(before)), doc(child, "c", inside)}, listed: child},
+		{name: "saved unlinked child", files: []string{idle(launched(before)), doc(child, "c", inside)}, listed: child, beside: true},
 		{name: "child not saved", files: []string{idle(launched(inside))}, listed: parent, unlink: "no readable saved copy"},
 		{name: "launch without a time", files: []string{idle(launched(""))}, listed: parent, unlink: "no readable saved copy"},
 		{name: "launch before the range", files: []string{idle(launched(before))}},
 		{name: "idle unlinked child", files: []string{idle(launched(before)), doc(child, "c", before)}},
+		{name: "only a native parent link", files: []string{doc(parent, "p", before), native(doc(child, "c", inside))}, listed: child, beside: true},
+		{name: "calls below an idle unlinked child", files: []string{idle(launched(before)), doc(child, "c", before), linked(doc(nested, "n", inside))}, listed: child, beside: true},
+		{name: "only a call without a time", files: []string{doc(parent, "p", "")}, listed: parent, undated: 1},
 		{name: "only repeats", files: []string{doc(parent, "p", before), doc(child, "p", before)}, listed: child, dups: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -132,6 +147,7 @@ func TestRunUsageTaskAllKeepsWhatIsMissingOrUnassigned(t *testing.T) {
 					} `json:"unlinked"`
 				} `json:"tasks"`
 				Duplicates int `json:"duplicateRecords"`
+				Undated    int `json:"undatedCalls"`
 			}
 			if err := json.Unmarshal([]byte(run("json")), &got); err != nil {
 				t.Fatal(err)
@@ -139,8 +155,8 @@ func TestRunUsageTaskAllKeepsWhatIsMissingOrUnassigned(t *testing.T) {
 			text := run("text")
 			// A saved child with calls in range is a task itself, beside its
 			// idle launcher.
-			if tc.name == "saved unlinked child" {
-				if len(got.Tasks) != 2 || got.Tasks[1].Session != parent || len(got.Tasks[1].Unlinked) != 1 {
+			if tc.beside {
+				if len(got.Tasks) != 2 || got.Tasks[0].Session != tc.listed || got.Tasks[1].Session != parent || len(got.Tasks[1].Unlinked) == 0 {
 					t.Fatalf("tasks = %+v", got.Tasks)
 				}
 				for _, want := range []string{"Task " + parent, "launched by " + parent + ": its saved copy has no parent link", "Unassigned, not in the task total: 1 calls  200K uncached input"} {
@@ -156,7 +172,7 @@ func TestRunUsageTaskAllKeepsWhatIsMissingOrUnassigned(t *testing.T) {
 				}
 				return
 			}
-			if len(got.Tasks) != 1 || got.Tasks[0].Session != tc.listed || got.Duplicates != tc.dups {
+			if len(got.Tasks) != 1 || got.Tasks[0].Session != tc.listed || got.Duplicates != tc.dups || got.Undated != tc.undated {
 				t.Fatalf("json = %+v", got)
 			}
 			if !strings.Contains(text, "\nTask "+tc.listed+"\n") {
@@ -167,6 +183,50 @@ func TestRunUsageTaskAllKeepsWhatIsMissingOrUnassigned(t *testing.T) {
 			}
 			if tc.dups > 0 && !strings.Contains(text, "repeats counted in "+parent) {
 				t.Errorf("text lacks where the repeat is counted:\n%s", text)
+			}
+		})
+	}
+}
+
+// The line for the tasks that --top leaves out says when they have unassigned
+// calls (agy-reader#k2c8).
+func TestRunUsageTaskTopNamesFoldedUnassigned(t *testing.T) {
+	const (
+		parent = "00000000-0000-4000-8000-00000000000a"
+		child  = "00000000-0000-4000-8000-00000000000b"
+	)
+	const call = `"generatorMetadata":[{"stepIndices":[0],"chatModel":{"usage":{"responseId":"c","inputTokens":"20"}}}],`
+	doc := func(id, calls, launch string) string {
+		return fmt.Sprintf(`{"cascadeId":%q,%s"steps":[{"metadata":{"createdAt":"2026-12-06T10:00:00Z"}}%s]}`, id, calls, launch)
+	}
+	launch := fmt.Sprintf(`,{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","invokeSubagent":{"results":[{"conversationId":%q}]}}`, child)
+	for _, tc := range []struct{ name, launch, top, want string }{
+		{"unassigned", launch, "1", "(1 more tasks, 1 with unassigned calls; --top=0 lists all)"},
+		{"no unassigned", `,{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","invokeSubagent":{"results":[{"conversationId":"00000000-0000-4000-8000-00000000000d"}]}}`, "1", "(1 more tasks)"},
+		{"all listed", launch, "0", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "conversations")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for name, body := range map[string]string{"p": doc(parent, "", tc.launch), "c": doc(child, call, "")} {
+				if err := os.WriteFile(filepath.Join(dir, name+".trajectory.json"), []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var out, errOut bytes.Buffer
+			if err := runUsageAt([]string{"--root", root, "--since", "2026-12-05", "--until", "2026-12-08", "--task=all", "--top", tc.top}, &out, &errOut, time.Now(), time.UTC); err != nil {
+				t.Fatalf("%v\n%s", err, errOut.String())
+			}
+			text := out.String()
+			if tc.want == "" {
+				if strings.Contains(text, "more tasks") || !strings.Contains(text, "Task "+parent) {
+					t.Errorf("not every task is listed:\n%s", text)
+				}
+			} else if !strings.Contains(text, "\n"+tc.want+"\n") {
+				t.Errorf("text lacks %q:\n%s", tc.want, text)
 			}
 		})
 	}
