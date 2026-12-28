@@ -160,7 +160,7 @@ func (q historyQuery) changes(c mcp.Conversation, saved mcp.SavedSteps, warn fun
 			change.Root, change.SessionID = mcp.Redact(c.Root), mcp.Redact(saved.ID)
 			change.Source, change.Request = saved.Source, request
 			// A restored copy's file name may differ from the recorded id.
-			change.Open = showStep(n, shellWord(change.Root), mcp.Redact(c.ID))
+			change.Open = showStep(n, shellRoot(c.Root, change.Root), mcp.Redact(c.ID))
 			changes = append(changes, change)
 		default:
 			if first == len(changes) {

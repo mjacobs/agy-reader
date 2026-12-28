@@ -11,11 +11,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mjacobs/agy-reader/internal/mcp"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
 )
 
@@ -503,8 +505,17 @@ func TestBriefMaskedChildIsNotMissing(t *testing.T) {
 
 func TestBriefControlCharactersInNames(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "store\n'資料")
-	testfixture.MarkCLIRoot(t, root)
 	id := "sample\x1b[31m\nCheck"
+	if runtime.GOOS == "windows" {
+		// Win32 forbids these file names, so test the rendered text in memory.
+		show := showStep(1, shellWord(root), id)
+		out := briefText(mcp.Brief{SessionID: id, Events: []mcp.BriefEvent{{Step: 1, Kind: "request", Show: show}}})
+		lacks(t, "terminal controls", out, "\x1b", "\nCheck", "store\n")
+		contains(t, "open", out, show)
+		checkShowArgs(t, show, root, id)
+		return
+	}
+	testfixture.MarkCLIRoot(t, root)
 	data, err := json.Marshal(map[string]any{"cascadeId": id, "steps": briefSample(t)[:1]})
 	if err != nil {
 		t.Fatal(err)

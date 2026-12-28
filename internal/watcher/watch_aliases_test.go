@@ -516,6 +516,13 @@ func TestRunLoopRetargetedAliasDeleteEdgeCases(t *testing.T) {
 
 	t.Run("retargeted alias keeps lock if direct path also disappeared", func(t *testing.T) {
 		storeA, alias, srv := newAliasedStore(t)
+		if runtime.GOOS == "windows" {
+			// The open watch lock prevents moving the store. Give it a
+			// second name we can remove while the watcher is running.
+			direct := filepath.Join(t.TempDir(), "direct")
+			symlinkT(t, storeA, direct)
+			storeA = direct
+		}
 		storeB := filepath.Join(t.TempDir(), "store-b")
 		seedPB(t, storeB, "conversations", "bbb", time.Now())
 		advertiseCLIDaemon(t, storeB, srv.URL)
@@ -530,7 +537,9 @@ func TestRunLoopRetargetedAliasDeleteEdgeCases(t *testing.T) {
 		// Take the direct path away first, then delete the retargeted alias.
 		// Rename the store, because the watch can create its lock file again while
 		// os.RemoveAll runs, which then fails with "directory not empty".
-		if err := os.Rename(storeA, storeA+"-gone"); err != nil {
+		if runtime.GOOS == "windows" {
+			remove(t, storeA)
+		} else if err := os.Rename(storeA, storeA+"-gone"); err != nil {
 			t.Fatal(err)
 		}
 		remove(t, alias)

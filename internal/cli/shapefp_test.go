@@ -4,11 +4,16 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
 func TestCollectSidecarsTreatsDirectoryMetacharactersLiterally(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "[audit]?corpus")
+	name := "[audit]?corpus"
+	if runtime.GOOS == "windows" {
+		name = "[audit]corpus" // Brackets are glob metacharacters. Windows forbids '?'.
+	}
+	dir := filepath.Join(t.TempDir(), name)
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -831,7 +831,10 @@ func TestShowIsOfflineReadOnlyAndMasked(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
 	defer server.Close()
 	t.Setenv("ANTIGRAVITY_DAEMON_URL", server.URL)
-	t.Setenv("TMPDIR", t.TempDir())
+	scratch := t.TempDir()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, scratch)
+	}
 
 	root, dir := showStore(t)
 	testfixture.AdvertiseCLIDaemon(t, root, server.URL)
@@ -849,6 +852,9 @@ func TestShowIsOfflineReadOnlyAndMasked(t *testing.T) {
 	// One more, damaged, whose error must stay masked too.
 	writeFileT(t, filepath.Join(dir, exChild+".trajectory.json"), []byte(`{"steps":"`+secret+`"}`))
 
+	// Finish the fixture with a known directory timestamp. On NTFS the
+	// last setup write can otherwise appear during the first read.
+	setDay(t, dir, 1)
 	before := testfixture.SnapshotTree(t, root)
 	for _, args := range [][]string{{"--list"}, {"latest"}, {exHealth}, {exPricing, "--around=1"}, {exChild}, {"aaaa"}} {
 		out, msg, err := show(append(args, "--root", root)...)
@@ -864,7 +870,7 @@ func TestShowIsOfflineReadOnlyAndMasked(t *testing.T) {
 	if n := calls.Load(); n != 0 {
 		t.Errorf("%d daemon calls", n)
 	}
-	if left, _ := os.ReadDir(os.Getenv("TMPDIR")); len(left) != 0 {
+	if left, _ := os.ReadDir(scratch); len(left) != 0 {
 		t.Errorf("private copies left behind: %v", left)
 	}
 }
@@ -1017,6 +1023,7 @@ func TestShowNeverWritesToAStore(t *testing.T) {
 			opens := name != "nothing readable" && name != "unfinished transaction"
 			other, otherDir := showStore(t)
 			writeFileT(t, filepath.Join(otherDir, exHealth+".trajectory.json"), raw)
+			setDay(t, dir, 1)
 			before := testfixture.SnapshotTree(t, root)
 			for _, form := range []struct {
 				args  []string
