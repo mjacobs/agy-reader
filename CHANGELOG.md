@@ -149,6 +149,20 @@
   canceled commands, approved MCP calls without timestamps, reads of protected
   files, and some rejected or canceled calls. See
   [`saved164`](docs/completeness.md#supported-representation).
+- A token no longer goes to another program that takes over the port of T3 Code or the
+  CLI. Once the watcher had found a daemon on a port, it kept sending
+  `ANTIGRAVITY_CSRF_TOKEN` there, also after the daemon had quit and another local
+  program had taken the port. It now identifies the daemon again on every new
+  connection before it sends a token, for T3 Code and for a CLI whose process it can
+  see. See [T3 Code sessions](docs/surfaces.md#t3-code-antigravity-acp-sessions).
+- One T3 Code port that does not answer no longer delays every other store by 2
+  seconds at each poll. A T3 Code server that needs 2 to 10 seconds to list its
+  conversations is now found, and a watch with an idle timeout no longer ends while
+  it waits for that list. See [Watch mode](docs/watch-mode.md).
+- Watch mode no longer goes back to re-checking quiet conversations every few
+  minutes when a second upgrade soon after the first changes the verification
+  rules without rewriting the sidecars. It forgot which sidecars it had written
+  and took them for recent activity. See [Watch mode](docs/watch-mode.md).
 
 ## v0.2.0 (2026-12-24)
 

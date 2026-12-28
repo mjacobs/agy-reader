@@ -189,7 +189,7 @@ func TestSharedServerUsedByDiscovery(t *testing.T) {
 	sharedServerProc = proc
 	t.Cleanup(func() { sharedServerProc = old })
 
-	want := Connection{BaseURL: "http://127.0.0.1:46391", Token: "shared-secret", Shared: true}
+	want := Connection{BaseURL: "http://127.0.0.1:46391", Token: "shared-secret", Shared: true, Process: true}
 	if conn, ok, err := SharedServerConnection(root); !ok || err != nil || conn != want {
 		t.Fatalf("SharedServerConnection = %+v, %v, %v", conn, ok, err)
 	}

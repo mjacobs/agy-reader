@@ -21,6 +21,13 @@ daemon has been idle that long. A root is never idle after a single poll: when
 the interval is at least the timeout, it still gets a second poll before the
 process exits (agy-reader#kgvv).
 
+The stores take turns within a poll. When T3 Code's port accepts connections but does
+not answer, the watcher waits up to 2 seconds once and then goes on with the other
+stores. The request stays open for up to 10 seconds, and the next poll of that store uses the
+answer. Until then the store keeps the address it had and the poll does not count toward
+the idle timeout. A port that has not answered within 10 seconds counts as idle again, and each
+later request to it holds up a poll for at most 150 milliseconds.
+
 When the daemon's full response matches the saved conversation but its
 ordinary response keeps differing in content, watch retries that conversation
 after 30 seconds, 2 minutes, 10 minutes, then hourly. The first poll after
@@ -163,7 +170,13 @@ commit, still forces a full check on the next tick, however long the limit; the
 limit only bounds how long a change that leaves all of that metadata as it was
 could go unnoticed. ctime is set by the kernel and cannot be set back, so
 backdating a file's mtime cannot lengthen reuse. Entries are discarded
-across reboots or verification-profile/cache-format changes. Only full successful
+across reboots or verification-profile/cache-format changes. Which sidecars the
+watcher wrote is kept across a restart, also into a build with other verification
+rules: every session is then checked once under the new rules, and quiet ones get
+their long limit back at once. A reboot or a new cache format forgets it, on
+macOS every restart of the watcher does, and so
+does a watcher killed before it finishes a poll for that poll's writes; those
+sessions start again from the short limit. Only full successful
 checks create entries; errors and incomplete results remain retryable. The cache
 contains paths, file metadata (including that of each sidecar the watcher
 wrote), and an optional `Read` diagnostic (`"private"` or
@@ -267,8 +280,8 @@ the address and looks for another daemon; one pinned with
 `ANTIGRAVITY_DAEMON_URL` keeps trying the pinned address, without the token
 unless `ANTIGRAVITY_CSRF_TOKEN` supplies one. The explicit credential is also
 used when the reader tries another daemon through automatic fallback. If the
-server stops after confirmation and another program takes its port within the
-same poll, that program can still receive the token. The watcher still tries
+address is pinned, the server stops after confirmation and another program takes
+its port within the same poll, that program can still receive the token. The watcher still tries
 the shared server first on each poll if it keeps returning an outdated copy.
 That slows the poll, and the reader verifies the copy before writing it.
 

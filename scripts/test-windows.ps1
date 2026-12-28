@@ -41,6 +41,7 @@ try {
         'TestMovedArchiveLogFollowsDatabase', 'TestCheckMovedArchiveCleanAndWAL',
         'TestMCPSessionStdioRedactionAndImmutability', 'TestBackupConversationIncludesCommittedWAL',
         'TestRunLoopWaitsForOtherProcessAndTakesOverAfterCrash', 'TestWatchTickDaemonDown',
+        'TestClosedPortAndOtherServiceBothMeanDaemonGone',
         'TestRunLoopSyncsIDEStoreReachedThroughCLISymlink', 'TestPollThatSyncsKeepsWatchRunning',
         'TestDeferredCheckKeepsStaleCopyWait',
         'TestHistorySample', 'TestFetchByIDRejectsWrongConversationFromSymlinkedWAL',

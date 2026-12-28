@@ -20,6 +20,7 @@ func ConnectionsContext(ctx context.Context, root string) []Connection {
 		}
 	}
 	for _, conn := range discoverCLIConnections(root) {
+		conn.Process = true
 		if len(candidates) == 0 || !sameLocalEndpoint(conn.BaseURL, candidates[0].BaseURL) {
 			candidates = append(candidates, conn)
 		}
