@@ -342,6 +342,20 @@ class TestScrubber(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "not a list"):
             fetch({"first": {}}, {"steps": [{}]})
 
+    def test_fetch_trajectory_refuses_an_empty_value_where_a_list_belongs(self) -> None:
+        cid = "10000000-0000-4000-8000-000000000001"
+        for field, key, total_key in (
+            ("steps", "steps", "numTotalSteps"),
+            ("generatorMetadata", "GeneratorMetadata", "numTotalGeneratorMetadata"),
+        ):
+            for value in ({}, "", 0, False):
+                for totals in ({}, {total_key: 0}, {total_key: 2}):
+                    first = {"trajectory": {"cascadeId": cid, key: value}, **totals}
+                    with self.subTest(key=key, value=value, totals=totals), mock.patch.object(
+                        cpc, "_post_json", side_effect=[first, {field: [{}, {}]}]
+                    ), self.assertRaisesRegex(RuntimeError, "not a list"):
+                        cpc._fetch_trajectory("http://127.0.0.1:1", cid, full=True)
+
     def test_post_json_refuses_a_total_written_twice(self) -> None:
         def post(body: str) -> dict:
             with mock.patch.object(cpc.urllib.request, "urlopen") as urlopen:

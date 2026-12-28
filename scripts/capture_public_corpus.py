@@ -527,6 +527,9 @@ def _fetch_trajectory(
         ("executorMetadatas", "GetCascadeTrajectoryExecutorMetadatas", "executorMetadataOffset", "executorMetadata"),
     ):
         total_key = TOTAL_KEYS[field]
+        for key, value in traj.items():
+            if _is_key(key, field) and value is not None and not isinstance(value, list):
+                raise RuntimeError(f"trajectory {key} is not a list for {cascade_id}")
         # An absent total says nothing about the list; zero says it is empty. The
         # accepted values are those of the Go reader (internal/daemon/recovery.go).
         spellings = [k for k in resp if _is_key(k, total_key)]
@@ -537,9 +540,7 @@ def _fetch_trajectory(
             continue
         if type(total) is not int or not 0 <= total <= 100000:
             raise RuntimeError(f"invalid {total_key}={total!r} for {cascade_id}")
-        items = traj.get(field) or []
-        if not isinstance(items, list):
-            raise RuntimeError(f"trajectory {field} is not a list for {cascade_id}")
+        items = list(traj.get(field) or [])
         if len(items) > total:
             raise RuntimeError(f"{field} has {len(items)} items, more than {total_key}={total} for {cascade_id}")
         while len(items) < total:
