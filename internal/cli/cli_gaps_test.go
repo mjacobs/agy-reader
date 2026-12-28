@@ -402,9 +402,9 @@ func TestCLIDoctorHealthAndVersionSkew(t *testing.T) {
 
 // agy-reader#4r35: the documented IDE-only check passes with another agy on PATH.
 func TestDoctorIDEStoreWithOtherCLIVersion(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := tempCLIHome(t)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 	for _, name := range []string{"ANTIGRAVITY_CLI_ROOT", "ANTIGRAVITY_DAEMON_URL", "ANTIGRAVITY_CSRF_TOKEN"} {
 		t.Setenv(name, "")
 	}
@@ -413,7 +413,7 @@ func TestDoctorIDEStoreWithOtherCLIVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(home, "bin")
-	testfixture.WriteFakeAgy(t, bin, "9.9.9", "")
+	writeDoctorAgy(t, bin, "9.9.9")
 	t.Setenv("PATH", bin)
 
 	var stdout, stderr bytes.Buffer
