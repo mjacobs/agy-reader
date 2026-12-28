@@ -82,8 +82,8 @@ func TestHandoffSamples(t *testing.T) {
 				contains(t, "excerpts", excerpts, "PingContext", "## Excerpts")
 				lacks(t, "excerpts", excerpts, "/workspace", "file:")
 			}
-			if !maps.Equal(before, testfixture.SnapshotTree(t, root)) {
-				t.Error("handoff changed the store")
+			if after := testfixture.SnapshotTree(t, root); !maps.Equal(before, after) {
+				t.Errorf("handoff changed the store:\nbefore %v\nafter  %v", before, after)
 			}
 		})
 	}
