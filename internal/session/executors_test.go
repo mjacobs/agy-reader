@@ -22,6 +22,7 @@ import (
 	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/session"
+	"github.com/mjacobs/agy-reader/internal/storepath"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
 	"github.com/mjacobs/agy-reader/internal/watcher"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -509,7 +510,7 @@ func TestWatchNeverComparesExecutors(t *testing.T) {
 		if asked := d.Asked(); got != synced || upToDate != 1-synced || len(asked) != 0 {
 			t.Fatalf("%s: synced %d, up to date %d, pages %v\n%s", why, got, upToDate, asked, logs.String())
 		}
-		if note := "34 executor metadata records omitted (not checked; to check them: agy-reader --root " + root + " --sync " + testfixture.LargeID + ")"; synced == 1 && !strings.Contains(logs.String(), note) {
+		if note := "34 executor metadata records omitted (not checked; to check them: agy-reader --root " + storepath.ShellWord(root) + " --sync " + testfixture.LargeID + ")"; synced == 1 && !strings.Contains(logs.String(), note) {
 			t.Fatalf("%s:\n%s", why, logs.String())
 		}
 	}

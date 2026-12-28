@@ -3,6 +3,7 @@ package subagent
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -29,6 +30,28 @@ func settledCache(maxEntries int, clock *time.Time) *EvidenceCache {
 	return c
 }
 
+// Only Linux and macOS provide device, inode and change time for parent
+// evidence. Without those identities every pass must bypass the cache,
+// including its miss counter, and still read the sidecars.
+func checkEvidenceCache(t *testing.T, c *EvidenceCache, wantHits, wantMisses int64, wantLen int) {
+	t.Helper()
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		wantHits, wantMisses, wantLen = 0, 0, 0
+	}
+	hits, misses := c.Stats()
+	if hits != wantHits || misses != wantMisses || c.Len() != wantLen {
+		t.Fatalf("hits=%d misses=%d len=%d, want %d,%d,%d", hits, misses, c.Len(), wantHits, wantMisses, wantLen)
+	}
+}
+
+func scanEvidenceFixtures(t *testing.T, dir string, c *EvidenceCache, count int) {
+	t.Helper()
+	report, err := BackfillWithCache(dir, nil, c)
+	if err != nil || report.Scanned != count || len(report.Diagnostics) != 0 {
+		t.Fatalf("scan of %d sidecars: %+v, %v", count, report, err)
+	}
+}
+
 func TestEvidenceCacheReusesSettledFilesAndSupportsRoot(t *testing.T) {
 	dir := t.TempDir()
 	writeEvidenceFixture(t, filepath.Join(dir, testParentA+".trajectory.json"),
@@ -47,10 +70,7 @@ func TestEvidenceCacheReusesSettledFilesAndSupportsRoot(t *testing.T) {
 	if rep1.Scanned != 2 || rep1.Unchanged != 1 || rep1.Unresolved != 1 {
 		t.Fatalf("pass 1 report: %+v", rep1)
 	}
-	hits, misses := evCache.Stats()
-	if hits != 0 || misses != 2 || evCache.Len() != 2 {
-		t.Fatalf("after pass 1: hits=%d misses=%d len=%d, want 0,2,2", hits, misses, evCache.Len())
-	}
+	checkEvidenceCache(t, evCache, 0, 2, 2)
 
 	// Pass 2: both files unchanged & settled -> 2 hits, 0 new misses.
 	rep2, err := BackfillWithCache(dir, nil, evCache)
@@ -60,10 +80,7 @@ func TestEvidenceCacheReusesSettledFilesAndSupportsRoot(t *testing.T) {
 	if rep2.Scanned != 2 || rep2.Unchanged != 1 || rep2.Unresolved != 1 {
 		t.Fatalf("pass 2 report: %+v", rep2)
 	}
-	hits, misses = evCache.Stats()
-	if hits != 2 || misses != 2 {
-		t.Fatalf("after pass 2: hits=%d misses=%d, want 2,2", hits, misses)
-	}
+	checkEvidenceCache(t, evCache, 2, 2, 2)
 
 	// Pass 3 via BackfillInWithCache on the same directory reuses the same entries.
 	root, err := os.OpenRoot(dir)
@@ -78,10 +95,7 @@ func TestEvidenceCacheReusesSettledFilesAndSupportsRoot(t *testing.T) {
 	if rep3.Scanned != 2 || rep3.Unchanged != 1 || rep3.Unresolved != 1 {
 		t.Fatalf("pass 3 report: %+v", rep3)
 	}
-	hits, misses = evCache.Stats()
-	if hits != 4 || misses != 2 {
-		t.Fatalf("after pass 3: hits=%d misses=%d, want 4,2", hits, misses)
-	}
+	checkEvidenceCache(t, evCache, 4, 2, 2)
 }
 
 func TestEvidenceCacheSkipsRecentMtimeAndCtimeAndClockRegression(t *testing.T) {
@@ -98,34 +112,20 @@ func TestEvidenceCacheSkipsRecentMtimeAndCtimeAndClockRegression(t *testing.T) {
 	// While now is within minAge of ctime, the file must NOT be cached.
 	now := time.Now()
 	evCache := settledCache(64, &now)
-	for round := range 2 {
-		if _, err := BackfillWithCache(dir, nil, evCache); err != nil {
-			t.Fatalf("round %d: %v", round, err)
-		}
+	for range 2 {
+		scanEvidenceFixtures(t, dir, evCache, 1)
 	}
-	hits, misses := evCache.Stats()
-	if hits != 0 || misses != 2 || evCache.Len() != 0 {
-		t.Fatalf("recent ctime cached unexpectedly: hits=%d misses=%d len=%d", hits, misses, evCache.Len())
-	}
+	checkEvidenceCache(t, evCache, 0, 2, 0)
 
 	// Advance clock past minAge -> now settled and cached.
 	now = now.Add(10 * time.Second)
-	if _, err := BackfillWithCache(dir, nil, evCache); err != nil {
-		t.Fatal(err)
-	}
-	if evCache.Len() != 1 {
-		t.Fatalf("expected settled entry cached, len=%d", evCache.Len())
-	}
+	scanEvidenceFixtures(t, dir, evCache, 1)
+	checkEvidenceCache(t, evCache, 0, 3, 1)
 
 	// Simulate clock jumping backwards so cached file looks too recent -> must miss and evict.
 	now = time.Now()
-	if _, err := BackfillWithCache(dir, nil, evCache); err != nil {
-		t.Fatal(err)
-	}
-	hits, misses = evCache.Stats()
-	if hits != 0 || misses != 4 || evCache.Len() != 0 {
-		t.Fatalf("clock regression served stale entry: hits=%d misses=%d len=%d", hits, misses, evCache.Len())
-	}
+	scanEvidenceFixtures(t, dir, evCache, 1)
+	checkEvidenceCache(t, evCache, 0, 4, 0)
 }
 
 func TestEvidenceCacheInvalidatesOnSameSizeSameMtimeCtimeChange(t *testing.T) {
@@ -322,9 +322,7 @@ func TestEvidenceCacheNeverCachesCorruptAndEvictsOnCorruption(t *testing.T) {
 	if len(rep1.Diagnostics) != 1 || rep1.Diagnostics[0].Kind != DiagnosticUnreadable {
 		t.Fatalf("pass 1 diagnostics = %+v", rep1.Diagnostics)
 	}
-	if evCache.Len() != 1 {
-		t.Fatalf("corrupt file should not be cached: len=%d, want 1", evCache.Len())
-	}
+	checkEvidenceCache(t, evCache, 0, 2, 1)
 
 	// Repair the corrupt file -> picked up on next pass and stamped.
 	writeEvidenceFixture(t, corruptPath, `{"cascadeId":"`+testChildA+`","metadata":{"parentConversationId":"`+testParentA+`"},"steps":[]}`)
@@ -370,38 +368,22 @@ func TestEvidenceCacheBoundedLRUEviction(t *testing.T) {
 
 	now := time.Now().Add(10 * time.Second)
 	evCache := settledCache(3, &now)
+	scanEvidenceFixtures(t, dir, evCache, len(ids))
+	checkEvidenceCache(t, evCache, 0, 5, 3)
 
-	if _, err := BackfillWithCache(dir, nil, evCache); err != nil {
-		t.Fatal(err)
-	}
-	if evCache.Len() != 3 {
-		t.Fatalf("cache len = %d, want bounded 3", evCache.Len())
-	}
+	// Reading in the same order evicts the remaining entries before reuse.
+	scanEvidenceFixtures(t, dir, evCache, len(ids))
+	checkEvidenceCache(t, evCache, 0, 10, 3)
 
-	// Running again: ids[0] and ids[1] were evicted so they miss (evicting ids[2], ids[3]),
-	// and the bound still holds.
-	if _, err := BackfillWithCache(dir, nil, evCache); err != nil {
-		t.Fatal(err)
-	}
-	if evCache.Len() != 3 {
-		t.Fatalf("cache len after pass 2 = %d, want bounded 3", evCache.Len())
-	}
 	// If we only read the 3 most recently cached files, all 3 hit.
 	dirSmall := t.TempDir()
 	for _, id := range ids[:3] {
 		writeEvidenceFixture(t, filepath.Join(dirSmall, id+".trajectory.json"), `{"cascadeId":"`+id+`","steps":[]}`)
 	}
 	evSmall := settledCache(3, &now)
-	if _, err := BackfillWithCache(dirSmall, nil, evSmall); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := BackfillWithCache(dirSmall, nil, evSmall); err != nil {
-		t.Fatal(err)
-	}
-	hits, misses := evSmall.Stats()
-	if hits != 3 || misses != 3 || evSmall.Len() != 3 {
-		t.Fatalf("small bounded cache: hits=%d misses=%d len=%d, want 3,3,3", hits, misses, evSmall.Len())
-	}
+	scanEvidenceFixtures(t, dirSmall, evSmall, 3)
+	scanEvidenceFixtures(t, dirSmall, evSmall, 3)
+	checkEvidenceCache(t, evSmall, 3, 3, 3)
 }
 
 func TestEvidenceCacheEvictsAfterSelfStamp(t *testing.T) {
@@ -421,9 +403,7 @@ func TestEvidenceCacheEvictsAfterSelfStamp(t *testing.T) {
 		t.Fatalf("pass 1: %+v", rep1)
 	}
 	// Child was evicted after stamping; parent stays cached.
-	if evCache.Len() != 1 {
-		t.Fatalf("after self-stamp len = %d, want 1", evCache.Len())
-	}
+	checkEvidenceCache(t, evCache, 0, 2, 1)
 
 	now = time.Now().Add(10 * time.Second)
 	rep2, err := BackfillWithCache(dir, nil, evCache)

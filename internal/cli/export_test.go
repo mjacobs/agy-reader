@@ -249,6 +249,9 @@ func TestTitlesLeaveStoreUntouched(t *testing.T) {
 		}
 		return list
 	}
+	if err := os.Chtimes(filepath.Dir(path), old, old); err != nil {
+		t.Fatal(err)
+	}
 	before := files()
 	var out, msg bytes.Buffer
 	if err := RunListTitles(context.Background(), &out, &msg, []string{root}, false, false); err != nil {

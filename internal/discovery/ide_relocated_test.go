@@ -375,17 +375,20 @@ func physicalSpellings(t *testing.T, dirs ...string) []string {
 	return out
 }
 
-// presentPath makes the isDefaultIDELocation walk open target wherever it
-// names alias, by either spelling of alias's directory.
+// presentPath makes the walk open target for exactly the name in alias.
+// Compare the parent by identity. On Windows, EvalSymlinks can expand a
+// short directory name that the walk still sees in a link target.
 func presentPath(t *testing.T, alias, target string) {
 	t.Helper()
-	aliases := map[string]bool{}
-	for _, dir := range physicalSpellings(t, filepath.Dir(alias)) {
-		aliases[filepath.Join(dir, filepath.Base(alias))] = true
+	parent, err := os.Stat(filepath.Dir(alias))
+	if err != nil {
+		t.Fatal(err)
 	}
 	present := func(p string) string {
-		if aliases[filepath.Clean(p)] {
-			return target
+		if filepath.Base(p) == filepath.Base(alias) {
+			if dir, err := os.Stat(filepath.Dir(p)); err == nil && os.SameFile(parent, dir) {
+				return target
+			}
 		}
 		return p
 	}

@@ -557,6 +557,10 @@ func FetchByIDPolicy(ctx context.Context, roots []string, id string, skipUnreada
 		if err == nil && traj != nil && served.CascadeID != id && !strings.EqualFold(traj.CascadeID, id) {
 			return nil, "", fmt.Errorf("session %s resolved to cascadeId %q, does not match requested %q", served.PBPath, traj.CascadeID, id)
 		}
+		if err != nil && traj == nil {
+			// A failed daemon read is not evidence that a sidecar is usable.
+			return nil, "", err
+		}
 		return traj, served.SidecarPath, err
 	}
 

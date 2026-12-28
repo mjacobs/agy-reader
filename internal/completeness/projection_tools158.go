@@ -75,7 +75,7 @@ func projectDefineSubagent158(step, generic, result, payload protoreflect.Messag
 // completed result, its effective-grant approval and T3 Code's approval are
 // qualified. Permission records stay on the same cloned step, so neither copy
 // is silently discarded.
-func projectMCP158(step, generic, result, payload protoreflect.Message) (proto.Message, error) {
+func projectMCP158(step, generic, result, payload protoreflect.Message, offline bool) (proto.Message, error) {
 	unsupported := errors.New("unsupported MCP tool projection")
 	status := statusName(step)
 	failed := status == "CORTEX_STEP_STATUS_ERROR"
@@ -100,7 +100,13 @@ func projectMCP158(step, generic, result, payload protoreflect.Message) (proto.M
 	hasP, hasI := step.Has(f.ByName("permissions")), step.Has(f.ByName("completed_interactions"))
 	resultField := protoreflect.Name("result_string")
 	// A long result of a call T3 Code approved is only in the output file.
-	if uri := tool143Get(m, "result_uri").String(); uri != "" && hasP && !failed {
+	uri := tool143Get(m, "result_uri").String()
+	// A saved Windows MCP call can reference its own output without an approval.
+	// Do not infer a grant or read the file. Both references must still agree.
+	drive, local := strings.CutPrefix(uri, "file:///")
+	_, validDrive := drivePath(drive)
+	unprompted := offline && !hasP && !hasI && local && validDrive
+	if uri != "" && (hasP || unprompted) && !failed {
 		if uri != tool143Get(result, "full_output_uri").String() || !ownOutput164(step, uri) {
 			return nil, unsupported
 		}
@@ -169,7 +175,7 @@ func failedRead158Candidate(step protoreflect.Message) bool {
 	text := tool143Get(tool143Get(step, "error").Message(), "short_error").String()
 	return (text == missingFileError && tool143Get(tool143Get(step, "metadata").Message(), "pre_tool_hook_results").List().Len() == 0) || strings.HasPrefix(text, "invalid line range: StartLine ") || strings.HasPrefix(text, "failed to unmarshal result from hook ")
 }
-func projectFailedRead158(step, generic protoreflect.Message) (proto.Message, error) {
+func projectFailedRead158(step, generic protoreflect.Message, offline bool) (proto.Message, error) {
 	unsupported := errors.New("unsupported failed read_file projection")
 	if genericToolName(step) != "read_file" || statusName(step) != "CORTEX_STEP_STATUS_ERROR" ||
 		!onlyFields(step, fieldSet("type", "status", "metadata", "generic", "error", "permissions", "completed_interactions")) || !genericArgsAllowed(generic, "Path", "StartLine", "EndLine") || !argumentsPresented(generic, step) {
@@ -184,8 +190,8 @@ func projectFailedRead158(step, generic protoreflect.Message) (proto.Message, er
 		return nil, unsupported
 	}
 	short, full := tool143Get(failure, "short_error").String(), tool143Get(failure, "full_error").String()
-	path, ok := genericArg(generic, "Path")
-	if !ok || !verbatimURIPath(path) || skillFileRead146(path) {
+	path, ok := failedURIPath(generic, offline)
+	if !ok || skillFileRead146(path) {
 		return nil, unsupported
 	}
 	hooks := tool143Get(tool143Get(step, "metadata").Message(), "pre_tool_hook_results").List()

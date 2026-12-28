@@ -21,6 +21,7 @@ import (
 func TestCLIHealthyRootCannotHideUnknownSQLiteCoverage(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config")) // no IDE logs -> IDE daemon undiscoverable
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
 	t.Setenv("ANTIGRAVITY_DAEMON_URL", "")

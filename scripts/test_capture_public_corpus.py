@@ -132,7 +132,9 @@ class TestScrubber(unittest.TestCase):
             (sweep / "corpus" / f"{cid}.trajectory.json").write_text(json.dumps(payload), encoding="utf-8")
             (sweep / "full" / f"{cid}.full.json").write_text(json.dumps(payload), encoding="utf-8")
             (sweep / "manifest.json").write_text(
-                json.dumps({"manifestVersion": 5, "complete": True, "sessions": [{"fileId": cid}]}),
+                json.dumps(
+                    {"manifestVersion": 5, "complete": True, "sessions": [{"fileId": cid, "readerSync": "verified"}]}
+                ),
                 encoding="utf-8",
             )
             sweep_out = Path(td) / "sweep-out"
@@ -283,12 +285,68 @@ class TestScrubber(unittest.TestCase):
         self.assertEqual(fetch([{}], numTotalSteps=None)["steps"], [{}])
         self.assertEqual(fetch([], numTotalSteps=0)["steps"], [])
 
+    def test_fetch_trajectory_reads_totals_in_any_case(self) -> None:
+        cid = "10000000-0000-4000-8000-000000000001"
+        for field, total_key, page_key in (
+            ("steps", "NumTotalSteps", "steps"),
+            ("generatorMetadata", "NUMTOTALGENERATORMETADATA", "generatorMetadata"),
+            ("executorMetadatas", "numtotalexecutormetadata", "executorMetadata"),
+        ):
+
+            def fetch(**envelope: object) -> dict:
+                first = {"trajectory": {"cascadeId": cid, field: [{}]}, **envelope}
+                with mock.patch.object(cpc, "_post_json", side_effect=[first, {page_key: [{}]}]):
+                    return cpc._fetch_trajectory("http://127.0.0.1:1", cid, full=True)
+
+            with self.subTest(total_key):
+                self.assertEqual(fetch(**{total_key: 2})[field], [{}, {}])
+                self.assertEqual(fetch(**{total_key: None})[field], [{}])
+                for total in (0, -1, "2", True, 100001, 2.0):
+                    with self.subTest(total=total), self.assertRaisesRegex(RuntimeError, "(?i)total|items"):
+                        fetch(**{total_key: total})
+                other = total_key[0].swapcase() + total_key[1:]
+                for first, second in ((2, 2), (None, 2), (2, None)):
+                    with self.subTest(first=first, second=second):
+                        with self.assertRaisesRegex(RuntimeError, "more than once"):
+                            fetch(**{total_key: first, other: second})
+
+    def test_fetch_trajectory_reads_page_keys_in_any_case(self) -> None:
+        cid = "10000000-0000-4000-8000-000000000001"
+        for field, total_key, page_key in (
+            ("steps", "numTotalSteps", "Steps"),
+            ("generatorMetadata", "numTotalGeneratorMetadata", "GENERATORMETADATA"),
+            ("executorMetadatas", "numTotalExecutorMetadata", "executormetadata"),
+        ):
+
+            def fetch(page: dict) -> list:
+                first = {"trajectory": {"cascadeId": cid, field: [{}]}, total_key: 2}
+                with mock.patch.object(cpc, "_post_json", side_effect=[first, page]):
+                    return cpc._fetch_trajectory("http://127.0.0.1:1", cid, full=True)[field]
+
+            with self.subTest(page_key):
+                self.assertEqual(fetch({page_key: [{}]}), [{}, {}])
+                other = page_key[0].swapcase() + page_key[1:]
+                with self.assertRaisesRegex(RuntimeError, "more than once"):
+                    fetch({page_key: [{}], other: [{}]})
+
+    def test_post_json_refuses_a_total_written_twice(self) -> None:
+        def post(body: str) -> dict:
+            with mock.patch.object(cpc.urllib.request, "urlopen") as urlopen:
+                urlopen.return_value.__enter__.return_value.read.return_value = body.encode()
+                return cpc._post_json("http://127.0.0.1:1", "GetCascadeTrajectory", {})
+
+        for key in ("numTotalSteps", "NumTotalGeneratorMetadata", "numTotalExecutorMetadata"):
+            with self.subTest(key), self.assertRaisesRegex(RuntimeError, "more than once"):
+                post(f'{{"{key}": 2, "{key}": 1}}')
+        self.assertEqual(post('{"numTotalSteps": 1, "other": 1, "other": 2}'), {"numTotalSteps": 1, "other": 2})
+
     def test_scrub_directory_refuses_partial_audit_sweep(self) -> None:
         cid1 = "11111111-2222-4333-8444-555555555555"
         cid2 = "22222222-3333-4444-8555-666666666666"
 
         def manifest(**extra: object) -> dict:
-            return {"manifestVersion": 5, "complete": True, "selected": 1, "sessions": [{"fileId": cid1}], **extra}
+            sessions = [{"fileId": cid1, "readerSync": "verified"}]
+            return {"manifestVersion": 5, "complete": True, "selected": 1, "sessions": sessions, **extra}
 
         cases = {
             # What a sweep leaves when the second session's full request fails.
@@ -310,6 +368,58 @@ class TestScrubber(unittest.TestCase):
                     (sweep / "manifest.json").write_text(json.dumps(man), encoding="utf-8")
                 with self.assertRaises(RuntimeError):
                     cpc.scrub_directory(sweep, Path(td) / "out")
+
+    def test_scrub_directory_refuses_unverified_conversations(self) -> None:
+        cids = [f"{n}0000000-0000-4000-8000-000000000001" for n in "1234"]
+        sessions = [
+            {"fileId": cids[0], "readerSync": "verified"},
+            {"fileId": cids[1], "readerSync": "unknown", "readerSyncReason": "invented reason"},
+            {"fileId": cids[2], "readerSync": "incomplete", "readerSyncReason": "other reason"},
+            {"fileId": cids[3]},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            sweep, out = Path(td) / "sweep", Path(td) / "out"
+            (sweep / "corpus").mkdir(parents=True)
+            (sweep / "full").mkdir()
+            for cid in cids:
+                (sweep / "corpus" / f"{cid}.trajectory.json").write_text(json.dumps({"cascadeId": cid}), encoding="utf-8")
+                # A downgraded conversation has no full response.
+                if cid != cids[2]:
+                    (sweep / "full" / f"{cid}.full.json").write_text(json.dumps({"cascadeId": cid}), encoding="utf-8")
+            (sweep / "manifest.json").write_text(
+                json.dumps({"manifestVersion": 5, "complete": True, "selected": 4, "sessions": sessions}),
+                encoding="utf-8",
+            )
+            for only in (None, {cids[0]}):
+                with self.subTest(only=only), self.assertRaises(RuntimeError) as caught:
+                    cpc.scrub_directory(sweep, out, only_slugs=only)
+                message = str(caught.exception)
+                for named in (
+                    f"{cids[1]} (unknown: invented reason)",
+                    f"{cids[2]} (incomplete: other reason)",
+                    f"{cids[3]} (no state: no reason)",
+                ):
+                    self.assertIn(named, message)
+                self.assertNotIn(cids[0], message)
+                self.assertEqual(list(out.iterdir()), [])
+
+            # The pair alone, outside the sweep, can still be imported on purpose.
+            pair = Path(td) / "refusal-case"
+            pair.mkdir()
+            shutil.copy(sweep / "corpus" / f"{cids[1]}.trajectory.json", pair / "default.json")
+            shutil.copy(sweep / "full" / f"{cids[1]}.full.json", pair / "full.json")
+            self.assertEqual([c["slug"] for c in cpc.scrub_directory(pair, out)["cases"]], ["refusal-case"])
+
+    def test_scrub_directory_refuses_a_sweep_without_a_manifest(self) -> None:
+        cid = "11111111-2222-4333-8444-555555555555"
+        with tempfile.TemporaryDirectory() as td:
+            sweep, out = Path(td) / "sweep", Path(td) / "out"
+            for sub, ext in (("corpus", "trajectory"), ("full", "full")):
+                (sweep / sub).mkdir(parents=True)
+                (sweep / sub / f"{cid}.{ext}.json").write_text(json.dumps({"cascadeId": cid}), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "without manifest.json .*records no readerSync"):
+                cpc.scrub_directory(sweep, out)
+            self.assertEqual(list(out.iterdir()), [])
 
     def test_main_live_forwards_id_start_and_exits_nonzero_on_zero_captured(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -421,6 +531,44 @@ class TestPrivacyGate(unittest.TestCase):
         for name in ("full.json", "default.json"):
             rel = f"cases/syn-synthetic-secrets/{name}: holds FAKE_TEST_"
             self.assertTrue(any(i.startswith(rel) for i in issues), issues)
+
+    def test_finds_a_marker_split_between_reply_pieces(self) -> None:
+        cid = "10000000-0000-4000-8000-000000000001"
+        pieces = [{"text": {"text": "API_KEY=FAKE_"}}, {"text": {"text": "TEST_API_KEY_1234567890abcdef"}}]
+        step = {"plannerResponse": {"steps": [{"content": {"content": pieces}}]}}
+        pair = json.dumps({"cascadeId": cid, "steps": [step]})
+        case = {"id": cid, "slug": "split", "fullFile": "full.json", "defaultFile": "default.json"}
+        listed = [f"{n}: holds FAKE_TEST_ values" for n in ("full.json", "default.json")]
+        for name, cases, want in (
+            ("unflagged", [case], listed),
+            ("flagged", [{**case, "syntheticSecrets": True}], []),
+            ("unlisted", [], sorted(listed)),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as td:
+                corpus = Path(td)
+                for file_name in ("full.json", "default.json"):
+                    (corpus / file_name).write_text(pair, encoding="utf-8")
+                (corpus / "manifest.json").write_text(json.dumps({"cases": cases}), encoding="utf-8")
+                got = [i.split(" but no case")[0] for i in cpc.check_privacy_corpus(corpus)]
+                self.assertEqual(got, want)
+
+    def test_reads_reply_keys_in_any_case(self) -> None:
+        def reply(trajectory: str, steps: str, planner: str, content: str, text: str) -> dict:
+            pieces = [{text: {text: "ghp_" + "ABC"}}, {text: {text: "DEFGHIJKLMNOP"}}]
+            step = {planner: {steps: [{content: {content: pieces}}]}}
+            return {trajectory: {steps: [step]}}
+
+        for keys in (
+            ("Trajectory", "steps", "plannerResponse", "content", "text"),
+            ("trajectory", "Steps", "plannerResponse", "content", "text"),
+            ("TRAJECTORY", "STEPS", "PlannerResponse", "content", "text"),
+            ("trajectory", "steps", "plannerResponse", "Content", "Text"),
+        ):
+            with self.subTest(keys=keys):
+                issues = cpc.check_privacy_json(reply(*keys))
+                self.assertTrue(any("<joined>: secret pattern" in i for i in issues), issues)
+        both = {"Steps": reply("t", "steps", "plannerResponse", "content", "text")["t"]["steps"], "steps": []}
+        self.assertTrue(cpc.check_privacy_json(both))
 
     def test_finds_values_on_a_later_line_of_serialized_json(self) -> None:
         token = "ghp_" + "ABCDEFGHIJKLMNOP"

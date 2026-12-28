@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/mjacobs/agy-reader/internal/privatefs"
 	"io"
 	"maps"
 	"os"
@@ -731,7 +732,7 @@ func warnOffline(w io.Writer, format string, args ...any) {
 // Remove the new file on a reported write/close failure; process termination
 // during a write can still leave a partial file.
 func writeNewExport(path string, data io.Reader) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	f, err := privatefs.Create(nil, path)
 	if err != nil {
 		return fmt.Errorf("create new export: %w", err)
 	}

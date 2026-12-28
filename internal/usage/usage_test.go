@@ -3,9 +3,12 @@ package usage
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mjacobs/agy-reader/internal/testperm"
 )
 
 // retrySidecar records three model calls. The first was retried: its
@@ -178,15 +181,21 @@ func TestParseSidecarKeepsCallsWithNumericModel(t *testing.T) {
 }
 
 func TestScanRootsSkipsUnreadableStoreWhenAsked(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads mode-000 directories")
-	}
 	good := writeRoot(t, map[string]string{"aaaa.trajectory.json": retrySidecar})
 	bad := writeRoot(t, nil)
-	if err := os.Chmod(bad, 0); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS == "windows" {
+		// Windows can bypass directory traversal checks. Deny listing
+		// both buckets directly so neither can be scanned.
+		for _, name := range sidecarDirs {
+			dir := filepath.Join(bad, name)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			testperm.DenyRead(t, dir)
+		}
+	} else {
+		testperm.DenyRead(t, bad)
 	}
-	t.Cleanup(func() { _ = os.Chmod(bad, 0o755) })
 
 	if _, err := ScanRoots([]string{good, bad}, false); err == nil {
 		t.Error("unreadable root accepted without skipUnreadable")
@@ -201,15 +210,9 @@ func TestScanRootsSkipsUnreadableStoreWhenAsked(t *testing.T) {
 }
 
 func TestScanRootsFailsWhenNoStoreIsReadable(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads mode-000 directories")
-	}
 	bad := writeRoot(t, map[string]string{"aaaa.trajectory.json": retrySidecar})
 	dir := filepath.Join(bad, "conversations")
-	if err := os.Chmod(dir, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	testperm.DenyRead(t, dir)
 	if _, err := ScanRoots([]string{bad}, true); err == nil {
 		t.Error("a scan that read no store reported success")
 	}
@@ -229,18 +232,12 @@ func TestScanRootsRefusesNonStringResponseID(t *testing.T) {
 }
 
 func TestScanRootsFailsOnlyWhenNothingWasRead(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads mode-000 directories")
-	}
 	lock := func(dir string) {
 		t.Helper()
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(dir, 0); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		testperm.DenyRead(t, dir)
 	}
 	// A readable sidecar beside an unreadable implicit/: report with a warning.
 	good := writeRoot(t, map[string]string{"a.trajectory.json": retrySidecar})
@@ -281,14 +278,9 @@ func TestParseSidecarIgnoresObjectModelLabel(t *testing.T) {
 }
 
 func TestScanRootsFailsWhenNoSidecarOpens(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads mode-000 files")
-	}
 	root := writeRoot(t, map[string]string{"a.trajectory.json": retrySidecar})
 	file := filepath.Join(root, "conversations", "a.trajectory.json")
-	if err := os.Chmod(file, 0); err != nil {
-		t.Fatal(err)
-	}
+	testperm.DenyRead(t, file)
 	if _, err := ScanRoots([]string{root}, true); err == nil {
 		t.Error("a scan that opened no sidecar reported success")
 	}

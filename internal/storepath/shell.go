@@ -2,15 +2,18 @@ package storepath
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"unicode"
 )
 
-// ShellWord quotes file names and store paths for any POSIX shell, including a
-// masked id whose square brackets would otherwise be a glob.
+// ShellWord keeps a path or session ID one literal argument on one line.
 func ShellWord(s string) string {
 	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._/") == "" {
 		return s
+	}
+	if runtime.GOOS == "windows" {
+		return powerShellWord(s)
 	}
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 	if strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) < 0 {
@@ -41,4 +44,24 @@ func ShellWord(s string) string {
 		}
 	}
 	return `"$(printf %b ` + quote(b.String()) + `)"` + end
+}
+
+// PowerShell 7 recognizes smart quotes as string delimiters too. Use its
+// Unicode escape for those and nonprinting characters, including newlines.
+func powerShellWord(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '`' || r == '$' || r == '"':
+			b.WriteByte('`')
+			b.WriteRune(r)
+		case !unicode.IsPrint(r) || (r >= '\u2018' && r <= '\u201f'):
+			fmt.Fprintf(&b, "`u{%x}", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }

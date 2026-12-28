@@ -55,7 +55,7 @@ func (l *largeStore) serve(t *testing.T) {
 
 // command is the printed command that checks id in this store.
 func (l *largeStore) command(id string) string {
-	return "agy-reader --root '" + strings.ReplaceAll(l.root, "'", `'\''`) + "' --sync " + id
+	return "agy-reader --root " + shellWord(l.root) + " --sync " + id
 }
 
 func (l *largeStore) exec(t *testing.T, q string, args ...any) {

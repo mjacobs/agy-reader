@@ -435,6 +435,13 @@ func TestServerLeavesStoreUntouched(t *testing.T) {
 	}
 	temp := t.TempDir()
 	t.Setenv("TMPDIR", temp)
+	t.Setenv("TMP", temp)
+	t.Setenv("TEMP", temp)
+	// Use a sentinel after fixture creation. Even a create/delete pair that
+	// leaves no files behind must be detected by the directory timestamp.
+	if err := os.Chtimes(filepath.Dir(quiet), day(1), day(1)); err != nil {
+		t.Fatal(err)
+	}
 
 	before := snapshot(t, root)
 	c := connect(t, root)

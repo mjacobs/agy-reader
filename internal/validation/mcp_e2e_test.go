@@ -1,6 +1,7 @@
 package validation_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -204,7 +206,8 @@ func assertSnapshotsEqual(t *testing.T, label string, before, after map[string]t
 }
 
 func extractCorpusSecrets(slug string, raw []byte) []secretItem {
-	text := string(raw)
+	// A marker cut between two reply pieces is whole only in the joined reply.
+	text := string(bytes.Join(append([][]byte{raw}, privacySplitReplies(raw)...), []byte("\n")))
 	seen := map[string]bool{}
 	var out []secretItem
 	add := func(kind, val string) {
@@ -242,9 +245,20 @@ func extractCorpusSecrets(slug string, raw []byte) []secretItem {
 	return out
 }
 
+func TestExtractCorpusSecretsReadsSplitReplies(t *testing.T) {
+	raw := []byte(`{"steps":[{"plannerResponse":{"steps":[{"content":{"content":[{"text":{"text":"API_KEY=FAKE_"}},{"text":{"text":"TEST_API_KEY_SPLIT_4827"}}]}}]}}]}`)
+	got := extractCorpusSecrets("split", raw)
+	if !slices.ContainsFunc(got, func(s secretItem) bool { return s.value == privacySyntheticMarker+"API_KEY_SPLIT_4827" }) {
+		t.Fatalf("split secret not extracted, got %d values", len(got))
+	}
+}
+
 func TestMCPSessionStdioRedactionAndImmutability(t *testing.T) {
 	// Build the real agy-reader-mcp binary once for this test.
 	binPath := filepath.Join(t.TempDir(), "agy-reader-mcp")
+	if runtime.GOOS == "windows" {
+		binPath += ".exe"
+	}
 	buildCmd := exec.Command("go", "build", "-o", binPath, "../../cmd/agy-reader-mcp")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("build agy-reader-mcp: %v\n%s", err, out)
@@ -465,6 +479,12 @@ func TestMCPSessionStdioRedactionAndImmutability(t *testing.T) {
 	// Snapshot every root and isolated TMPDIR before spawning MCP.
 	mcpHome := t.TempDir()
 	mcpTmp := t.TempDir()
+	// Set explicit directory timestamps after the last fixture write.
+	for _, d := range []string{cliConv, ideConv} {
+		if err := os.Chtimes(d, fixtureDay(1), fixtureDay(1)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	beforeCLI := testfixture.SnapshotTree(t, cliRoot)
 	beforeIDE := testfixture.SnapshotTree(t, ideRoot)
 	beforeTMP := testfixture.SnapshotTree(t, mcpTmp)
@@ -474,6 +494,7 @@ func TestMCPSessionStdioRedactionAndImmutability(t *testing.T) {
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + mcpHome,
 		"TMPDIR=" + mcpTmp,
+		"TEMP=" + mcpTmp, "TMP=" + mcpTmp, "USERPROFILE=" + mcpHome,
 		"XDG_CONFIG_HOME=" + filepath.Join(mcpHome, "config"),
 		"XDG_DATA_HOME=" + filepath.Join(mcpHome, "data"),
 	}
@@ -482,6 +503,7 @@ func TestMCPSessionStdioRedactionAndImmutability(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect agy-reader-mcp over stdio: %v", err)
 	}
+	t.Cleanup(func() { _ = session.Close() })
 	c := &mcpE2EClient{t: t, session: session}
 
 	// Exercise list_sessions.

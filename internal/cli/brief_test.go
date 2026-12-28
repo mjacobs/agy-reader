@@ -11,10 +11,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/mjacobs/agy-reader/internal/mcp"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
 )
 
@@ -55,6 +58,12 @@ func TestBriefSample(t *testing.T) {
 	defer server.Close()
 	t.Setenv("ANTIGRAVITY_DAEMON_URL", server.URL)
 	testfixture.AdvertiseCLIDaemon(t, root, server.URL)
+	// Stamp after fixture creation so delayed directory metadata is not a write.
+	for _, dir := range []string{root, filepath.Join(root, "conversations")} {
+		if err := os.Chtimes(dir, time.Unix(1234, 0), time.Unix(1234, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	before := testfixture.SnapshotTree(t, root)
 	out, msg, err := brief("--root", root, "latest")
 	if err != nil {
@@ -97,14 +106,7 @@ func TestBriefSample(t *testing.T) {
 			t.Fatalf("%s: %s", kind, raw)
 		}
 		// The command must open the indicated step, even for a custom store.
-		parts := strings.Fields(e.Show)
-		if len(parts) < 6 || parts[0] != "agy-reader" || parts[1] != "show" {
-			t.Fatalf("bad link: %q", e.Show)
-		}
-		body, _, err := show(parts[2:]...)
-		if err != nil || !strings.Contains(body, fmt.Sprintf("## Step %d:", e.Step)) {
-			t.Errorf("link %q: %v\n%s", e.Show, err, body)
-		}
+		contains(t, "opened step", openShowCommand(t, e.Show), fmt.Sprintf("## Step %d:", e.Step))
 	}
 	if after := testfixture.SnapshotTree(t, root); !maps.Equal(before, after) {
 		t.Error("brief changed the store")
@@ -351,7 +353,13 @@ func TestBriefQuotesStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	contains(t, "quoted root", out, `--root '`+strings.ReplaceAll(root, "'", `'\''`)+`'`)
+	for line := range strings.SplitSeq(out, "\n") {
+		if command := strings.TrimSpace(line); strings.HasPrefix(command, "agy-reader show ") {
+			contains(t, "opened step", openShowCommand(t, command), "One request")
+			return
+		}
+	}
+	t.Fatalf("missing show command in %q", out)
 }
 
 func TestBriefProposalsWithoutExecution(t *testing.T) {
@@ -493,8 +501,17 @@ func TestBriefMaskedChildIsNotMissing(t *testing.T) {
 
 func TestBriefControlCharactersInNames(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "store\n'資料")
-	testfixture.MarkCLIRoot(t, root)
 	id := "sample\x1b[31m\nCheck"
+	if runtime.GOOS == "windows" {
+		// Win32 forbids these file names, so test the rendered text in memory.
+		show := showStep(1, shellWord(root), id)
+		out := briefText(mcp.Brief{SessionID: id, Events: []mcp.BriefEvent{{Step: 1, Kind: "request", Show: show}}})
+		lacks(t, "terminal controls", out, "\x1b", "\nCheck", "store\n")
+		contains(t, "open", out, show)
+		checkShowArgs(t, show, root, id)
+		return
+	}
+	testfixture.MarkCLIRoot(t, root)
 	data, err := json.Marshal(map[string]any{"cascadeId": id, "steps": briefSample(t)[:1]})
 	if err != nil {
 		t.Fatal(err)
