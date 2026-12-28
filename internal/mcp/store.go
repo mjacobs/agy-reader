@@ -9,6 +9,7 @@ import (
 	"github.com/mjacobs/agy-reader/internal/privatefs"
 	"io"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -56,6 +57,9 @@ type entry struct {
 	// blocked marks an entry with a session file that exists but cannot be
 	// opened, so that source is "" or an older file.
 	blocked bool
+	// closed is why none of a conversation's files can be opened. Such an entry
+	// names no file and is only for Find to count, never to be read.
+	closed error
 }
 
 type fileStamp struct {
@@ -109,6 +113,11 @@ type cachedSummary struct {
 	subagent bool
 	unsure   bool // subagent is false, but the evidence is damaged or missing
 	skipped  int  // steps the renderer cannot decode
+	// recorded is the id the conversation gives itself, which after a restore
+	// can differ from the file name. named are those it says it started, as
+	// canonical ids.
+	recorded string
+	named    []string
 	err      error
 }
 
@@ -132,6 +141,13 @@ func (s *Store) entries() (out []entry, problems []string) {
 // copies lists every conversation in every store, in store order. An id that
 // several stores hold is listed once for each.
 func (s *Store) copies() (out []entry, problems []string) {
+	out, _, problems = s.scan()
+	return out, problems
+}
+
+// scan is copies, and beside them the ids that a store names only by files that
+// cannot be opened.
+func (s *Store) scan() (out, closed []entry, problems []string) {
 	for _, root := range s.roots {
 		surface := discovery.DetectSurface(root)
 		byID := map[string]int{}
@@ -141,9 +157,13 @@ func (s *Store) copies() (out []entry, problems []string) {
 			problems = append(problems, err.Error())
 		}
 		blocked := map[string]bool{}
+		unopened := map[string]error{}
 		if p := discovery.AsPartialList(err); p != nil {
 			for _, u := range p.Entries {
 				blocked[u.ID] = true
+				if u.ID != "" {
+					unopened[u.ID] = u
+				}
 			}
 		}
 		for _, f := range files {
@@ -167,6 +187,7 @@ func (s *Store) copies() (out []entry, problems []string) {
 			info, err := os.Stat(path)
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				problems = append(problems, fmt.Sprintf("read %s: %v", path, err))
+				unopened[id] = fmt.Errorf("read %s: %w", path, err)
 			}
 			if err != nil || !info.Mode().IsRegular() {
 				continue
@@ -214,8 +235,16 @@ func (s *Store) copies() (out []entry, problems []string) {
 			out[i].older, out[i].sidecar = out[i].sidecar, path
 			out[i].sidecarStamp = stamp
 		}
+		for _, e := range out {
+			if e.root == root {
+				delete(unopened, e.id)
+			}
+		}
+		for _, id := range slices.Sorted(maps.Keys(unopened)) {
+			closed = append(closed, entry{id: id, root: root, surface: surface, blocked: true, closed: unopened[id]})
+		}
 	}
-	return out, problems
+	return out, closed, problems
 }
 
 // firstCopies keeps one entry for each id, given entries in store order.
@@ -570,6 +599,14 @@ func (doc *summaryDoc) unclear(omitted int) bool {
 type summaryStep struct {
 	createdAt, message string
 	unreadable         bool
+	invoke             *invocation // nil unless the step started subagents
+}
+
+// invocation is what a summary keeps of a step that started subagents. A
+// listing holds every step's summaryStep at once, so it must stay small.
+type invocation struct {
+	step    daemon.Step // only its source, to tell whether it was inherited
+	started []string
 }
 
 // Check the same shape the renderer reads before search can skip a step
@@ -580,6 +617,31 @@ func (s *summaryStep) UnmarshalJSON(data []byte) error {
 	s.createdAt = step.Metadata.CreatedAt
 	if step.UserInput != nil {
 		s.message = step.UserInput.UserResponse
+	}
+	if step.Type == "CORTEX_STEP_TYPE_INVOKE_SUBAGENT" {
+		// The step names one worker itself or lists them as results. One at
+		// a time: a damaged one costs only its own link.
+		var invoked struct {
+			ConversationID any               `json:"conversationId"`
+			Results        []json.RawMessage `json:"results"`
+		}
+		_ = json.Unmarshal(step.InvokeSubagent, &invoked)
+		single, _ := invoked.ConversationID.(string)
+		ids := []string{single}
+		for _, raw := range invoked.Results {
+			var result daemon.SubagentResult
+			_ = json.Unmarshal(raw, &result)
+			ids = append(ids, result.ConversationID)
+		}
+		for _, raw := range ids {
+			if id := daemon.CanonicalCascadeID(raw); id != "" {
+				if s.invoke == nil {
+					s.invoke = &invocation{}
+					s.invoke.step.Metadata.SourceTrajectoryStepInfo = step.Metadata.SourceTrajectoryStepInfo
+				}
+				s.invoke.started = append(s.invoke.started, id)
+			}
+		}
 	}
 	return nil
 }
@@ -612,6 +674,7 @@ func parseSummary(data []byte) (cachedSummary, error) {
 	if err != nil && !errors.As(err, &typeErr) {
 		return c, err
 	}
+	c.recorded = doc.CascadeID
 	sum := &c.summary
 	sum.Steps = len(doc.Steps)
 	c.subagent = doc.subagent()
@@ -639,6 +702,11 @@ func parseSummary(data []byte) (cachedSummary, error) {
 	for _, step := range doc.Steps {
 		if step.unreadable {
 			c.skipped++
+		}
+		if inv := step.invoke; inv != nil && !inv.step.IsInheritedFromAnotherCascade(doc.CascadeID) {
+			for _, id := range inv.started {
+				addUnique(&c.named, id)
+			}
 		}
 		if sum.Title == "" {
 			sum.Title = title(step.message)

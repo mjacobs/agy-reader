@@ -272,6 +272,17 @@ func TestShowOlderSessionFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	contains(t, "transcript", out, "After the fork", "- Source: saved copy, not verified")
+
+	// The older file can be a worker's. latest opens the copy, so it goes by that.
+	testfixture.LegacySource(t, filepath.Join(dir, exHealth+".pb"),
+		exportSession(exHealth, "shop-api", "Old worker", `,"parentConversationId":"`+exHealth2+`"`))
+	for _, command := range []string{"show", "brief"} {
+		var stdout, stderr bytes.Buffer
+		if err := Run([]string{command, "--root", root, "latest"}, &stdout, &stderr); err != nil {
+			t.Fatalf("%s: %v\n%s", command, err, stderr.String())
+		}
+		contains(t, command, stdout.String(), "After the fork")
+	}
 }
 
 func TestShowAsksWhichConversation(t *testing.T) {
@@ -399,6 +410,165 @@ func TestShowLatestKnowsASubagentWithoutAMessage(t *testing.T) {
 	}
 }
 
+// A worker may not say so itself; the conversation that started it does.
+func TestShowLatestKnowsAWorkerFromItsParent(t *testing.T) {
+	const parentID, childID = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	for _, copies := range []bool{false, true} {
+		t.Run(fmt.Sprintf("JSON copies %v", copies), func(t *testing.T) {
+			isolateCLIEnv(t)
+			root, dir := showStore(t)
+			parent, child := seedParentChildSQLite(t, root, parentID, childID, false)
+			suffix := ".db"
+			if copies {
+				suffix = ".trajectory.json"
+				for id, raw := range map[string][]byte{parentID: parent, childID: child} {
+					if err := os.Remove(filepath.Join(dir, id+".db")); err != nil {
+						t.Fatal(err)
+					}
+					writeFileT(t, filepath.Join(dir, id+suffix), raw)
+				}
+			}
+			setDay(t, filepath.Join(dir, parentID+suffix), 1)
+			setDay(t, filepath.Join(dir, childID+suffix), 2)
+			list, _, err := show("--root", root, "--list")
+			if err != nil {
+				t.Fatal(err)
+			}
+			contains(t, "worker", rowOf(list, childID), "[subagent] child prompt")
+			if strings.Contains(rowOf(list, parentID), "[subagent") {
+				t.Errorf("the parent's row is marked: %s", list)
+			}
+			for _, command := range []string{"show", "brief"} {
+				var out, msg bytes.Buffer
+				if err := Run([]string{command, "--root", root, "latest"}, &out, &msg); err != nil {
+					t.Fatal(err)
+				}
+				contains(t, command, out.String(), "parent prompt")
+			}
+		})
+	}
+}
+
+func TestShowReadsWhichWorkersAParentStarted(t *testing.T) {
+	invoke := func(source, results string) string {
+		return `{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","metadata":{` + source + `},"invokeSubagent":{"results":[` + results + `]}}`
+	}
+	named := func(id string) string { return `{"conversationId":"` + id + `"}` }
+	inherited := `"sourceTrajectoryStepInfo":{"cascadeId":"` + exPricing + `"}`
+	for name, tc := range map[string]struct {
+		step   string
+		marked bool
+	}{
+		"named":                        {invoke("", named(exChild)), true},
+		"named in another case":        {invoke("", named(strings.ToUpper(exChild))), true},
+		"the only worker, on the step": {`{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","invokeSubagent":{"conversationId":"` + exChild + `"}}`, true},
+		"a damaged id on the step":     {`{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","invokeSubagent":{"conversationId":7,"results":[` + named(exChild) + `]}}`, true},
+		"beside a damaged result":      {invoke("", `{"conversationId":7},`+named(exChild)), true},
+		"own step, source recorded":    {invoke(`"sourceTrajectoryStepInfo":{"cascadeId":"`+exHealth+`"}`, named(exChild)), true},
+		"inherited step":               {invoke(inherited, named(exChild)), false},
+		"a conversation itself":        {invoke("", named(exHealth)), false},
+		"results that are not a list":  {`{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","invokeSubagent":{"results":"lost"}}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, dir := showStore(t)
+			// The named one is damaged, so only its parent can tell.
+			saveAt(t, filepath.Join(dir, exChild+".trajectory.json"), []byte(`{"steps":[]}`), 1)
+			saveAt(t, filepath.Join(dir, exHealth+".trajectory.json"), []byte(`{"cascadeId":"`+exHealth+`","steps":[`+tc.step+`]}`), 2)
+			list, _, err := show("--root", root, "--list")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "[subagent?] "
+			if tc.marked {
+				want = "[subagent] "
+			}
+			contains(t, "row", rowOf(list, exChild), want)
+			if strings.Contains(rowOf(list, exHealth), "[subagent") {
+				t.Errorf("the parent's row is marked: %s", list)
+			}
+		})
+	}
+}
+
+// A copy from before a restore can hide that the session file is a worker's.
+func TestShowLatestAsksTheSessionFileItIsAboutToOpen(t *testing.T) {
+	older := func(t *testing.T) string {
+		root := exportStore(t)
+		saveAt(t, filepath.Join(root, "conversations", exChild+".trajectory.json"), exportSession(exChild, "website", "Old user conversation", ""), 2)
+		return root
+	}
+	root := older(t)
+	for _, command := range []string{"show", "brief"} {
+		var out, msg bytes.Buffer
+		if err := Run([]string{command, "--root", root, "latest"}, &out, &msg); err != nil {
+			t.Fatal(err)
+		}
+		contains(t, command, out.String(), "Add a Health badge")
+		contains(t, command+" warnings", msg.String(), "skipping "+exChild, "subagent's")
+	}
+	list, _, err := show("--root", root, "--list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "row", rowOf(list, exChild), "Old user conversation")
+	out, _, err := show("--root", root, exChild)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "by id", out, "Check the badge colours")
+
+	// A session file that cannot be read leaves the choice to the copy.
+	root = older(t)
+	saveAt(t, filepath.Join(root, "conversations", exChild+".db"), []byte("not a database"), 4)
+	out, msg, err := show("--root", root, "latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "unreadable session file", out, "Old user conversation")
+	if strings.Contains(msg, "skipping") {
+		t.Errorf("skipped it: %s", msg)
+	}
+}
+
+// After a restore a file can hold another conversation than it is named for.
+// The id inside it says whether a parent started it.
+func TestShowLatestJudgesAWorkerByTheIDInside(t *testing.T) {
+	parent := []byte(`{"cascadeId":"` + exHealth + `","steps":[
+		{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"parent prompt"}},
+		{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","invokeSubagent":{"results":[{"conversationId":"` + exChild + `"}]}}]}`)
+	for name, tc := range map[string]struct {
+		file, holds string
+		worker      bool
+	}{
+		"the user's under the worker's name": {exChild, exPricing, false},
+		"the worker's under another name":    {exPricing, exChild, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, dir := showStore(t)
+			saveAt(t, filepath.Join(dir, exHealth+".trajectory.json"), parent, 1)
+			saveAt(t, filepath.Join(dir, tc.file+".trajectory.json"), exportSession(tc.holds, "shop-api", "newer prompt", ""), 2)
+			list, _, err := show("--root", root, "--list")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(rowOf(list, tc.file), "[subagent]"); got != tc.worker {
+				t.Errorf("marked %v, want %v: %s", got, tc.worker, list)
+			}
+			want := "newer prompt"
+			if tc.worker {
+				want = "parent prompt"
+			}
+			for _, command := range []string{"show", "brief"} {
+				var out, msg bytes.Buffer
+				if err := Run([]string{command, "--root", root, "latest"}, &out, &msg); err != nil {
+					t.Fatal(err)
+				}
+				contains(t, command, out.String(), want)
+			}
+		})
+	}
+}
+
 // When the saved data does not tell, latest names the conversation and stops.
 func TestShowLatestAsksWhenItCannotTell(t *testing.T) {
 	for name, data := range map[string]string{
@@ -449,7 +619,19 @@ func TestShowClaimsVerificationOnlyWithEvidence(t *testing.T) {
 	stamped := func(raw []byte, record string) []byte {
 		return append([]byte(`{"agyReader":{"completeness":{`+record+`}},`), raw[1:]...)
 	}
-	record := `"profile":"p","sourceDigest":"s","payloadDigest":"` + digest + `"`
+	source := strings.Repeat("0123456789abcdef", 4)
+	// fields is the record sync leaves, with some of it replaced; "" leaves one out.
+	fields := func(profile, source, representation string) string {
+		out := `"payloadDigest":"` + digest + `"`
+		for name, value := range map[string]string{"profile": profile, "sourceDigest": source, "representation": representation} {
+			if value != "" {
+				out += fmt.Sprintf(",%q:%q", name, value)
+			}
+		}
+		return out
+	}
+	const projection = "supported-daemon-projection"
+	record := fields("p", source, projection)
 	for name, tc := range map[string]struct {
 		data []byte
 		want string
@@ -458,7 +640,16 @@ func TestShowClaimsVerificationOnlyWithEvidence(t *testing.T) {
 		"no record":       {raw, "saved copy, not verified"},
 		"changed since":   {bytes.Replace(stamped(raw, record), []byte("Verified text"), []byte("Another text"), 1), "saved copy, not verified"},
 		"first capture":   {stamped(raw, record+`,"state":"unverified"`), "saved copy, not verified"},
-		"no source named": {stamped(raw, `"payloadDigest":"`+digest+`"`), "saved copy, not verified"},
+		"no source named": {stamped(raw, fields("p", "", projection)), "saved copy, not verified"},
+		"transcript": {stamped(raw, fields("p", source, completeness.TranscriptRepresentation)),
+			"saved copy, verified against the session file when it was saved"},
+		"source and no representation": {stamped(raw, fields("p", "s", "")), "saved copy, not verified"},
+		"no representation":            {stamped(raw, fields("p", source, "")), "saved copy, not verified"},
+		"unknown representation":       {stamped(raw, fields("p", source, "something-else")), "saved copy, not verified"},
+		"no profile":                   {stamped(raw, fields("", source, projection)), "saved copy, not verified"},
+		"short source digest":          {stamped(raw, fields("p", "s", projection)), "saved copy, not verified"},
+		"upper case source digest":     {stamped(raw, fields("p", strings.ToUpper(source), projection)), "saved copy, not verified"},
+		"source digest not hex":        {stamped(raw, fields("p", strings.Repeat("z", 64), projection)), "saved copy, not verified"},
 	} {
 		writeFileT(t, filepath.Join(dir, exHealth+".trajectory.json"), tc.data)
 		out, _, err := show("--root", root, "latest")
@@ -466,6 +657,137 @@ func TestShowClaimsVerificationOnlyWithEvidence(t *testing.T) {
 			t.Fatal(err)
 		}
 		contains(t, name, out, "- Source: "+tc.want+"\n")
+		// brief and history read the copy the same way.
+		var brief, warnings bytes.Buffer
+		if err := Run([]string{"brief", "--root", root, "latest"}, &brief, &warnings); err != nil {
+			t.Fatal(err)
+		}
+		contains(t, name+" brief", brief.String(), tc.want)
+	}
+}
+
+// closedLink puts in dir a link to a saved conversation that sits in a folder
+// which, when closed, cannot be entered.
+func closedLink(t *testing.T, dir, id, suffix, message string, closed bool) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root can enter every folder")
+	}
+	vault := t.TempDir()
+	target := filepath.Join(vault, id+suffix)
+	if suffix == ".db" || suffix == ".pb" {
+		saveDatabase(t, target, exportSession(id, "shop-api", message, ""), 3)
+	} else {
+		saveAt(t, target, exportSession(id, "shop-api", message, ""), 3)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, id+suffix)); err != nil {
+		t.Skip("cannot make links:", err)
+	}
+	if closed {
+		if err := os.Chmod(vault, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(vault, 0o755) })
+	}
+}
+
+// A file that cannot be opened still counts as a match for its id.
+func TestShowCountsAConversationItCannotOpen(t *testing.T) {
+	for _, suffix := range []string{".db", ".pb", ".trajectory.json"} {
+		t.Run("two stores"+suffix, func(t *testing.T) {
+			first, firstDir := showStore(t)
+			second, secondDir := showStore(t)
+			saveAt(t, filepath.Join(firstDir, exHealth+".trajectory.json"), exportSession(exHealth, "shop-api", "First store", ""), 1)
+			closedLink(t, secondDir, exHealth, suffix, "Second store", true)
+			for _, command := range []string{"show", "brief"} {
+				var out, msg bytes.Buffer
+				err := Run([]string{command, "--root", first, "--root", second, exHealth}, &out, &msg)
+				if err == nil || !strings.Contains(err.Error(), "2 saved conversations") || out.Len() != 0 {
+					t.Errorf("%s: error %v, output %q", command, err, out.String())
+				}
+				contains(t, command, msg.String(), first, second, "unreadable  (could not be read)")
+			}
+			out, _, err := show("--root", first, exHealth)
+			if err != nil {
+				t.Fatal(err)
+			}
+			contains(t, "narrowed", out, "First store")
+			// A listing of all keeps its rows, and latest its choice.
+			list, _, _ := show("--root", first, "--root", second, "--list")
+			if strings.Contains(list, second) {
+				t.Errorf("list has a row for the closed file:\n%s", list)
+			}
+			out, _, err = show("--root", first, "--root", second, "latest")
+			if err != nil {
+				t.Fatal(err)
+			}
+			contains(t, "latest", out, "First store")
+		})
+		t.Run("one store, short id"+suffix, func(t *testing.T) {
+			root, dir := showStore(t)
+			saveAt(t, filepath.Join(dir, exHealth+".trajectory.json"), exportSession(exHealth, "shop-api", "Health", ""), 1)
+			closedLink(t, dir, exPricing, suffix, "Pricing", true)
+			out, msg, err := show("--root", root, "aaaa")
+			if err == nil || !strings.Contains(err.Error(), "2 saved conversations") || out != "" {
+				t.Errorf("error %v, output %q", err, out)
+			}
+			contains(t, "rows", msg, exHealth, exPricing, "unreadable")
+			out, _, err = show("--root", root, exHealth)
+			if err != nil {
+				t.Fatal(err)
+			}
+			contains(t, "full id", out, "Health")
+		})
+		t.Run("only match"+suffix, func(t *testing.T) {
+			root, dir := showStore(t)
+			closedLink(t, dir, exPricing, suffix, "Pricing", true)
+			for _, name := range []string{exPricing, "aaaa"} {
+				for _, command := range []string{"show", "brief"} {
+					var out, msg bytes.Buffer
+					err := Run([]string{command, "--root", root, name}, &out, &msg)
+					if err == nil || !strings.Contains(err.Error(), exPricing+suffix) || out.Len() != 0 {
+						t.Errorf("%s %s: error %v, output %q", command, name, err, out.String())
+					}
+				}
+			}
+		})
+	}
+}
+
+// Such a file is not counted where the same id can be read beside it: neither
+// the id nor its start finds two.
+func TestShowOpensAReadableFileBesideAClosedOne(t *testing.T) {
+	for name, files := range map[string]struct{ readable, closed string }{
+		"copy beside a database":   {".trajectory.json", ".db"},
+		"database beside a copy":   {".db", ".trajectory.json"},
+		"legacy beside a database": {".pb", ".db"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, dir := showStore(t)
+			raw := exportSession(exHealth, "shop-api", "Health", "")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			switch path := filepath.Join(dir, exHealth+files.readable); files.readable {
+			case ".trajectory.json":
+				saveAt(t, path, raw, 1)
+			case ".pb":
+				testfixture.LegacySource(t, path, raw)
+			default:
+				saveDatabase(t, path, raw, 1)
+			}
+			closedLink(t, dir, exHealth, files.closed, "Closed", true)
+			for _, query := range []string{exHealth, "aaaa", "latest"} {
+				out, msg, err := show("--root", root, query)
+				if err != nil {
+					t.Fatalf("%s: %v\n%s", query, err, msg)
+				}
+				contains(t, query, out, "Health")
+			}
+		})
 	}
 }
 

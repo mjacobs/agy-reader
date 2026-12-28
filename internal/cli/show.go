@@ -164,7 +164,7 @@ func findSaved(ctx context.Context, store *mcp.Store, name string, literal bool,
 		if err := store.Describe(ctx, found); err != nil {
 			return mcp.Conversation{}, err
 		}
-		id, err := latestSaved(found, msg)
+		id, err := latestSaved(ctx, store, found, msg)
 		if err != nil {
 			return mcp.Conversation{}, err
 		}
@@ -191,7 +191,7 @@ func findSaved(ctx context.Context, store *mcp.Store, name string, literal bool,
 
 // latestSaved returns the id of the newest conversation the user started, given
 // the newest first. It fails rather than guess whether a subagent's is meant.
-func latestSaved(found []mcp.Conversation, msg io.Writer) (string, error) {
+func latestSaved(ctx context.Context, store *mcp.Store, found []mcp.Conversation, msg io.Writer) (string, error) {
 	for _, c := range found {
 		if c.State == mcp.StateUnreadable {
 			fmt.Fprintf(msg, "warning: skipping %s, which could not be read: %s\n", c.ID, c.Problem)
@@ -203,9 +203,17 @@ func latestSaved(found []mcp.Conversation, msg io.Writer) (string, error) {
 			}
 			return "", errors.New("cannot tell whether the latest conversation is a subagent's; open it, or another from agy-reader show --list, by its id")
 		}
-		if !c.Subagent {
+		if c.Subagent {
+			continue
+		}
+		worker := store.SessionSaysSubagent(ctx, c)
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if !worker {
 			return c.ID, nil
 		}
+		fmt.Fprintf(msg, "warning: skipping %s: its saved copy does not say so, but its session file says it is a subagent's\n", c.ID)
 	}
 	return "", errors.New("no readable conversation that is not a subagent's; see agy-reader show --list")
 }
@@ -226,7 +234,11 @@ func writeSaved(w io.Writer, found []mcp.Conversation, store func(mcp.Conversati
 		} else if c.Unsure && c.State != mcp.StateUnreadable {
 			title = "[subagent?] " + title
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", mcp.Redact(c.ID), c.Active.Local().Format("2006-01-02 15:04"), mcp.Redact(store(c)), c.State, title)
+		active := "-" // no file of it could be opened
+		if !c.Active.IsZero() {
+			active = c.Active.Local().Format("2006-01-02 15:04")
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", mcp.Redact(c.ID), active, mcp.Redact(store(c)), c.State, title)
 	}
 	return tw.Flush()
 }
