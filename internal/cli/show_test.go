@@ -631,6 +631,7 @@ func TestShowClaimsVerificationOnlyWithEvidence(t *testing.T) {
 		return out
 	}
 	const projection = "supported-daemon-projection"
+	const executors = `{"rules":"r","bytes":1,"digest":"d","records":["d"]}`
 	record := fields("p", source, projection)
 	for name, tc := range map[string]struct {
 		data []byte
@@ -643,6 +644,13 @@ func TestShowClaimsVerificationOnlyWithEvidence(t *testing.T) {
 		"no source named": {stamped(raw, fields("p", "", projection)), "saved copy, not verified"},
 		"transcript": {stamped(raw, fields("p", source, completeness.TranscriptRepresentation)),
 			"saved copy, verified against the session file when it was saved"},
+		"transcript, check failed": {stamped(raw, fields("p", source, completeness.TranscriptRepresentation)+`,"executorCheck":{"rules":"r","reason":"x"}`),
+			"saved copy, verified against the session file when it was saved"},
+		"transcript, checked before": {stamped(raw, fields("p", source, completeness.TranscriptRepresentation)+`,"comparedExecutors":`+executors),
+			"saved copy, verified against the session file when it was saved"},
+		"executors checked": {stamped(raw, fields("p", source, completeness.ExecutorsRepresentation)+`,"executors":`+executors),
+			"saved copy, verified against the session file when it was saved"},
+		"executors not recorded":       {stamped(raw, fields("p", source, completeness.ExecutorsRepresentation)), "saved copy, not verified"},
 		"source and no representation": {stamped(raw, fields("p", "s", "")), "saved copy, not verified"},
 		"no representation":            {stamped(raw, fields("p", source, "")), "saved copy, not verified"},
 		"unknown representation":       {stamped(raw, fields("p", source, "something-else")), "saved copy, not verified"},

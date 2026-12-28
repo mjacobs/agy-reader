@@ -42,7 +42,8 @@ const TranscriptRepresentation = "verified-transcript-v1"
 func (a *Attestation) Recorded() bool {
 	digest, err := hex.DecodeString(a.SourceDigest)
 	return a.State == "" && a.Profile != "" &&
-		(a.Representation == representation || a.Representation == TranscriptRepresentation) &&
+		(a.Representation == representation || a.Representation == TranscriptRepresentation ||
+			a.Representation == ExecutorsRepresentation && a.Executors != nil) &&
 		err == nil && len(digest) == sha256.Size && a.SourceDigest == strings.ToLower(a.SourceDigest)
 }
 
