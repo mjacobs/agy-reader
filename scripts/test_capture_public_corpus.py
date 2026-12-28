@@ -433,6 +433,21 @@ class TestScrubber(unittest.TestCase):
                 rc = cpc.main(["--live", "--out", str(out)])
             self.assertEqual(rc, 1)
 
+    def test_main_scrub_writes_only_the_named_conversation(self) -> None:
+        cids = [f"{n}0000000-0000-4000-8000-000000000001" for n in "12"]
+        with tempfile.TemporaryDirectory() as td:
+            sweep, out = Path(td) / "sweep", Path(td) / "out"
+            for sub, ext in (("corpus", "trajectory"), ("full", "full")):
+                (sweep / sub).mkdir(parents=True)
+                for cid in cids:
+                    (sweep / sub / f"{cid}.{ext}.json").write_text(json.dumps({"cascadeId": cid}), encoding="utf-8")
+            sessions = [{"fileId": cid, "readerSync": "verified"} for cid in cids]
+            (sweep / "manifest.json").write_text(
+                json.dumps({"complete": True, "selected": 2, "sessions": sessions}), encoding="utf-8"
+            )
+            self.assertEqual(cpc.main(["--scrub", str(sweep), "--out", str(out), "--only", cids[0]]), 0)
+            self.assertEqual(len(list(out.iterdir())), 1)
+
     def test_write_private_text_sets_0600_mode(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "sub" / "full.json"

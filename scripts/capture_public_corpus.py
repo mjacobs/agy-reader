@@ -1258,6 +1258,7 @@ def main(argv: list[str] | None = None) -> int:
             id_start=args.id_start,
             workspace_paths=args.workspace_path,
             allow_synthetic_secrets=args.allow_synthetic_secrets,
+            only_slugs=set(args.only) or None,
         )
         print(json.dumps(summary, indent=2))
         return 0
