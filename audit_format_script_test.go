@@ -415,6 +415,33 @@ func TestAuditReportsGoTestFailureDetail(t *testing.T) {
 	}
 }
 
+// A table list longer than a pipe holds makes a writer that is still writing
+// when the reader stops at its match fail every time, not only under load.
+func TestAuditFindsBaselineTablesInALongList(t *testing.T) {
+	for name, renamed := range map[string]string{"all present": "steps", "one only a prefix": "steps_old"} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newAuditFixture(t)
+			writeFileT(t, fixture.sidecar, []byte(`{"steps":[]}`))
+			sqlite := filepath.Join(fixture.binDir, "sqlite3")
+			data, err := os.ReadFile(sqlite)
+			if err != nil {
+				t.Fatal(err)
+			}
+			long := strings.Replace(string(data), "parent_references steps trajectory_meta trajectory_metadata_blob\n",
+				"parent_references "+renamed+" trajectory_meta trajectory_metadata_blob\n    printf 'extra_table_%05d\\n' {1..6000}\n", 1)
+			writeExecutable(t, sqlite, long)
+			output, err := fixture.run("0")
+			missing := strings.Contains(output, "Missing baseline tables")
+			if renamed == "steps" && (err != nil || missing) {
+				t.Fatalf("audit reported present tables missing: %v\n%.3000s", err, output)
+			}
+			if renamed != "steps" && !strings.Contains(output, "Missing baseline tables: steps\n") {
+				t.Fatalf("audit did not report the absent table: %v\n%.3000s", err, output)
+			}
+		})
+	}
+}
+
 // sweptNewest selects the newest conversation in auditSweptStore.
 type sweptNewest int
 

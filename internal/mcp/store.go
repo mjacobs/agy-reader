@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -114,11 +115,17 @@ type cachedSummary struct {
 	unsure   bool // subagent is false, but the evidence is damaged or missing
 	skipped  int  // steps the renderer cannot decode
 	// recorded is the id the conversation gives itself, which after a restore
-	// can differ from the file name. named are those it says it started, as
-	// canonical ids.
+	// can differ from the file name, or that name if it gives none. named are
+	// those it says it started, as canonical ids.
 	recorded string
 	named    []string
 	err      error
+}
+
+// others are the conversations it says it started, without itself: naming that
+// says nothing.
+func (c cachedSummary) others() []string {
+	return slices.DeleteFunc(slices.Clone(c.named), func(id string) bool { return strings.EqualFold(id, c.recorded) })
 }
 
 // NewStore serves the given session roots, searched in order.
@@ -484,6 +491,7 @@ func (c *cachedSummary) complete(e entry, from string) {
 	if from == "stale-sidecar" || c.latest.IsZero() {
 		c.latest = e.modTime()
 	}
+	c.recorded = cmp.Or(c.recorded, e.id)
 	c.summary.ID, c.summary.Surface, c.summary.Source = e.id, string(e.surface), from
 	if c.updated.IsZero() {
 		c.updated = e.modTime()

@@ -155,10 +155,12 @@ func privacyScanBytes(path string, data []byte, allowSyntheticSecrets bool) []st
 }
 
 // privacyFields returns the value of every key of v that spells name, in any
-// case as the reader matches keys, in the order of the spellings.
-func privacyFields(v any, name string) []any {
-	object, _ := v.(map[string]any)
-	var values []any
+// case as the reader matches keys, in the order of the spellings. Each value
+// keeps its bytes, so a key spelled two ways inside it keeps its written order.
+func privacyFields(v json.RawMessage, name string) []json.RawMessage {
+	var object map[string]json.RawMessage
+	_ = json.Unmarshal(v, &object)
+	var values []json.RawMessage
 	for _, key := range slices.Sorted(maps.Keys(object)) {
 		if strings.EqualFold(key, name) {
 			values = append(values, object[key])
@@ -168,13 +170,45 @@ func privacyFields(v any, name string) []any {
 }
 
 // privacyItems returns the elements of every list that v holds under name.
-func privacyItems(v any, name string) []any {
-	var items []any
+func privacyItems(v json.RawMessage, name string) []json.RawMessage {
+	var items []json.RawMessage
 	for _, value := range privacyFields(v, name) {
-		list, _ := value.([]any)
+		var list []json.RawMessage
+		_ = json.Unmarshal(value, &list)
 		items = append(items, list...)
 	}
 	return items
+}
+
+// privacyDecodedStrings returns every key and string of the JSON values in data,
+// for a value written with escapes.
+func privacyDecodedStrings(data []byte) [][]byte {
+	var found [][]byte
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case string:
+			found = append(found, []byte(v))
+		case []any:
+			for _, item := range v {
+				walk(item)
+			}
+		case map[string]any:
+			for key, value := range v {
+				walk(key)
+				walk(value)
+			}
+		}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber() // a number like 1e400 does not fit a float64
+	for {
+		var v any
+		if decoder.Decode(&v) != nil {
+			return found
+		}
+		walk(v)
+	}
 }
 
 // privacySplitReplies returns each reply step of the JSON values in data, joined
@@ -185,28 +219,28 @@ func privacyItems(v any, name string) []any {
 // (_iter_split_replies).
 func privacySplitReplies(data []byte) [][]byte {
 	var replies [][]byte
-	walk := func(holder any) {
+	walk := func(holder json.RawMessage) {
 		for _, step := range privacyItems(holder, "steps") {
-			for _, planner := range privacyFields(step, "plannerResponse") {
-				for _, item := range privacyItems(planner, "steps") {
-					raw, err := json.Marshal(item)
-					if err != nil {
-						continue
-					}
-					// A value of the wrong type is skipped and the rest still decoded.
-					var one daemon.PlannerStep
-					_ = json.Unmarshal(raw, &one)
-					response := daemon.PlannerResponse{Steps: []daemon.PlannerStep{one}}
-					if reply := response.ReplyText(); reply != "" {
-						replies = append(replies, []byte(reply))
-					}
+			// Decode the step as the reader does: a key spelled twice merges in written order.
+			// A value of the wrong type is skipped and the rest still decoded.
+			var decoded struct {
+				PlannerResponse *daemon.PlannerResponse `json:"plannerResponse"`
+			}
+			_ = json.Unmarshal(step, &decoded)
+			if decoded.PlannerResponse == nil {
+				continue
+			}
+			for _, one := range decoded.PlannerResponse.Steps {
+				response := daemon.PlannerResponse{Steps: []daemon.PlannerStep{one}}
+				if reply := response.ReplyText(); reply != "" {
+					replies = append(replies, []byte(reply))
 				}
 			}
 		}
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	for {
-		var v any
+		var v json.RawMessage
 		if decoder.Decode(&v) != nil {
 			return replies
 		}
@@ -300,7 +334,7 @@ func privacyScanRoots(validationDir string, roots []string) (findings []string, 
 			}
 			allowSynthetic := syntheticFiles[filepath.Clean(path)]
 			if absRoot == absValidation && !allowSynthetic && path != filepath.Join(absValidation, "manifest.json") &&
-				slices.ContainsFunc(append([][]byte{data}, privacySplitReplies(data)...), func(text []byte) bool {
+				slices.ContainsFunc(slices.Concat([][]byte{data}, privacyDecodedStrings(data), privacySplitReplies(data)), func(text []byte) bool {
 					return bytes.Contains(text, []byte(privacySyntheticMarker))
 				}) {
 				findings = append(findings, fmt.Sprintf("%s: holds %s values but no case sets syntheticSecrets for it", rel, privacySyntheticMarker))
@@ -389,6 +423,51 @@ func TestSplitMarkerRequiresSyntheticFlag(t *testing.T) {
 				t.Errorf("findings for the unflagged case = %v", findings)
 			}
 		})
+	}
+}
+
+// The capture script's test reads the same table.
+func TestSplitReplyReadsKeysAsTheReader(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "reply_spellings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name, Want string
+		Step       json.RawMessage
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		replies := privacySplitReplies(fmt.Appendf(nil, `{"steps":[%s]}`, c.Step))
+		if len(replies) != 1 || string(replies[0]) != c.Want {
+			t.Errorf("%s: replies = %q, want %q", c.Name, replies, c.Want)
+		}
+	}
+}
+
+func TestEscapedMarkerRequiresSyntheticFlag(t *testing.T) {
+	for _, body := range []string{`{"note":"FAKE_TEST\u005f1"}`, `{"size":1e400,"note":"FAKE_TEST\u005f1"}`} {
+		testEscapedMarker(t, body)
+	}
+}
+
+func testEscapedMarker(t *testing.T, body string) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range map[string]string{"case.json": body, "manifest.json": `{"version":1,"cases":[]}`} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	findings, _, err := privacyScanRoots(dir, []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(dir, "case.json") + ": holds " + privacySyntheticMarker
+	if len(findings) != 1 || !strings.HasPrefix(findings[0], want) {
+		t.Errorf("findings = %v", findings)
 	}
 }
 

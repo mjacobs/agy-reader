@@ -329,6 +329,33 @@ class TestScrubber(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "more than once"):
                     fetch({page_key: [{}], other: [{}]})
 
+    def test_fetch_trajectory_refuses_an_object_where_a_list_belongs(self) -> None:
+        cid = "10000000-0000-4000-8000-000000000001"
+
+        def fetch(steps: object, *pages: dict) -> dict:
+            first = {"trajectory": {"cascadeId": cid, "steps": steps}, "numTotalSteps": 2}
+            with mock.patch.object(cpc, "_post_json", side_effect=[first, *pages]):
+                return cpc._fetch_trajectory("http://127.0.0.1:1", cid, full=True)
+
+        with self.assertRaisesRegex(RuntimeError, "not a list"):
+            fetch([{}], {"Steps": {"next": {"status": "done"}}})
+        with self.assertRaisesRegex(RuntimeError, "not a list"):
+            fetch({"first": {}}, {"steps": [{}]})
+
+    def test_fetch_trajectory_refuses_an_empty_value_where_a_list_belongs(self) -> None:
+        cid = "10000000-0000-4000-8000-000000000001"
+        for field, key, total_key in (
+            ("steps", "steps", "numTotalSteps"),
+            ("generatorMetadata", "GeneratorMetadata", "numTotalGeneratorMetadata"),
+        ):
+            for value in ({}, "", 0, False):
+                for totals in ({}, {total_key: 0}, {total_key: 2}):
+                    first = {"trajectory": {"cascadeId": cid, key: value}, **totals}
+                    with self.subTest(key=key, value=value, totals=totals), mock.patch.object(
+                        cpc, "_post_json", side_effect=[first, {field: [{}, {}]}]
+                    ), self.assertRaisesRegex(RuntimeError, "not a list"):
+                        cpc._fetch_trajectory("http://127.0.0.1:1", cid, full=True)
+
     def test_post_json_refuses_a_total_written_twice(self) -> None:
         def post(body: str) -> dict:
             with mock.patch.object(cpc.urllib.request, "urlopen") as urlopen:
@@ -339,6 +366,16 @@ class TestScrubber(unittest.TestCase):
             with self.subTest(key), self.assertRaisesRegex(RuntimeError, "more than once"):
                 post(f'{{"{key}": 2, "{key}": 1}}')
         self.assertEqual(post('{"numTotalSteps": 1, "other": 1, "other": 2}'), {"numTotalSteps": 1, "other": 2})
+
+    def test_post_json_refuses_a_paged_list_written_twice(self) -> None:
+        def post(body: str) -> dict:
+            with mock.patch.object(cpc.urllib.request, "urlopen") as urlopen:
+                urlopen.return_value.__enter__.return_value.read.return_value = body.encode()
+                return cpc._post_json("http://127.0.0.1:1", "GetCascadeTrajectorySteps", {})
+
+        for key in ("Steps", "generatorMetadata", "executorMetadata", "ExecutorMetadatas"):
+            with self.subTest(key), self.assertRaisesRegex(RuntimeError, "more than once"):
+                post(f'{{"{key}": [{{}}], "{key}": [{{}}]}}')
 
     def test_scrub_directory_refuses_partial_audit_sweep(self) -> None:
         cid1 = "11111111-2222-4333-8444-555555555555"
@@ -432,6 +469,36 @@ class TestScrubber(unittest.TestCase):
             with mock.patch.object(cpc, "run_live_capture", return_value={"captured": 0, "error": "none"}):
                 rc = cpc.main(["--live", "--out", str(out)])
             self.assertEqual(rc, 1)
+
+    def test_main_scrub_writes_only_the_named_conversation(self) -> None:
+        cids = [f"{n}0000000-0000-4000-8000-000000000001" for n in "12"]
+        with tempfile.TemporaryDirectory() as td:
+            sweep, out = Path(td) / "sweep", Path(td) / "out"
+            for sub, ext in (("corpus", "trajectory"), ("full", "full")):
+                (sweep / sub).mkdir(parents=True)
+                for cid in cids:
+                    (sweep / sub / f"{cid}.{ext}.json").write_text(json.dumps({"cascadeId": cid}), encoding="utf-8")
+            sessions = [{"fileId": cid, "readerSync": "verified"} for cid in cids]
+            (sweep / "manifest.json").write_text(
+                json.dumps({"complete": True, "selected": 2, "sessions": sessions}), encoding="utf-8"
+            )
+            self.assertEqual(cpc.main(["--scrub", str(sweep), "--out", str(out), "--only", cids[0]]), 0)
+            self.assertEqual(len(list(out.iterdir())), 1)
+
+    def test_main_refuses_an_only_name_that_matches_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            pair, out = Path(td) / "one", Path(td) / "out"
+            pair.mkdir()
+            for name in ("full.json", "default.json"):
+                (pair / name).write_text("{}", encoding="utf-8")
+            with mock.patch("sys.stderr") as stderr:
+                self.assertEqual(cpc.main(["--scrub", str(pair), "--out", str(out), "--only", "one", "--only", "tow"]), 1)
+            self.assertIn("tow", "".join(str(c.args[0]) for c in stderr.write.call_args_list))
+            self.assertEqual(list(out.iterdir()), [])
+            slug = cpc.DEFAULT_EXERCISES[0].slug
+            with mock.patch.object(cpc, "run_live_capture") as live, self.assertRaises(SystemExit):
+                cpc.main(["--live", "--out", str(out), "--only", slug, "--only", "tow"])
+            live.assert_not_called()
 
     def test_write_private_text_sets_0600_mode(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -570,6 +637,59 @@ class TestPrivacyGate(unittest.TestCase):
         both = {"Steps": reply("t", "steps", "plannerResponse", "content", "text")["t"]["steps"], "steps": []}
         self.assertTrue(cpc.check_privacy_json(both))
 
+    def test_reads_two_spellings_of_a_reply_key_in_wire_order(self) -> None:
+        head, tail = "API_KEY=FAKE_", "TEST_API_KEY_1234567890abcdef"
+        rest = {"text": {"text": tail}}
+        layouts = {
+            "string": [{"text": {"text": "ok", "Text": head}}, rest],
+            "object": [{"text": {"text": "ok"}, "Text": {"text": head}}, rest],
+            "kept": [{"text": {"text": head}, "Text": {}}, rest],
+            "null": [{"text": {"text": head, "Text": None}}, rest],
+        }
+        for name, pieces in layouts.items():
+            with self.subTest(name):
+                step = {"plannerResponse": {"steps": [{"content": {"content": pieces}}]}}
+                replies = [reply for _, reply in cpc._iter_split_replies({"steps": [step]})]
+                self.assertEqual(replies, [head + tail])
+
+    def test_joins_replies_as_the_reader_does(self) -> None:
+        # The Go test TestSplitReplyReadsKeysAsTheReader reads the same table.
+        table = Path(__file__).resolve().parent.parent / "internal/validation/testdata/reply_spellings.json"
+        for case in json.loads(table.read_text(encoding="utf-8")):
+            with self.subTest(case["name"]):
+                replies = [reply for _, reply in cpc._iter_split_replies({"steps": [case["step"]]})]
+                self.assertEqual(replies, [case["want"]])
+
+    def test_finds_an_escaped_marker_and_reads_several_documents(self) -> None:
+        cid = "10000000-0000-4000-8000-000000000001"
+        pieces = [{"text": {"text": "API_KEY=FAKE_"}}, {"text": {"text": "TEST_API_KEY_1234567890abcdef"}}]
+        step = {"plannerResponse": {"steps": [{"content": {"content": pieces}}]}}
+        plain = json.dumps({"cascadeId": cid})
+        bodies = {
+            "escaped": json.dumps({"cascadeId": cid, "note": "FAKE_TEST_1"}).replace("TEST_", "TEST\\u005f"),
+            "documents": plain + "\n" + json.dumps({"cascadeId": cid, "steps": [step]}),
+        }
+        case = {"id": cid, "slug": "c", "fullFile": "case.json"}
+        for body_name, body in bodies.items():
+            for name, cases in (("unflagged", [case]), ("unlisted", [])):
+                with self.subTest(body=body_name, name=name), tempfile.TemporaryDirectory() as td:
+                    corpus = Path(td)
+                    (corpus / "case.json").write_text(body, encoding="utf-8")
+                    (corpus / "manifest.json").write_text(json.dumps({"cases": cases}), encoding="utf-8")
+                    got = [i.split(" but no case")[0] for i in cpc.check_privacy_corpus(corpus)]
+                    self.assertEqual(got, ["case.json: holds FAKE_TEST_ values"])
+        # A listed file that holds no JSON, or a second document for another conversation, is refused.
+        other = json.dumps({"cascadeId": "10000000-0000-4000-8000-000000000002"})
+        for body, want in (("", "could not be checked"), (plain + "x", "could not be checked"),
+                           (plain + other, "!= manifest id")):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as td:
+                corpus = Path(td)
+                (corpus / "case.json").write_text(body, encoding="utf-8")
+                listed = {**case, "defaultFile": "case.json", "expectedVerdict": "verified"}
+                del listed["fullFile"]
+                (corpus / "manifest.json").write_text(json.dumps({"cases": [listed]}), encoding="utf-8")
+                self.assertIn(want, "\n".join(cpc.check_privacy_corpus(corpus)))
+
     def test_finds_values_on_a_later_line_of_serialized_json(self) -> None:
         token = "ghp_" + "ABCDEFGHIJKLMNOP"
         arguments = json.dumps({"Content": "first line\n" + token})
@@ -674,6 +794,23 @@ class TestPrivacyGate(unittest.TestCase):
                 (corpus / "manifest.json").write_text('{"cases": []}', encoding="utf-8")
                 (corpus / "extra.json").write_text("{}", encoding="utf-8")
                 self.assertIn("extra.json: could not be checked (TypeError)", cpc.check_privacy_corpus(corpus))
+
+    def test_a_very_deeply_nested_file_is_refused_in_plain_words(self) -> None:
+        cid = "10000000-0000-4000-8000-000000000001"
+        with tempfile.TemporaryDirectory() as td:
+            corpus, out = Path(td) / "corpus", Path(td) / "out"
+            corpus.mkdir()
+            case = {"id": cid, "slug": "deep", "fullFile": "full.json"}
+            (corpus / "manifest.json").write_text(json.dumps({"cases": [case]}), encoding="utf-8")
+            for name in ("full.json", "default.json"):
+                for depth in (5000, 200000):
+                    (corpus / name).write_text("[" * depth + "]" * depth, encoding="utf-8")
+                    with self.subTest(name=name, depth=depth):
+                        issues = cpc.check_privacy_corpus(corpus)
+                        self.assertTrue(any("could not be checked (RecursionError)" in i for i in issues), issues)
+            (corpus / "full.json").write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
+            with mock.patch("sys.stderr"):
+                self.assertEqual(cpc.main(["--scrub", str(corpus), "--out", str(out)]), 1)
 
     def test_scrub_from_inside_a_single_conversation_directory(self) -> None:
         with tempfile.TemporaryDirectory() as td:

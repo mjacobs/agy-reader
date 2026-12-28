@@ -109,7 +109,7 @@ than `agy-reader --list`. The source states are:
 
 | State | Meaning |
 | --- | --- |
-| `original` | the session file, with no saved copy or an unreadable one |
+| `original` | the session file, with no saved copy, an unreadable one or one that holds another conversation |
 | `original+copy` | both, and the copy is as new as the session file |
 | `copy only` | the session file is gone |
 | `older copy` | the session file changed after the copy was saved, or cannot be opened; the row comes from the copy |
@@ -121,14 +121,26 @@ read.
 
 To open a conversation, give `latest` (or `last`), a full id, or the start of
 one. `latest` is the first one in the list that is not a subagent's: one that
-says so itself, or that another listed conversation says it started. `latest`
-also asks the session file of the one it is about to open, and skips it with a
-warning if that file says it is a subagent's and the saved copy did not. When the
+says so itself, or that another listed conversation says it started. Before it
+opens one, `latest` also asks its session file, and those of conversations with
+an older copy that changed after it began. It skips one that they say is a
+subagent's, with a warning, and goes by the last step of a restored session file,
+not by when it was restored. The list doesn't ask, so it can leave such a row
+unmarked or higher up. If a file that may name it as a subagent's cannot be read,
+`latest` opens it and warns that it cannot tell for certain. A saved copy dated
+as late as its session file, or later, is taken to be complete, so a worker or a
+later step that only the session file records can be missed. If a restore dated
+every session file later than its copy, `latest` may read them all, which can
+take a while in a large store. When the
 saved data is too damaged to tell, the list marks it `[subagent?]`, and `latest`
-shows that row and opens nothing. If several
+shows that row and opens nothing.
+
+If several
 conversations fit, or two stores hold the same id, `show` lists them with their
-store paths and opens none. A file that is there but cannot be opened counts too,
-by the id in its name, and shows as `unreadable`. Give more of the id, or name
+store paths and opens none. When you give an id, a file that is there but cannot
+be opened counts too, by the id in its name, and shows as `unreadable`. `latest`
+and [history](#trace-a-file-change) don't count it: they use the copy that opens,
+also from another store, and warn about the file. Give more of the id, or name
 the store with
 `--root=PATH`. Use `show -- last` or `show -- latest` if the id itself is
 `last` or `latest`.

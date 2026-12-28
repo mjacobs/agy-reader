@@ -473,11 +473,15 @@ def _is_key(key: str, name: str) -> bool:
     return len(key) == len(name) and key.casefold() == name.casefold()
 
 
-def _refuse_repeated_totals(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """Refuse a total written twice alike, of which json would keep only the last."""
+# The totals and the lists they count; a continuation page names one list in the singular.
+PAGED_KEYS = (*TOTAL_KEYS, "executorMetadata", *TOTAL_KEYS.values())
+
+
+def _refuse_repeated_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Refuse a total or list written twice alike, of which json would keep only the last."""
     seen: set[str] = set()
     for key, _ in pairs:
-        if key in seen and any(_is_key(key, name) for name in TOTAL_KEYS.values()):
+        if key in seen and any(_is_key(key, name) for name in PAGED_KEYS):
             raise RuntimeError(f"{key} is given more than once")
         seen.add(key)
     return dict(pairs)
@@ -502,7 +506,7 @@ def _post_json(
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"), object_pairs_hook=_refuse_repeated_totals)
+        return json.loads(resp.read().decode("utf-8"), object_pairs_hook=_refuse_repeated_keys)
 
 
 def _fetch_trajectory(
@@ -523,6 +527,9 @@ def _fetch_trajectory(
         ("executorMetadatas", "GetCascadeTrajectoryExecutorMetadatas", "executorMetadataOffset", "executorMetadata"),
     ):
         total_key = TOTAL_KEYS[field]
+        for key, value in traj.items():
+            if _is_key(key, field) and value is not None and not isinstance(value, list):
+                raise RuntimeError(f"trajectory {key} is not a list for {cascade_id}")
         # An absent total says nothing about the list; zero says it is empty. The
         # accepted values are those of the Go reader (internal/daemon/recovery.go).
         spellings = [k for k in resp if _is_key(k, total_key)]
@@ -548,6 +555,8 @@ def _fetch_trajectory(
             if len(spellings) > 1:
                 raise RuntimeError(f"{method} gave {resp_key} more than once for {cascade_id}")
             chunk = (page[spellings[0]] if spellings else None) or []
+            if not isinstance(chunk, list):
+                raise RuntimeError(f"{method} gave {resp_key} that is not a list for {cascade_id}")
             if not chunk or len(chunk) > total - len(items):
                 raise RuntimeError(
                     f"{method} returned invalid page length {len(chunk)} at offset {len(items)} of {total} for {cascade_id}"
@@ -887,18 +896,54 @@ def _iter_strings(obj: Any, path: str = "$"):
 
 
 def _fields(obj: Any, name: str) -> list[Any]:
-    """Every value of obj whose key spells name in any case, in the order of the spellings."""
-    return [obj[k] for k in sorted(obj) if _is_key(k, name)] if isinstance(obj, dict) else []
-
-
-def _field(obj: Any, name: str) -> Any:
-    values = _fields(obj, name)
-    return values[-1] if values else None
+    """Every value of obj whose key spells name in any case, in the order they are written."""
+    return [v for k, v in obj.items() if _is_key(k, name)] if isinstance(obj, dict) else []
 
 
 def _items(obj: Any, name: str) -> list[Any]:
     """The elements of every list that obj holds under name."""
     return [item for value in _fields(obj, name) if isinstance(value, list) for item in value]
+
+
+# The parts of daemon.PlannerResponse that make a reply: a dict is a struct, a list a slice.
+_TEXT = {"text": str}
+_PARTS = {"content": [{"text": _TEXT}]}
+_PLANNER = {"steps": [{"content": _PARTS, "modelOutput": _PARTS, "text": _TEXT}]}
+
+
+def _decode(shape: Any, old: Any, value: Any) -> Any:
+    """Decode value onto old as Go does when a later spelling of a key names the same field.
+
+    A struct merges, and null clears it. A list is (length, elements): a later one
+    merges into the elements an earlier one left, even past a shorter list between
+    them, while an empty list or null drops them. A value of the wrong type, and
+    a null string or element, changes nothing.
+    """
+    if shape is str:
+        return value if isinstance(value, str) else old
+    if value is None or (isinstance(shape, list) and value == []):
+        return None
+    if isinstance(shape, list):
+        if not isinstance(value, list):
+            return old
+        items = list(old[1]) if old else []
+        items += [None] * (len(value) - len(items))
+        for i, item in enumerate(value):
+            if item is not None:
+                items[i] = _decode(shape[0], items[i], item)
+        return len(value), items
+    if not isinstance(value, dict):
+        return old
+    out = dict(old or {})
+    for key, item in value.items():
+        for name, field in shape.items():
+            if _is_key(key, name):
+                out[name] = _decode(field, out.get(name), item)
+    return out
+
+
+def _elements(decoded: Any) -> list[Any]:
+    return [item or {} for item in decoded[1][: decoded[0]]] if decoded else []
 
 
 def _iter_split_replies(obj: Any):
@@ -915,15 +960,16 @@ def _iter_split_replies(obj: Any):
     for prefix, holders in (("$", [obj]), ("$.trajectory", _fields(obj, "trajectory"))):
         steps = [step for holder in holders for step in _items(holder, "steps")]
         for n, step in enumerate(steps):
-            replies = [r for planner in _fields(step, "plannerResponse") for r in _items(planner, "steps")]
-            for i, reply in enumerate(replies):
-                texts = []
+            planner = None
+            for value in _fields(step, "plannerResponse"):
+                planner = _decode(_PLANNER, planner, value)
+            for i, reply in enumerate(_elements((planner or {}).get("steps"))):
+                holders = []
                 for name in ("content", "modelOutput"):
-                    items = _field(_field(reply, name), "content")
-                    if isinstance(items, list):
-                        texts += [_field(x, "text") for x in items]
-                texts.append(_field(reply, "text"))
-                pieces = [p for p in (_field(t, "text") for t in texts) if isinstance(p, str)]
+                    holders += _elements((reply.get(name) or {}).get("content"))
+                holders.append(reply)
+                texts = ((holder.get("text") or {}).get("text") for holder in holders)
+                pieces = [p for p in texts if p is not None]
                 if len(pieces) > 1:
                     yield f"{prefix}.steps[{n}].plannerResponse.steps[{i}]<joined>", "".join(pieces)
 
@@ -1044,9 +1090,18 @@ def _unflagged_marker_issues(text: str, label: str) -> list[str]:
     return [f"{label}: holds {SYNTHETIC_MARKER} values but no case sets syntheticSecrets for it"]
 
 
-def _with_joined_replies(text: str, obj: Any) -> str:
-    """Add each joined reply to the text, for a marker cut between two pieces."""
-    return "\n".join([text, *(reply for _, reply in _iter_split_replies(obj))])
+def _documents(text: str):
+    """Yield each JSON document of the text in turn; raise ValueError where one is not JSON."""
+    decoder, end = json.JSONDecoder(), 0
+    while (start := re.compile(r"[ \t\r\n]*").match(text, end).end()) < len(text):
+        value, end = decoder.raw_decode(text, start)
+        yield value
+
+
+def _with_decoded(text: str, docs: list[Any]) -> str:
+    """Add to the text each decoded string and joined reply, for a marker escaped or cut in two."""
+    found = [s for doc in docs for _, s in (*_iter_strings(doc), *_iter_split_replies(doc))]
+    return "\n".join([text, *found])
 
 
 def check_privacy_corpus(corpus_dir: Path) -> list[str]:
@@ -1070,17 +1125,25 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
             fpath = corpus_dir / rel
             checked_files.add(fpath.resolve())
             raw = fpath.read_text(encoding="utf-8")
-            obj = json.loads(raw)
+            try:
+                docs = list(_documents(raw))
+                searched = raw if allow_syn else _with_decoded(raw, docs)
+            except (ValueError, RecursionError) as error:
+                issues.append(f"{rel}: could not be checked ({type(error).__name__})")
+                continue
+            if not docs:
+                issues.append(f"{rel}: could not be checked (empty)")
+                continue
             if not allow_syn:
-                issues.extend(_unflagged_marker_issues(_with_joined_replies(raw, obj), rel))
-            issues.extend(
-                check_privacy_json(obj, allow_synthetic_secrets=allow_syn, label=rel)
-            )
-            if key == "defaultFile" and case.get("expectedVerdict") in ("verified", "verified-source-only"):
-                if obj.get("cascadeId") != cid:
-                    issues.append(
-                        f"{rel}: cascadeId {obj.get('cascadeId')!r} != manifest id {cid!r}"
-                    )
+                issues.extend(_unflagged_marker_issues(searched, rel))
+            for obj in docs:
+                issues.extend(
+                    check_privacy_json(obj, allow_synthetic_secrets=allow_syn, label=rel)
+                )
+                if key == "defaultFile" and case.get("expectedVerdict") in ("verified", "verified-source-only"):
+                    found = obj.get("cascadeId") if isinstance(obj, dict) else None
+                    if found != cid:
+                        issues.append(f"{rel}: cascadeId {found!r} != manifest id {cid!r}")
         bin_rel = case.get("binaryFile")
         if bin_rel:
             bpath = corpus_dir / bin_rel
@@ -1102,14 +1165,19 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
         rel = extra.relative_to(corpus_dir).as_posix()
         text = extra.read_bytes().decode("utf-8", errors="ignore")
         issues.extend(check_privacy_text(text, allow_synthetic_secrets=False, label=rel))
+        docs: list[Any] = []
         searched = text
         try:
-            obj = json.loads(text)
-            searched = _with_joined_replies(text, obj)
-            for path, reply in _iter_split_replies(obj):
-                issues.extend(check_privacy_text(reply, label=f"{rel}:{path}"))
+            for obj in _documents(text):
+                docs.append(obj)
+                for path, reply in _iter_split_replies(obj):
+                    issues.extend(check_privacy_text(reply, label=f"{rel}:{path}"))
         except ValueError:
-            pass  # not JSON, so it saves no reply in pieces
+            pass  # from here on not JSON, so no more replies in pieces
+        except Exception as error:
+            issues.append(f"{rel}: could not be checked ({type(error).__name__})")
+        try:
+            searched = _with_decoded(text, docs)
         except Exception as error:
             issues.append(f"{rel}: could not be checked ({type(error).__name__})")
         issues.extend(_unflagged_marker_issues(searched, rel))
@@ -1185,6 +1253,8 @@ def scrub_directory(
             if child.is_dir() and (child / "full.json").is_file() and (child / "default.json").is_file():
                 pairs.append((child.name, child / "full.json", child / "default.json"))
     if only_slugs is not None:
+        if missing := only_slugs - {p[0] for p in pairs}:
+            raise RuntimeError(f"no pair under {input_dir} is named: " + ", ".join(sorted(missing)))
         pairs = [p for p in pairs if p[0] in only_slugs]
     if not pairs:
         raise RuntimeError(f"no full/default fixture pairs found under {input_dir}")
@@ -1236,7 +1306,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--workspace-path", action="append", default=[], help="Extra workspace path to scrub.")
     ap.add_argument("--allow-synthetic-secrets", action="store_true", help="Allow FAKE_TEST_ tokens.")
     ap.add_argument("--timeout", type=int, default=None, help="Override per-exercise timeout in seconds.")
-    ap.add_argument("--only", action="append", default=[], help="Run only named exercise slug(s).")
+    ap.add_argument("--only", action="append", default=[], help="Only the named exercise or, with --scrub, the named conversation.")
     args = ap.parse_args(argv)
 
     if args.check_privacy is not None:
@@ -1252,13 +1322,18 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--out is required with --live or --scrub")
 
     if args.scrub is not None:
-        summary = scrub_directory(
-            args.scrub,
-            args.out,
-            id_start=args.id_start,
-            workspace_paths=args.workspace_path,
-            allow_synthetic_secrets=args.allow_synthetic_secrets,
-        )
+        try:
+            summary = scrub_directory(
+                args.scrub,
+                args.out,
+                id_start=args.id_start,
+                workspace_paths=args.workspace_path,
+                allow_synthetic_secrets=args.allow_synthetic_secrets,
+                only_slugs=set(args.only) or None,
+            )
+        except RuntimeError as error:
+            print(f"scrub failed: {error}", file=sys.stderr)
+            return 1
         print(json.dumps(summary, indent=2))
         return 0
 
@@ -1266,8 +1341,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.only:
         want = set(args.only)
         selected = tuple(e for e in DEFAULT_EXERCISES if e.slug in want)
-        if not selected:
-            ap.error(f"no exercises matched --only={args.only}")
+        if missing := want - {e.slug for e in selected}:
+            ap.error("no exercise is named: " + ", ".join(sorted(missing)))
     try:
         summary = run_live_capture(
             args.out,

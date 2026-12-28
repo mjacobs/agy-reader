@@ -628,3 +628,17 @@ func TestHistorySubagentPrompt(t *testing.T) {
 		})
 	}
 }
+
+// A copy that cannot be opened does not hide the one in another store.
+func TestHistoryWarnsOfACopyItCannotOpen(t *testing.T) {
+	first, firstDir := showStore(t)
+	second, secondDir := showStore(t)
+	writeFileT(t, filepath.Join(firstDir, exHealth+".trajectory.json"), historySession(exHealth, "/project", historyEdit("/project/a.go")))
+	closedLink(t, secondDir, exHealth, ".db", "Second store", true)
+	out, msg, err := history("--root", first, "--root", second, "/project/a.go")
+	if err == nil || !strings.Contains(err.Error(), "some conversations could not be listed") {
+		t.Errorf("error = %v", err)
+	}
+	contains(t, "trace", out, "/project/a.go", first)
+	contains(t, "warning", msg, "some conversations could not be listed", exHealth+".db")
+}

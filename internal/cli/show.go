@@ -164,7 +164,7 @@ func findSaved(ctx context.Context, store *mcp.Store, name string, literal bool,
 		if err := store.Describe(ctx, found); err != nil {
 			return mcp.Conversation{}, err
 		}
-		id, err := latestSaved(ctx, store, found, msg)
+		id, err := latestSaved(ctx, store, found, len(problems) > 0, msg)
 		if err != nil {
 			return mcp.Conversation{}, err
 		}
@@ -190,30 +190,47 @@ func findSaved(ctx context.Context, store *mcp.Store, name string, literal bool,
 }
 
 // latestSaved returns the id of the newest conversation the user started, given
-// the newest first. It fails rather than guess whether a subagent's is meant.
-func latestSaved(ctx context.Context, store *mcp.Store, found []mcp.Conversation, msg io.Writer) (string, error) {
-	for _, c := range found {
+// the newest first. It fails rather than guess whether a subagent's is meant, and
+// says so when what could tell cannot be read. missing means that some
+// conversations are not among found.
+func latestSaved(ctx context.Context, store *mcp.Store, found []mcp.Conversation, missing bool, msg io.Writer) (string, error) {
+	for i := 0; i < len(found); i++ {
+		c := &found[i]
 		if c.State == mcp.StateUnreadable {
 			fmt.Fprintf(msg, "warning: skipping %s, which could not be read: %s\n", c.ID, c.Problem)
 			continue
 		}
+		if c.Subagent {
+			continue
+		}
+		store.AskSession(ctx, c)
+		if !c.Subagent && i+1 < len(found) && c.Active.Before(found[i+1].Active) {
+			// Its files changed later than its last step: another may be newer.
+			slices.SortStableFunc(found[i:], func(a, b mcp.Conversation) int { return b.Active.Compare(a.Active) })
+			i--
+			continue
+		}
+		worker, unread := store.Started(ctx, *c, found)
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if worker {
+			fmt.Fprintf(msg, "warning: skipping %s: its saved copy does not say so, but a session file says it is a subagent's\n", c.ID)
+			continue
+		}
 		if c.Unsure {
-			if err := writeSaved(msg, []mcp.Conversation{c}, func(c mcp.Conversation) string { return c.Root }); err != nil {
+			if err := writeSaved(msg, []mcp.Conversation{*c}, func(c mcp.Conversation) string { return c.Root }); err != nil {
 				return "", err
 			}
 			return "", errors.New("cannot tell whether the latest conversation is a subagent's; open it, or another from agy-reader show --list, by its id")
 		}
-		if c.Subagent {
-			continue
+		if missing {
+			unread = append(unread, "those that could not be searched")
 		}
-		worker := store.SessionSaysSubagent(ctx, c)
-		if err := ctx.Err(); err != nil {
-			return "", err
+		if len(unread) > 0 {
+			fmt.Fprintf(msg, "warning: cannot tell for certain that %s is not a subagent's: what may have started it could not be read (%s)\n", c.ID, strings.Join(unread, ", "))
 		}
-		if !worker {
-			return c.ID, nil
-		}
-		fmt.Fprintf(msg, "warning: skipping %s: its saved copy does not say so, but its session file says it is a subagent's\n", c.ID)
+		return c.ID, nil
 	}
 	return "", errors.New("no readable conversation that is not a subagent's; see agy-reader show --list")
 }
