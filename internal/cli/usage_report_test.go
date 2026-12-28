@@ -6,9 +6,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mjacobs/agy-reader/internal/testperm"
 )
 
 const usageFixture = `{
@@ -184,14 +187,18 @@ func TestRunUsageReadsTheFolderTheRootOpens(t *testing.T) {
 	if err := os.MkdirAll(releases, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(store, filepath.Join(base, "deploy", "store")); err != nil {
+	// Unix follows current into deploy/releases before processing "..".
+	// Win32 resolves ".." first, so the same path opens base/store.
+	parent := filepath.Join(base, "deploy")
+	if runtime.GOOS == "windows" {
+		parent = base
+	}
+	if err := os.Rename(store, filepath.Join(parent, "store")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(releases, filepath.Join(base, "current")); err != nil {
 		t.Fatal(err)
 	}
-	// current/.. opens base/deploy, which has the store; as text it is base,
-	// which has none.
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", filepath.Join(base, "current")+"/../store")
 	var out, errOut bytes.Buffer
 	now := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
@@ -206,11 +213,7 @@ func TestRunUsageReadsTheFolderTheRootOpens(t *testing.T) {
 // agy-reader#7ypn: on a T3 Code-only home whose providers directory cannot be
 // listed, usage must not report zero calls as a success.
 func TestRunUsageFailsWhenProvidersDirHidesOnlyStore(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root lists mode-000 directories")
-	}
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := tempCLIHome(t)
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
 	providers := filepath.Join(home, ".t3", "userdata", "providers", "antigravity")
 	store := filepath.Join(providers, "abcd", "antigravity-acp")
@@ -220,10 +223,7 @@ func TestRunUsageFailsWhenProvidersDirHidesOnlyStore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(store, "conversations", "11111111-2222-3333-4444-555555555555.trajectory.json"), []byte(usageFixture), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(providers, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(providers, 0o755) })
+	testperm.DenyRead(t, providers)
 
 	var out, errOut bytes.Buffer
 	now := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
@@ -254,11 +254,7 @@ func TestRunUsageFailsWhenProvidersDirHidesOnlyStore(t *testing.T) {
 }
 
 func TestListWarnsWhenProvidersDirCannotBeSearched(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root lists mode-000 directories")
-	}
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := tempCLIHome(t)
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
 	if err := os.MkdirAll(filepath.Join(home, ".gemini", "antigravity-cli", "conversations"), 0o755); err != nil {
 		t.Fatal(err)
@@ -267,10 +263,7 @@ func TestListWarnsWhenProvidersDirCannotBeSearched(t *testing.T) {
 	if err := os.MkdirAll(providers, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(providers, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(providers, 0o755) })
+	testperm.DenyRead(t, providers)
 	var out, errOut bytes.Buffer
 	if err := Run([]string{"--list"}, &out, &errOut); err != nil {
 		t.Fatal(err)
@@ -281,20 +274,13 @@ func TestListWarnsWhenProvidersDirCannotBeSearched(t *testing.T) {
 }
 
 func TestDoctorReportsProvidersDirThatCannotBeSearched(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root lists mode-000 directories")
-	}
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := tempCLIHome(t)
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
 	providers := filepath.Join(home, ".t3", "userdata", "providers", "antigravity")
 	if err := os.MkdirAll(providers, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(providers, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(providers, 0o755) })
+	testperm.DenyRead(t, providers)
 	cliConv := filepath.Join(home, ".gemini", "antigravity-cli", "conversations")
 	if err := os.MkdirAll(cliConv, 0o755); err != nil {
 		t.Fatal(err)

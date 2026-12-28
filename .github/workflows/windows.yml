@@ -1,0 +1,43 @@
+name: Windows (experimental)
+
+# Keep these checks separate from ci.yml, which gates Linux and macOS releases.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows (amd64, Go tests)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Install Windows resource compiler
+        run: go install github.com/tc-hib/go-winres@v0.3.3
+
+      - name: Build and start native CLI and MCP binaries
+        run: ./scripts/build-windows.ps1
+
+      - name: Run the full Go suite on Windows
+        run: ./scripts/test-windows.ps1

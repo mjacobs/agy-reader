@@ -76,8 +76,9 @@ before you share it.
 
 ## Install
 
-agy-reader runs on Linux and macOS. It is one binary with no Python, SQLite
-CLI, or agent-harness dependency.
+The CLI is a single binary with no Python, SQLite CLI, or agent-harness
+dependency. Releases cover Linux and macOS. On Windows x86-64, you can
+[build the experimental CLI and MCP server from source](docs/windows.md).
 
 **Download a binary.** Each
 [release](https://github.com/mjacobs/agy-reader/releases/latest) has archives

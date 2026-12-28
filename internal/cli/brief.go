@@ -73,16 +73,17 @@ conversation id. Values that look like secrets show as [REDACTED].
 	}
 	root := mcp.Redact(c.Root)
 	if root != c.Root {
-		b.Warnings = append(b.Warnings, "the store path is masked in the show commands. Supply the original --root to open a step")
+		b.Warnings = append(b.Warnings, "the store path is masked. Set ANTIGRAVITY_CLI_ROOT to the original store to open a step")
 	}
 	for _, warning := range b.Warnings {
 		fmt.Fprintf(stderr, "warning: %s\n", warning)
 	}
+	showPath := shellRoot(c.Root, root)
 	for i := range b.Events {
 		e := &b.Events[i]
 		e.Text = oneLine(e.Text, 160)
 		if e.Step > 0 {
-			e.Show = showStep(e.Step, shellWord(root), b.SessionID)
+			e.Show = showStep(e.Step, showPath, b.SessionID)
 		}
 	}
 	if *format == "json" {

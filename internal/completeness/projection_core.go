@@ -231,7 +231,7 @@ func projectTrajectoryChecked(source proto.Message, offline, checkTerminal bool)
 		if err := retainedCallTyped(step); err != nil {
 			return nil, err
 		}
-		projected, err := projectStep(step)
+		projected, err := projectStep(step, offline)
 		if err != nil && offline {
 			projected, err = projectOfflineTool(step, err)
 		}
@@ -289,7 +289,7 @@ var (
 )
 
 // A nil result keeps the complete persisted step.
-func projectStep(step protoreflect.Message) (proto.Message, error) {
+func projectStep(step protoreflect.Message, offline bool) (proto.Message, error) {
 	// An outer error is accepted only on a failed payload-free manage_task or
 	// schedule step or a failed resultless wrapper, all presented unchanged,
 	// and on a failed native Step of an observed type whose own error it
@@ -404,7 +404,7 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 					return native, nil
 				}
 			}
-			native, err := projectFailedRead158(step, generic)
+			native, err := projectFailedRead158(step, generic, offline)
 			if err != nil {
 				return nil, err
 			}
@@ -498,13 +498,13 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 				return native, nil
 			}
 			if failedRead158Candidate(step) {
-				native, err := projectFailedRead158(step, generic)
+				native, err := projectFailedRead158(step, generic, offline)
 				if err != nil {
 					return nil, err
 				}
 				return native, nil
 			}
-			native, err := projectFailedRead149(step, generic, result)
+			native, err := projectFailedRead149(step, generic, result, offline)
 			if err != nil {
 				return nil, err
 			}
@@ -514,7 +514,7 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 			if native, ok := acpFailedEdit1516(step, generic, result); ok {
 				return native, nil
 			}
-			native, err := projectFailedEdit(step, generic, result)
+			native, err := projectFailedEdit(step, generic, result, offline)
 			if err != nil {
 				return nil, err
 			}
@@ -528,7 +528,7 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 			return native, nil
 		}
 		if tool == "write_file" {
-			native, err := projectFailedWrite(step, generic, result)
+			native, err := projectFailedWrite(step, generic, result, offline)
 			if err != nil {
 				return nil, err
 			}
@@ -638,8 +638,9 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 			return nil, errors.New("unsupported generic arguments")
 		}
 		native, err = projectImage(step, result, payload.Get(pf.ByName("value")).Bytes())
+	case "type.googleapis.com/exa.cortex.core.tools.ReadFile":
+		native, err = projectTool143(step, generic, result, payload, offline)
 	case "type.googleapis.com/exa.cortex.core.tools.RunCommand",
-		"type.googleapis.com/exa.cortex.core.tools.ReadFile",
 		"type.googleapis.com/exa.cortex.core.tools.FileEdit",
 		"type.googleapis.com/exa.cortex.core.tools.ManageTask",
 		"type.googleapis.com/exa.cortex.core.tools.Schedule",
@@ -662,7 +663,7 @@ func projectStep(step protoreflect.Message) (proto.Message, error) {
 	case questionPayload2401:
 		native, err = projectAskQuestion2401(step, generic, result, payload)
 	case "type.googleapis.com/exa.cortex.core.tools.McpTool":
-		native, err = projectMCP158(step, generic, result, payload)
+		native, err = projectMCP158(step, generic, result, payload, offline)
 	case "type.googleapis.com/exa.cortex.core.tools.Finish":
 		native, err = projectFinish147(step, generic, result, payload)
 	default:

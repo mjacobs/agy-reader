@@ -100,7 +100,7 @@ func checkpointMediaReference(uri, displayName string, escaped bool) string {
 		return inlineCode(uri)
 	}
 	if len(uri) >= len("file://") && strings.EqualFold(uri[:len("file://")], "file://") {
-		path := fileURLPath(uri[len("file://"):], displayName, escaped)
+		path := fileURLPath(driveURLPath(uri[len("file://"):]), displayName, escaped)
 		return checkpointLink(uri, path, filePathLinkTarget(path, true))
 	}
 	var u *url.URL

@@ -35,7 +35,7 @@ is what a broken prompt cache looks like.
 | `--until` | now | end of the range, exclusive, in the same forms |
 | `--root` | the `--list` roots | session root to read; repeatable |
 | `--format` | `text` | `text` or `json` (exact counts, every session and large call) |
-| `--top` | 15 | sessions and large calls to list in text output; 0 lists all |
+| `--top` | 15 | sessions and large calls to list in text output, or with `--task` the entries of [each list](#task-view); 0 lists all |
 | `--large-input` | 100000 | uncached input at or above which a call is listed; 0 turns the list off |
 | `--utc` | off | show times and group days in UTC instead of local time |
 | `--task` | off | `all` or a session id: print the [task view](#task-view) instead of the report |
@@ -46,7 +46,7 @@ is what a broken prompt cache looks like.
 following a spike to the steps and subagents that used the tokens.
 
 ```bash
-agy-reader usage --task=all --since=36h     # every task with calls in the range
+agy-reader usage --task=all --since=36h     # every task with something to show for the range
 agy-reader usage --task=SESSION_ID          # one session and its subagents
 agy-reader usage --task=SESSION_ID --format=json
 ```
@@ -60,9 +60,10 @@ counting it.
 
 With `all`, a session without a linked parent heads a task, which is listed when
 it has something to show for the range: a counted call, a repeated record, a call
-or file read without a time, a repeated read, or an unlinked subagent with calls
-in the range. A subagent with no readable saved copy lists its task when the step
-that launched it is in the range or has no recorded time.
+or file read without a time, a repeated read, or an unlinked subagent that has
+calls in the range, itself or in the sessions below it. A subagent with no readable
+saved copy lists its task when the step that launched it is in the range or has no
+recorded time.
 
 The range, `--root`, `--large-input` and `--utc` work as in the report, and
 calls are counted as described below. Each task shows its total, one row per
@@ -77,12 +78,14 @@ What is left out of totals has its own line or field:
   saved copy is shown as such, with its children below it.
 - **Unlinked subagents.** A session that a task's saved copy names as a subagent
   (an `invoke_subagent` result, or the session's own `parentConversationId`) but
-  that no parent link puts in the task is listed with the reason. Its calls are
-  totalled as *unassigned*, not added to the task. It may also appear as a task
-  of its own, and it counts there.
+  that no parent link puts in the task is listed with the reason, followed by the
+  subagents below it. The calls of all of them are totalled as *unassigned*, not
+  added to the task. Each may also appear in a task of its own, and it counts
+  there.
 
 Text output shortens its lists of tasks, large calls, retries, repeated reads and
-unlinked sessions with `--top`; JSON holds every entry.
+unlinked sessions with `--top`; JSON holds every entry. When tasks it leaves out
+have unassigned calls, the line that counts them says so.
 
 Step numbers are the `## Step N` numbers of the session's transcript. The view
 reports what the saved copies record. It does not say why a number changed,

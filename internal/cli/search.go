@@ -168,11 +168,7 @@ func describeSearchHit(hit mcp.SearchHit) searchSession {
 		ID: mcp.Redact(hit.ID), Title: mcp.Redact(hit.Title), Store: mcp.Redact(hit.Root),
 		Surface: hit.Surface, State: hit.State, Source: hit.Source, MatchingSteps: hit.MatchingSteps,
 	}
-	root := shellWord(h.Store)
-	if h.Store != hit.Root {
-		// A masked path would select a different directory.
-		root = `"${ANTIGRAVITY_CLI_ROOT:?set ANTIGRAVITY_CLI_ROOT to the masked store}"`
-	}
+	root := shellRoot(hit.Root, h.Store)
 	for _, m := range hit.Matches {
 		m.Type, m.Snippet = mcp.Redact(m.Type), mcp.Redact(m.Snippet)
 		open := showStep(m.Step, root, h.ID)

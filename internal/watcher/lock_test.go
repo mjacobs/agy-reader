@@ -361,10 +361,10 @@ func TestRunLoopDoesNotIdleOutOnIDEStoreReachedThroughCLISymlink(t *testing.T) {
 
 // agy-reader#8q1j: a circular symlink at
 // ~/.t3/userdata/providers/antigravity/abcd/antigravity-acp -> antigravity-acp
-// (syscall.ELOOP) is retained by DefaultStoreRootsUnder. In default-root watch
+// is retained by DefaultStoreRootsUnder. In default-root watch
 // mode (retryUnwritable=true), the watcher must warn and skip/retry the broken
 // store instead of exiting and stopping healthy default stores. Explicit
-// RunLoop (retryUnwritable=false) still fails on ELOOP.
+// RunLoop (retryUnwritable=false) still returns the native loop error.
 func TestRunLoopDefaultRootsSkipsCircularSymlinkT3Store(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -417,7 +417,11 @@ func TestRunLoopDefaultRootsSkipsCircularSymlinkT3Store(t *testing.T) {
 		t.Fatal("watcher did not exit after cancel")
 	}
 
-	if err := RunLoop(t.Context(), []string{circularRoot}, 10*time.Millisecond, 0); !errors.Is(err, syscall.ELOOP) {
-		t.Fatalf("explicit RunLoop on circular symlink = %v, want ELOOP", err)
+	want := syscall.ELOOP
+	if runtime.GOOS == "windows" {
+		want = syscall.Errno(1921) // ERROR_CANT_RESOLVE_FILENAME
+	}
+	if err := RunLoop(t.Context(), []string{circularRoot}, 10*time.Millisecond, 0); !errors.Is(err, want) {
+		t.Fatalf("explicit RunLoop on circular symlink = %v, want %v", err, want)
 	}
 }

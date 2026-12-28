@@ -42,7 +42,9 @@ It checks the following:
   With a plain CLI launch, run doctor while agy is running a readable external
   tool so doctor can discover the current token itself.
 - **agy version** — the running `agy --version` compared against the baseline
-  recorded in `COMPATIBILITY.md`. A skew means the format audit should re-run.
+  recorded in `COMPATIBILITY.md`. For a CLI store, a skew means the format audit
+  should re-run. The desktop IDE runs its own daemon, so for an IDE store a skew is
+  only a warning about the separate CLI and does not fail the check.
 - **sidecars** — SQLite and legacy encrypted `.pb` sessions are verified,
   incomplete, or unknown using native source checks, as in watch mode. Legacy
   files must authenticate and decode before their daemon responses can qualify.
@@ -66,7 +68,7 @@ block per root, each headed by its root path, and a single exit line.
 **Exit codes:** `0` when nothing is actionable, non-zero when there is — stale
 or missing sidecars (run `agy-reader --watch` to refresh them all, or
 `agy-reader --sync <cascade-id>` per session), an agy-version skew versus the
-recorded baseline, or a pinned `ANTIGRAVITY_DAEMON_URL` that is unreachable (a
+recorded baseline when a CLI store is checked, or a pinned `ANTIGRAVITY_DAEMON_URL` that is unreachable (a
 stale pin never self-heals, since `agy` rebinds a new port each start). A daemon
 that is simply not running with no pin is not by itself an error, so `doctor` is
 safe to wire into a health check that runs while `agy` is closed.
@@ -84,4 +86,6 @@ A discovered root with an unavailable daemon can report *waiting* while another
 root is healthy, provided it has no incomplete or unknown native sidecars.
 Missing sidecars and older sidecars without completeness evidence are
 unknown, so they fail doctor even when their daemon is closed and another root
-is healthy. Legacy `.pb` conversations follow the same rule. All-roots-unhealthy and CLI authentication rejection also exit non-zero.
+is healthy. Legacy `.pb` conversations follow the same rule. All-roots-unhealthy,
+CLI authentication rejection and an agy-version skew of an existing CLI store also
+exit non-zero.

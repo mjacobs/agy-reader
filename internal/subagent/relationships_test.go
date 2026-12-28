@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	"github.com/mjacobs/agy-reader/internal/cache"
+	"github.com/mjacobs/agy-reader/internal/privatefs"
 	"github.com/mjacobs/agy-reader/internal/subagent"
+	"github.com/mjacobs/agy-reader/internal/testperm"
 )
 
 func nativeInvocation(children ...string) map[string]any {
@@ -158,8 +160,23 @@ func TestRepairExistingCycleAndUnsupportedStamp(t *testing.T) {
 	if len(r.Children(rootID)) != 1 || len(r.Children(childID)) != 0 {
 		t.Fatal("cyclic edges reached render tree")
 	}
-	before, _ := os.ReadFile(filepath.Join(dir, childID+".trajectory.json"))
-	if err := os.Chmod(filepath.Join(dir, childID+".trajectory.json"), 0o600); err != nil {
+	// The child already has the right parent. Make it private before the
+	// repair pass so a permission change cannot count as a new stamp.
+	childPath := filepath.Join(dir, childID+".trajectory.json")
+	info, err := os.Stat(childPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := privatefs.Repair(nil, childPath, info); err != nil {
+		t.Fatal(err)
+	}
+	info, err = os.Stat(childPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testperm.Check(t, childPath, info, true)
+	before, err := os.ReadFile(childPath)
+	if err != nil {
 		t.Fatal(err)
 	}
 	report, err = subagent.BackfillWithOptions(dir, nil, subagent.BackfillOptions{Repair: true})
@@ -178,7 +195,10 @@ func TestRepairExistingCycleAndUnsupportedStamp(t *testing.T) {
 	if got := stampedParent(t, dir, childID); got != rootID {
 		t.Fatalf("child parent = %s", got)
 	}
-	after, _ := os.ReadFile(filepath.Join(dir, childID+".trajectory.json"))
+	after, err := os.ReadFile(childPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if string(before) != string(after) {
 		t.Fatal("correct existing child link rewritten")
 	}

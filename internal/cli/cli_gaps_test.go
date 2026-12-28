@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,15 @@ func isolateCLIEnv(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "")
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
+	tempCLIHome(t)
+}
+
+func tempCLIHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	return home
 }
 
 func seedParentChildSQLite(t *testing.T, root, parentID, childID string, childHasMetaParent bool) (parentJSON, childJSON []byte) {
@@ -296,6 +305,26 @@ func TestCLIShapeFingerprintSubcommand(t *testing.T) {
 	}
 }
 
+func writeDoctorAgy(t *testing.T, bin, version string) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		testfixture.WriteFakeAgy(t, bin, version, "")
+		return
+	}
+	// Windows cannot launch the shell script directly. TestMain handles
+	// --version when doctor finds the copy of this executable on PATH.
+	t.Setenv("AGY_READER_TEST_AGY_VERSION", version)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFileT(t, filepath.Join(bin, "agy.exe"), data)
+}
+
 func TestCLIDoctorHealthAndVersionSkew(t *testing.T) {
 	isolateCLIEnv(t)
 	const id = "44444444-4444-4444-8444-444444444444"
@@ -315,7 +344,7 @@ func TestCLIDoctorHealthAndVersionSkew(t *testing.T) {
 	testfixture.AdvertiseCLIDaemon(t, root, d.BaseURL)
 
 	okBin := filepath.Join(t.TempDir(), "bin-ok")
-	testfixture.WriteFakeAgy(t, okBin, doctor.RecordedAgyVersion(), "")
+	writeDoctorAgy(t, okBin, doctor.RecordedAgyVersion())
 	t.Setenv("PATH", okBin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	// Unhealthy: missing sidecar.
@@ -355,7 +384,7 @@ func TestCLIDoctorHealthAndVersionSkew(t *testing.T) {
 
 	// Version skew via fake agy 9.9.9 on PATH.
 	skewBin := filepath.Join(t.TempDir(), "bin-skew")
-	testfixture.WriteFakeAgy(t, skewBin, "9.9.9", "")
+	writeDoctorAgy(t, skewBin, "9.9.9")
 	t.Setenv("PATH", skewBin)
 
 	stdout.Reset()
@@ -367,6 +396,33 @@ func TestCLIDoctorHealthAndVersionSkew(t *testing.T) {
 	for _, want := range []string{"9.9.9", "re-run agy-format-audit", "exit 1"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("skew doctor output missing %q:\n%s", want, stdout.String())
+		}
+	}
+}
+
+// agy-reader#4r35: the documented IDE-only check passes with another agy on PATH.
+func TestDoctorIDEStoreWithOtherCLIVersion(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	for _, name := range []string{"ANTIGRAVITY_CLI_ROOT", "ANTIGRAVITY_DAEMON_URL", "ANTIGRAVITY_CSRF_TOKEN"} {
+		t.Setenv(name, "")
+	}
+	root := filepath.Join(home, ".gemini", "antigravity")
+	if err := os.MkdirAll(filepath.Join(root, "conversations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(home, "bin")
+	testfixture.WriteFakeAgy(t, bin, "9.9.9", "")
+	t.Setenv("PATH", bin)
+
+	var stdout, stderr bytes.Buffer
+	if err := Run([]string{"--root", root, "doctor"}, &stdout, &stderr); err != nil {
+		t.Fatalf("IDE check failed: %v\n%s", err, stdout.String())
+	}
+	for _, want := range []string{"surface:     ide", "agy version: 9.9.9", "exit 0"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("output missing %q:\n%s", want, stdout.String())
 		}
 	}
 }

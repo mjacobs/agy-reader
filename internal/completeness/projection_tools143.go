@@ -57,7 +57,7 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 	var canceledWait uint64
 	var canceledPayloadCommand bool
 	if name == "exa.cortex.core.tools.RunCommand" && status == "CORTEX_STEP_STATUS_CANCELED" {
-		canceledWait, canceledPayloadCommand = canceledCommandPayloadWait(step, generic, p)
+		canceledWait, canceledPayloadCommand = canceledCommandPayloadWait(step, generic, p, offline)
 	}
 	activeSchedule := name == "exa.cortex.core.tools.Schedule" &&
 		(status == "CORTEX_STEP_STATUS_CANCELED" || status == "CORTEX_STEP_STATUS_RUNNING")
@@ -171,11 +171,21 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 		empty := start == 0 && end == 0 && tool143Get(p, "file_num_lines").Uint() == 0 &&
 			tool143Get(p, "file_num_bytes").Uint() == 0 && tool143Get(p, "line_range_bytes").Uint() == 0 &&
 			emptyRead156(tool143Get(result, "result").String())
-		if (!verbatimURIPath(path) && !requestedParentSegments164(step, generic, path)) || (!empty && (start < 1 || end < start)) {
+		uri := "file://" + path
+		if offline && !strings.HasPrefix(path, "/") {
+			var ok bool
+			_, uri, ok = offlineDriveFile(step, generic, path)
+			if !ok {
+				return nil, unsupported
+			}
+		} else if !verbatimURIPath(path) && !requestedParentSegments164(step, generic, path) {
+			return nil, unsupported
+		}
+		if !empty && (start < 1 || end < start) {
 			return nil, unsupported
 		}
 		v := tool143Native(m, "VIEW_FILE", "view_file")
-		tool143Set(v, "absolute_path_uri", protoreflect.ValueOfString("file://"+path))
+		tool143Set(v, "absolute_path_uri", protoreflect.ValueOfString(uri))
 		if !empty {
 			tool143Set(v, "start_line", protoreflect.ValueOfUint32(uint32(start-1)))
 			tool143Set(v, "end_line", protoreflect.ValueOfUint32(uint32(end-1)))
@@ -194,7 +204,17 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 		kindField := p.Descriptor().Fields().ByName("kind")
 		kind := kindField.Enum().Values().ByNumber(tool143Get(p, "kind").Enum())
 		path := tool143Get(p, "path").String()
-		if kind == nil || !verbatimURIPath(path) {
+		fileURI := "file://" + path
+		if offline && !strings.HasPrefix(path, "/") {
+			var ok bool
+			path, fileURI, ok = offlineDriveFile(step, generic, path)
+			if !ok {
+				return nil, unsupported
+			}
+		} else if !verbatimURIPath(path) {
+			return nil, unsupported
+		}
+		if kind == nil {
 			return nil, unsupported
 		}
 		create := kind.Name() == "CREATE"
@@ -226,7 +246,7 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 			tool143Set(command, "is_edit", protoreflect.ValueOfBool(true))
 			target = tool143Mutable(command, "file")
 		}
-		uri := protoreflect.ValueOfString("file://" + path)
+		uri := protoreflect.ValueOfString(fileURI)
 		tool143Set(target, "absolute_uri", uri)
 		edit := tool143Mutable(tool143Mutable(v, "action_result"), "edit")
 		tool143Set(edit, "absolute_uri", uri)
@@ -645,7 +665,7 @@ func tool143Native(m protoreflect.Message, kind protoreflect.Name, field protore
 // non-daemon calls may carry BypassSandbox and/or NotificationTimeoutSeconds.
 // NotificationTimeoutSeconds calls accept an empty toolSummary string (matching
 // readNotificationCommandArgs), while non-notification forms require non-empty.
-func canceledCommandPayloadWait(step, generic, payload protoreflect.Message) (uint64, bool) {
+func canceledCommandPayloadWait(step, generic, payload protoreflect.Message, offline bool) (uint64, bool) {
 	if genericToolName(step) != "run_command" || statusName(step) != "CORTEX_STEP_STATUS_CANCELED" ||
 		!historicalToolSource(step, "CORTEX_COMPONENT_SOURCE_BUILTIN") {
 		return 0, false
@@ -666,8 +686,12 @@ func canceledCommandPayloadWait(step, generic, payload protoreflect.Message) (ui
 		!meta.Has(meta.Descriptor().Fields().ByName("completed_at")) {
 		return 0, false
 	}
-	if !onlyFields(payload, fieldSet("exit_code", "sandbox_details", "shell_name", "command_line", "cwd")) ||
-		!payload.Has(payload.Descriptor().Fields().ByName("exit_code")) || tool143Get(payload, "exit_code").Int() != -1 {
+	// A saved Windows background cancellation had exit 1. Preserve that value,
+	// still requiring the canceled history, original command and terminal agreement.
+	exit := tool143Get(payload, "exit_code").Int()
+	_, drive := drivePath(tool143Get(payload, "cwd").String())
+	windowsCancel := offline && drive && exit == 1 && background && exactGenericArgs(step, generic, "CommandLine", "WaitMsBeforeAsync", "toolSummary")
+	if !onlyFields(payload, fieldSet("exit_code", "sandbox_details", "shell_name", "command_line", "cwd")) || !payload.Has(payload.Descriptor().Fields().ByName("exit_code")) || (exit != -1 && !windowsCancel) {
 		return 0, false
 	}
 	names := []string{"CommandLine", "WaitMsBeforeAsync", "toolSummary"}

@@ -49,7 +49,7 @@ func writeTaskText(w io.Writer, r usage.TaskReport, scan usage.Scan, roots []str
 	}
 	for i, t := range r.Tasks {
 		if top > 0 && i == top {
-			fmt.Fprintf(w, "\n(%d more tasks)\n", len(r.Tasks)-top)
+			fmt.Fprintf(w, "\n(%d more tasks%s)\n", len(r.Tasks)-top, foldedUnassigned(r.Tasks[top:]))
 			break
 		}
 		fmt.Fprintf(w, "\nTask %s\n", t.Session)
@@ -128,6 +128,21 @@ func writeTaskText(w io.Writer, r usage.TaskReport, scan usage.Scan, roots []str
 		}
 	}
 	return nil
+}
+
+// foldedUnassigned says how many of the tasks that --top leaves out have
+// unassigned calls. Their sum is left out: tasks can share a subagent.
+func foldedUnassigned(tasks []usage.Task) string {
+	n := 0
+	for _, t := range tasks {
+		if t.Unassigned.Calls > 0 {
+			n++
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	return fmt.Sprintf(", %d with unassigned calls; --top=0 lists all", n)
 }
 
 func usageLine(u usage.Usage) string {

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"unicode"
 )
@@ -13,11 +14,25 @@ func showStep(step int, root, id string) string {
 	return fmt.Sprintf("agy-reader show --around %d --root %s -- %s", step, root, shellWord(id))
 }
 
-// shellWord quotes file names and store paths for any POSIX shell, including a
-// masked id whose square brackets would otherwise be a glob.
+// A redacted path could name a different directory. Require an explicit
+// value from the shell rather than printing the original or using the mask.
+func shellRoot(path, display string) string {
+	if path == display {
+		return shellWord(display)
+	}
+	if runtime.GOOS == "windows" {
+		return `$(if ($env:ANTIGRAVITY_CLI_ROOT) { $env:ANTIGRAVITY_CLI_ROOT } else { throw 'Set ANTIGRAVITY_CLI_ROOT to the masked store' })`
+	}
+	return `"${ANTIGRAVITY_CLI_ROOT:?set ANTIGRAVITY_CLI_ROOT to the masked store}"`
+}
+
+// shellWord keeps a path or session ID one literal argument on one line.
 func shellWord(s string) string {
 	if s != "" && strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._/") == "" {
 		return s
+	}
+	if runtime.GOOS == "windows" {
+		return powerShellWord(s)
 	}
 	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 	if strings.IndexFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) < 0 {
@@ -48,4 +63,24 @@ func shellWord(s string) string {
 		}
 	}
 	return `"$(printf %b ` + quote(b.String()) + `)"` + end
+}
+
+// PowerShell 7 recognizes smart quotes as string delimiters too. Use its
+// Unicode escape for those and nonprinting characters, including newlines.
+func powerShellWord(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '`' || r == '$' || r == '"':
+			b.WriteByte('`')
+			b.WriteRune(r)
+		case !unicode.IsPrint(r) || (r >= '\u2018' && r <= '\u201f'):
+			fmt.Fprintf(&b, "`u{%x}", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }

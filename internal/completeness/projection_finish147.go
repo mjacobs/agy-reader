@@ -50,7 +50,7 @@ func projectFinish147(step, generic, result, payload protoreflect.Message) (prot
 // zero-based range every VIEW_FILE built from a call's arguments uses
 // (zeroBasedLineArgs). Another start line, an end line of 1, or another error
 // with a line range stays unsupported.
-func projectFailedRead149(step, generic, result protoreflect.Message) (proto.Message, error) {
+func projectFailedRead149(step, generic, result protoreflect.Message, offline bool) (proto.Message, error) {
 	unsupported := errors.New("unsupported failed read_file projection")
 	if !onlyFields(step, fieldSet("type", "status", "metadata", "error", "generic")) ||
 		genericToolName(step) != "read_file" || statusName(step) != "CORTEX_STEP_STATUS_ERROR" ||
@@ -69,8 +69,8 @@ func projectFailedRead149(step, generic, result protoreflect.Message) (proto.Mes
 	if _, lines := genericArg(generic, "StartLine"); lines && (start != 0 || end == 0 || shortError != missingFileError) {
 		return nil, unsupported
 	}
-	path, ok := genericArg(generic, "Path")
-	if !ok || !verbatimURIPath(path) || skillFileRead146(path) {
+	path, ok := failedURIPath(generic, offline)
+	if !ok || skillFileRead146(path) {
 		return nil, unsupported
 	}
 	out := proto.Clone(step.Interface())
