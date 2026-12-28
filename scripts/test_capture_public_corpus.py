@@ -485,6 +485,21 @@ class TestScrubber(unittest.TestCase):
             self.assertEqual(cpc.main(["--scrub", str(sweep), "--out", str(out), "--only", cids[0]]), 0)
             self.assertEqual(len(list(out.iterdir())), 1)
 
+    def test_main_refuses_an_only_name_that_matches_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            pair, out = Path(td) / "one", Path(td) / "out"
+            pair.mkdir()
+            for name in ("full.json", "default.json"):
+                (pair / name).write_text("{}", encoding="utf-8")
+            with mock.patch("sys.stderr") as stderr:
+                self.assertEqual(cpc.main(["--scrub", str(pair), "--out", str(out), "--only", "one", "--only", "tow"]), 1)
+            self.assertIn("tow", "".join(str(c.args[0]) for c in stderr.write.call_args_list))
+            self.assertEqual(list(out.iterdir()), [])
+            slug = cpc.DEFAULT_EXERCISES[0].slug
+            with mock.patch.object(cpc, "run_live_capture") as live, self.assertRaises(SystemExit):
+                cpc.main(["--live", "--out", str(out), "--only", slug, "--only", "tow"])
+            live.assert_not_called()
+
     def test_write_private_text_sets_0600_mode(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "sub" / "full.json"

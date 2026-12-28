@@ -1251,6 +1251,8 @@ def scrub_directory(
             if child.is_dir() and (child / "full.json").is_file() and (child / "default.json").is_file():
                 pairs.append((child.name, child / "full.json", child / "default.json"))
     if only_slugs is not None:
+        if missing := only_slugs - {p[0] for p in pairs}:
+            raise RuntimeError(f"no pair under {input_dir} is named: " + ", ".join(sorted(missing)))
         pairs = [p for p in pairs if p[0] in only_slugs]
     if not pairs:
         raise RuntimeError(f"no full/default fixture pairs found under {input_dir}")
@@ -1302,7 +1304,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--workspace-path", action="append", default=[], help="Extra workspace path to scrub.")
     ap.add_argument("--allow-synthetic-secrets", action="store_true", help="Allow FAKE_TEST_ tokens.")
     ap.add_argument("--timeout", type=int, default=None, help="Override per-exercise timeout in seconds.")
-    ap.add_argument("--only", action="append", default=[], help="Run only named exercise slug(s).")
+    ap.add_argument("--only", action="append", default=[], help="Only the named exercise or, with --scrub, the named conversation.")
     args = ap.parse_args(argv)
 
     if args.check_privacy is not None:
@@ -1318,14 +1320,18 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--out is required with --live or --scrub")
 
     if args.scrub is not None:
-        summary = scrub_directory(
-            args.scrub,
-            args.out,
-            id_start=args.id_start,
-            workspace_paths=args.workspace_path,
-            allow_synthetic_secrets=args.allow_synthetic_secrets,
-            only_slugs=set(args.only) or None,
-        )
+        try:
+            summary = scrub_directory(
+                args.scrub,
+                args.out,
+                id_start=args.id_start,
+                workspace_paths=args.workspace_path,
+                allow_synthetic_secrets=args.allow_synthetic_secrets,
+                only_slugs=set(args.only) or None,
+            )
+        except RuntimeError as error:
+            print(f"scrub failed: {error}", file=sys.stderr)
+            return 1
         print(json.dumps(summary, indent=2))
         return 0
 
@@ -1333,8 +1339,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.only:
         want = set(args.only)
         selected = tuple(e for e in DEFAULT_EXERCISES if e.slug in want)
-        if not selected:
-            ap.error(f"no exercises matched --only={args.only}")
+        if missing := want - {e.slug for e in selected}:
+            ap.error("no exercise is named: " + ", ".join(sorted(missing)))
     try:
         summary = run_live_capture(
             args.out,
