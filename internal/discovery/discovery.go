@@ -711,6 +711,9 @@ type Connection struct {
 	// Shared marks the store's confirmed shared CLI server, as found when
 	// the connection was discovered.
 	Shared bool
+	// Process is set when a running process named the address, so that it can be
+	// identified again even if that process has ended since (agy-reader#dvxm).
+	Process bool
 }
 
 // DiscoverConnection finds the daemon serving root and the token that
@@ -766,7 +769,7 @@ func discoverCLIConnection(ctx context.Context, root string, identify identifyAC
 		if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CSRF_TOKEN")); v != "" {
 			token = v
 		}
-		return Connection{BaseURL: base, Token: token}, nil
+		return Connection{BaseURL: base, Token: token, Process: true}, nil
 	}
 	base, err := daemonURLFromLog(filepath.Join(root, "cli.log"))
 	if err != nil {

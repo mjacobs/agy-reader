@@ -86,7 +86,7 @@ func NewDaemonClient(root string, conn discovery.Connection) *daemon.Client {
 	}
 	if conn.BaseURL != "" && strings.TrimSpace(os.Getenv("ANTIGRAVITY_DAEMON_URL")) == "" && discovery.DetectSurface(root) != discovery.SurfaceIDE {
 		owned := func() bool { return discovery.OwnsEndpoint(root, conn.BaseURL) }
-		if discovery.UsesACPLog(root) || owned() {
+		if conn.Process || discovery.UsesACPLog(root) || owned() {
 			c.GuardToken(owned)
 		}
 	}

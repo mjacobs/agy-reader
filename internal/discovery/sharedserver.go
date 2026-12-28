@@ -79,7 +79,7 @@ func SharedServerConnection(root string) (conn Connection, ok bool, err error) {
 	if err != nil {
 		return Connection{}, false, err
 	}
-	return Connection{BaseURL: "http://" + address, Token: info.CSRFToken, Shared: true}, true, nil
+	return Connection{BaseURL: "http://" + address, Token: info.CSRFToken, Shared: true, Process: true}, true, nil
 }
 
 // SameNumericEndpoint reports whether pinned names the same loopback address

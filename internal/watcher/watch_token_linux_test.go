@@ -13,9 +13,9 @@ import (
 	"github.com/mjacobs/agy-reader/internal/discovery"
 )
 
-// startAgyProcess runs the test binary as args, holding root/logName open, and returns
-// a watcher that found it and synced one conversation. stop ends the process.
-func startAgyProcess(t *testing.T, root, logName string, args ...string) (w *Watcher, logs *bytes.Buffer, stop func()) {
+// runAgyProcess runs the test binary as args, holding root/logName open, and returns the
+// connection that discovery finds. stop ends the process.
+func runAgyProcess(t *testing.T, root, logName string, args ...string) (conn discovery.Connection, stop func()) {
 	t.Helper()
 	slowPortEnv(t)
 	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", agyProcessToken)
@@ -38,7 +38,6 @@ func startAgyProcess(t *testing.T, root, logName string, args ...string) (w *Wat
 		}
 	}
 	t.Cleanup(stop)
-	var conn discovery.Connection
 	for start := time.Now(); conn.BaseURL == ""; time.Sleep(10 * time.Millisecond) {
 		if found, _ := discovery.DiscoverConnection(root); discovery.OwnsEndpoint(root, found.BaseURL) {
 			conn = found
@@ -46,6 +45,13 @@ func startAgyProcess(t *testing.T, root, logName string, args ...string) (w *Wat
 			t.Fatal("the process was not discovered")
 		}
 	}
+	return conn, stop
+}
+
+// startAgyProcess is runAgyProcess with a watcher that synced one conversation.
+func startAgyProcess(t *testing.T, root, logName string, args ...string) (w *Watcher, logs *bytes.Buffer, stop func()) {
+	t.Helper()
+	conn, stop := runAgyProcess(t, root, logName, args...)
 	logs = &bytes.Buffer{}
 	w = NewWatcher(t.Context(), root, conn, false, log.New(logs, "", 0), time.Second, 0, nil)
 	seedPB(t, root, "conversations", "aaa", time.Now().Add(-time.Hour))
@@ -54,23 +60,57 @@ func startAgyProcess(t *testing.T, root, logName string, args ...string) (w *Wat
 	return w, logs, stop
 }
 
-// agy-reader#v0r0: stores whose daemon was found by its process, not in an ACP log.
-func TestWatchSendsNoTokenAfterVisibleDaemonEnds(t *testing.T) {
-	for _, tc := range []struct {
-		name, log, oldLog string
-		args              []string
-	}{
-		{"T3 Code with a custom log name", "log/cli-acp.log", "", []string{"agy", "acp"}},
-		{"T3 Code beside an old cli.log", "log/acp-server-1.log", "cli.log", []string{"antigravity", "acp"}},
-		{"ordinary CLI", "cli.log", "", []string{"agy"}},
-	} {
+// visibleStores are stores whose daemon is found by its process, not in an ACP log.
+var visibleStores = []struct {
+	name, log, oldLog string
+	args              []string
+}{
+	{"T3 Code with a custom log name", "log/cli-acp.log", "", []string{"agy", "acp"}},
+	{"T3 Code beside an old cli.log", "log/acp-server-1.log", "cli.log", []string{"antigravity", "acp"}},
+	{"ordinary CLI", "cli.log", "", []string{"agy"}},
+}
+
+func visibleStoreRoot(t *testing.T, oldLog string) string {
+	t.Helper()
+	root := t.TempDir()
+	if oldLog != "" {
+		if err := os.WriteFile(filepath.Join(root, oldLog), []byte("ended\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// agy-reader#dvxm: the daemon ends after discovery and before the client is made.
+func TestWatchSendsNoTokenWhenDaemonEndsBeforeFirstPoll(t *testing.T) {
+	for _, tc := range visibleStores {
 		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			if tc.oldLog != "" {
-				if err := os.WriteFile(filepath.Join(root, tc.oldLog), []byte("ended\n"), 0o600); err != nil {
-					t.Fatal(err)
+			root := visibleStoreRoot(t, tc.oldLog)
+			conn, stop := runAgyProcess(t, root, tc.log, tc.args...)
+			candidates := discovery.Connections(root)
+			stop()
+			requests, tokens := serveOther(t, strings.TrimPrefix(conn.BaseURL, "http://"), agyProcessToken)
+			seedPB(t, root, "conversations", "aaa", time.Now().Add(-time.Hour))
+			if len(candidates) != 1 {
+				t.Fatalf("got %d recovery candidates, want 1", len(candidates))
+			}
+			for _, found := range []discovery.Connection{conn, candidates[0]} {
+				var logs bytes.Buffer
+				before := requests.Load()
+				NewWatcher(t.Context(), root, found, false, log.New(&logs, "", 0), time.Second, 0, nil).Tick()
+				if tokens.Load() != 0 || requests.Load() == before {
+					t.Fatalf("the next service got %d requests, %d with the token: %s", requests.Load()-before, tokens.Load(), logs.String())
 				}
 			}
+		})
+	}
+}
+
+// agy-reader#v0r0: the daemon ends between two polls.
+func TestWatchSendsNoTokenAfterVisibleDaemonEnds(t *testing.T) {
+	for _, tc := range visibleStores {
+		t.Run(tc.name, func(t *testing.T) {
+			root := visibleStoreRoot(t, tc.oldLog)
 			w, logs, stop := startAgyProcess(t, root, tc.log, tc.args...)
 			addr := strings.TrimPrefix(w.BaseURL, "http://")
 			stop()

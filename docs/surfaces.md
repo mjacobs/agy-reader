@@ -138,10 +138,27 @@ passed, and a new connection to that same socket needs no other check. A service
 fails gets no token, and the watcher looks for T3 Code again. The same check protects
 a CLI store whose agy process agy-reader can see.
 
-The check cannot tell T3 Code from a program that answers the listing in the same way.
-There is none for a CLI daemon known only from `cli.log`, for the IDE, or with
-`ANTIGRAVITY_DAEMON_URL` set, where you chose the address. Except on Linux, a server
-that closes the connection after every answer gets no token.
+The check has limits. A token can still reach the wrong program when:
+
+- it answers the listing like T3 Code, or passes it on to T3 Code, and the server's own
+  process is not running or not visible;
+- there is no check: for a CLI daemon known only from `cli.log`, for the IDE, or with
+  `ANTIGRAVITY_DAEMON_URL` set, where you chose the address. On Windows no process is
+  visible, so a CLI store is never protected there;
+- on Linux, it uses the same listening socket: the server handed that socket over, both
+  sit behind one port forwarder, or both share the port on purpose (`SO_REUSEPORT`).
+
+It can also delay or stop syncing:
+
+- Outside Linux, a T3 Code server that closes the connection after every answer, or
+  whose log was truncated, may get no token, so its conversations are not synced. A
+  listing that stalls can delay a reconnect.
+- On Linux, a server that closes the connection after every answer syncs more slowly,
+  because each new connection is checked.
+- With a token, the first connection to a T3 Code server that is slow to list its
+  conversations can delay the other stores by up to 10 seconds.
+- A watch with an idle timeout under about 2 seconds can end while a T3 Code server that
+  did not answer before is still answering.
 
 From agy 1.6.0 on, this server refuses requests without its token. It takes no
 `--csrf_token` flag, so on Linux agy-reader reads the token from a command the
