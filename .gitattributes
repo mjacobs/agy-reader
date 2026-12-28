@@ -3,3 +3,6 @@ artifacts/proto-snapshots/** -text
 artifacts/proto-snapshots/**/*.pb binary
 artifacts/proto-snapshots/**/*.protoset binary
 artifacts/proto-snapshots/**/*.gz binary
+
+# Completeness tests replace exact multiline fragments in these fixtures.
+internal/completeness/testdata/**/*.json text eol=lf

@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/mjacobs/agy-reader/internal/privatefs"
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/mjacobs/agy-reader/internal/storepath"
 )
 
 // CheckMovedArchive handles an ordinary Watch read whose database moved
@@ -77,7 +80,7 @@ func inspectArchive(live, archive string, original os.FileInfo) (archiveFiles, e
 	// cannot pass between the two checks unnoticed.
 	for _, path := range []string{live, archive} {
 		for _, suffix := range []string{"-wal", "-journal"} {
-			log, err := os.Lstat(path + suffix)
+			log, err := storepath.Pin(os.Lstat(path + suffix))
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
@@ -109,7 +112,7 @@ func (a archiveFiles) read(ctx context.Context, archive string) (*Snapshot, erro
 	}
 	// Immutable reads ignore the WAL. Let SQLite recover committed frames
 	// in a private directory, without using the writer's shared memory.
-	dir, err := os.MkdirTemp("", "agy-reader-archive-")
+	dir, err := privatefs.MkdirTemp("", "agy-reader-archive-")
 	if err != nil {
 		return nil, err
 	}

@@ -2,6 +2,7 @@ package watcher
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -98,5 +99,34 @@ func TestWatchSendsNoTokenToServiceThatTakesT3Port(t *testing.T) {
 	w.Tick()
 	if !saved("bbb") || !saved("ccc") {
 		t.Fatalf("not synced after T3 Code came back: %s", logs.String())
+	}
+}
+
+// otherWords is an error whose text does not say what it wraps. Windows words a
+// refused connection in its own way.
+type otherWords struct{ error }
+
+func (otherWords) Error() string   { return "the target machine said no" }
+func (e otherWords) Unwrap() error { return e.error }
+
+// A closed port and another service at the address both mean that the daemon is
+// gone. Windows reports the closed port with a code of its own (refusedSocket).
+func TestClosedPortAndOtherServiceBothMeanDaemonGone(t *testing.T) {
+	const token = "made-up-token"
+	srv := acpDaemon(t)
+	c := daemon.NewClient(srv.URL)
+	c.CSRFToken = token
+	c.GuardToken(nil)
+	srv.Close()
+	for name, client := range map[string]*daemon.Client{"guarded": c, "plain": daemon.NewClient(srv.URL)} {
+		err := client.LoadTrajectory(t.Context(), "aaa")
+		if err == nil || errors.Is(err, daemon.ErrUnidentified) || !IsConnRefused(otherWords{err}, false) {
+			t.Errorf("%s client, closed port: %v is not a refusal", name, err)
+		}
+	}
+	_, tokens := serveOther(t, srv.Listener.Addr().String(), token)
+	err := c.LoadTrajectory(t.Context(), "aaa")
+	if !errors.Is(err, daemon.ErrUnidentified) || !IsConnRefused(err, false) || tokens.Load() != 0 {
+		t.Errorf("other service: %v, %d requests with the token", err, tokens.Load())
 	}
 }

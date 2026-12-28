@@ -311,12 +311,18 @@ func TestWatchBackoffDoesNotBlockCurrentDaemon(t *testing.T) {
 
 // Sources that disappear from the root are forgotten.
 func TestRefusalMemoPrunesMissingSources(t *testing.T) {
-	root, s, _ := unsupportedProjectionFixture(t)
+	root, s, db := unsupportedProjectionFixture(t)
 	d := newPayloadDaemon(t, unsupportedProjectionPayload("first"))
 	w := heldWatcher(t, root, d.URL, new(bytes.Buffer))
 	w.Tick()
 	if _, ok := w.Held[s.PBPath]; !ok {
 		t.Fatal("refusal not held")
+	}
+	if runtime.GOOS == "windows" {
+		// SQLite's open handle prevents deletion on Windows.
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, p := range []string{s.PBPath, s.PBPath + "-wal", s.PBPath + "-shm"} {
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
@@ -645,6 +651,12 @@ func TestWatchCaptureRefusalRefusesSwappedConversationsLink(t *testing.T) {
 		_ = os.Remove(tmp)
 		if err := os.Symlink(target, tmp); err != nil {
 			t.Fatal(err)
+		}
+		if runtime.GOOS == "windows" {
+			// Windows cannot replace directory symlinks atomically.
+			if err := os.Remove(link); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if err := os.Rename(tmp, link); err != nil {
 			t.Fatal(err)

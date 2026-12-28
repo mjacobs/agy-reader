@@ -3,14 +3,17 @@ package watcher
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -777,11 +780,74 @@ func TestClosedWALMovedElsewhereIsNotExported(t *testing.T) {
 	f.requireRefused(t, export)
 }
 
+// Recover a WAL created after the backup, with and without a new reply.
+// On Windows we move the saved file image and reopen the same database,
+// so this covers recovery even when moving open files is impossible.
+func TestWatchMovedWALImage(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		steps int
+	}{{"unchanged", 1}, {"new reply", 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newArchiveFixture(t)
+			f.age(t)
+			p, err := prepareCopy(t.Context(), verifierConfig{Directory: t.TempDir()}, f.s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.close()
+			backup, err := completeness.ReadSyncSnapshot(t.Context(), p.copySession.PBPath)
+			if err != nil || backup.StepCount != 1 {
+				t.Fatalf("backup = %+v, err %v, want one step", backup, err)
+			}
+			testfixture.Exec(t, f.db, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA application_id=99")
+			if tc.steps == 2 {
+				addReply(t, f.db)
+			}
+			if fileSize(f.s.PBPath+"-wal") <= 0 {
+				t.Fatal("expected a nonempty WAL")
+			}
+			if runtime.GOOS == "windows" {
+				if err := p.origFile.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			testfixture.FreezeForMove(t, f.db, f.s.PBPath)
+			f.move(t, "", "-wal", "-shm")
+			if runtime.GOOS == "windows" {
+				p.origFile, err = os.Open(f.archived)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info, err := p.origFile.Stat(); err != nil || !os.SameFile(info, p.origInfo) {
+					t.Fatalf("did not reopen the original database: %v", err)
+				}
+			}
+			got, err := p.snapshotForArchivedSource(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			direct, err := completeness.ReadSyncSnapshot(t.Context(), f.archived)
+			if err != nil || direct.StepCount != tc.steps || direct.Digest != got.Digest || (got.Digest == backup.Digest) != (tc.steps == 1) {
+				t.Fatalf("archive = %+v, SQLite = %+v (err %v), backup = %+v, want %d archived steps", got, direct, err, backup, tc.steps)
+			}
+		})
+	}
+}
+
 // TestArchivedSourceAgreesWithSQLite combines the journal mode, the WAL watch
 // backs up, the writes and checkpoints that follow, and which files are moved.
 // The archived source must match the backup exactly when no reply was committed,
 // and agree with what SQLite reads from the archive when every file was moved.
 func TestArchivedSourceAgreesWithSQLite(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		f := newArchiveFixture(t)
+		if err := os.Rename(f.s.PBPath, f.archived); errors.Is(err, syscall.Errno(32)) { // ERROR_SHARING_VIOLATION
+			t.Skipf("cannot move a live SQLite database: %v; TestWatchMovedWALImage covers recovery", err)
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
 	const useWAL = "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; "
 	starts := map[string]string{
 		"rollback":         "PRAGMA journal_mode=DELETE",

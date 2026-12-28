@@ -460,6 +460,29 @@ def setup_cleanroom_home(temp_home: Path, *, symlink_oauth: bool) -> bool:
     return linked
 
 
+# The totals a trajectory envelope advertises for its paged lists.
+TOTAL_KEYS = {
+    "steps": "numTotalSteps",
+    "generatorMetadata": "numTotalGeneratorMetadata",
+    "executorMetadatas": "numTotalExecutorMetadata",
+}
+
+
+def _is_key(key: str, name: str) -> bool:
+    """Match an envelope key as the Go reader does, ignoring case (lookupEnvelopeField)."""
+    return len(key) == len(name) and key.casefold() == name.casefold()
+
+
+def _refuse_repeated_totals(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Refuse a total written twice alike, of which json would keep only the last."""
+    seen: set[str] = set()
+    for key, _ in pairs:
+        if key in seen and any(_is_key(key, name) for name in TOTAL_KEYS.values()):
+            raise RuntimeError(f"{key} is given more than once")
+        seen.add(key)
+    return dict(pairs)
+
+
 def _post_json(
     base_url: str,
     method: str,
@@ -479,7 +502,7 @@ def _post_json(
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        return json.loads(resp.read().decode("utf-8"), object_pairs_hook=_refuse_repeated_totals)
 
 
 def _fetch_trajectory(
@@ -499,14 +522,13 @@ def _fetch_trajectory(
         ("generatorMetadata", "GetCascadeTrajectoryGeneratorMetadata", "generatorMetadataOffset", "generatorMetadata"),
         ("executorMetadatas", "GetCascadeTrajectoryExecutorMetadatas", "executorMetadataOffset", "executorMetadata"),
     ):
-        total_key = {
-            "steps": "numTotalSteps",
-            "generatorMetadata": "numTotalGeneratorMetadata",
-            "executorMetadatas": "numTotalExecutorMetadata",
-        }[field]
+        total_key = TOTAL_KEYS[field]
         # An absent total says nothing about the list; zero says it is empty. The
         # accepted values are those of the Go reader (internal/daemon/recovery.go).
-        total = resp.get(total_key)
+        spellings = [k for k in resp if _is_key(k, total_key)]
+        if len(spellings) > 1:
+            raise RuntimeError(f"{total_key} is given more than once for {cascade_id}")
+        total = resp[spellings[0]] if spellings else None
         if total is None:
             continue
         if type(total) is not int or not 0 <= total <= 100000:
@@ -522,7 +544,10 @@ def _fetch_trajectory(
             if field == "generatorMetadata":
                 page_req["includeMessages"] = True
             page = _post_json(base_url, method, page_req, csrf_token=csrf_token)
-            chunk = page.get(resp_key) or []
+            spellings = [k for k in page if _is_key(k, resp_key)]
+            if len(spellings) > 1:
+                raise RuntimeError(f"{method} gave {resp_key} more than once for {cascade_id}")
+            chunk = (page[spellings[0]] if spellings else None) or []
             if not chunk or len(chunk) > total - len(items):
                 raise RuntimeError(
                     f"{method} returned invalid page length {len(chunk)} at offset {len(items)} of {total} for {cascade_id}"
@@ -861,33 +886,44 @@ def _iter_strings(obj: Any, path: str = "$"):
             yield from _iter_strings(v, f"{path}.{k}")
 
 
+def _fields(obj: Any, name: str) -> list[Any]:
+    """Every value of obj whose key spells name in any case, in the order of the spellings."""
+    return [obj[k] for k in sorted(obj) if _is_key(k, name)] if isinstance(obj, dict) else []
+
+
+def _field(obj: Any, name: str) -> Any:
+    values = _fields(obj, name)
+    return values[-1] if values else None
+
+
+def _items(obj: Any, name: str) -> list[Any]:
+    """The elements of every list that obj holds under name."""
+    return [item for value in _fields(obj, name) if isinstance(value, list) for item in value]
+
+
 def _iter_split_replies(obj: Any):
     """Yield each reply saved in several text pieces, joined as the reader shows it.
 
     A value cut between two pieces is in none of the strings on its own. The
     order is that of PlannerResponse.ReplyText in internal/daemon/types.go. Only
     a plannerResponse field of a step is a reply: a tool argument may have the
-    same name and any shape.
+    same name and any shape. Keys match in any case, as the reader matches them.
     """
     if not isinstance(obj, dict):
         return
     # A saved response holds its steps at the top or under "trajectory".
-    for prefix, holder in (("$", obj), ("$.trajectory", obj.get("trajectory"))):
-        steps = holder.get("steps") if isinstance(holder, dict) else None
-        for n, step in enumerate(steps if isinstance(steps, list) else []):
-            planner = step.get("plannerResponse") if isinstance(step, dict) else None
-            replies = planner.get("steps") if isinstance(planner, dict) else None
-            for i, reply in enumerate(replies if isinstance(replies, list) else []):
-                if not isinstance(reply, dict):
-                    continue
-                holders = []
+    for prefix, holders in (("$", [obj]), ("$.trajectory", _fields(obj, "trajectory"))):
+        steps = [step for holder in holders for step in _items(holder, "steps")]
+        for n, step in enumerate(steps):
+            replies = [r for planner in _fields(step, "plannerResponse") for r in _items(planner, "steps")]
+            for i, reply in enumerate(replies):
+                texts = []
                 for name in ("content", "modelOutput"):
-                    block = reply.get(name)
-                    items = block.get("content") if isinstance(block, dict) else None
+                    items = _field(_field(reply, name), "content")
                     if isinstance(items, list):
-                        holders += [x.get("text") for x in items if isinstance(x, dict)]
-                holders.append(reply.get("text"))
-                pieces = [h["text"] for h in holders if isinstance(h, dict) and isinstance(h.get("text"), str)]
+                        texts += [_field(x, "text") for x in items]
+                texts.append(_field(reply, "text"))
+                pieces = [p for p in (_field(t, "text") for t in texts) if isinstance(p, str)]
                 if len(pieces) > 1:
                     yield f"{prefix}.steps[{n}].plannerResponse.steps[{i}]<joined>", "".join(pieces)
 
@@ -1008,6 +1044,11 @@ def _unflagged_marker_issues(text: str, label: str) -> list[str]:
     return [f"{label}: holds {SYNTHETIC_MARKER} values but no case sets syntheticSecrets for it"]
 
 
+def _with_joined_replies(text: str, obj: Any) -> str:
+    """Add each joined reply to the text, for a marker cut between two pieces."""
+    return "\n".join([text, *(reply for _, reply in _iter_split_replies(obj))])
+
+
 def check_privacy_corpus(corpus_dir: Path) -> list[str]:
     """Validate every JSON case listed in manifest.json against the privacy gate."""
     manifest_path = corpus_dir / "manifest.json"
@@ -1029,9 +1070,9 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
             fpath = corpus_dir / rel
             checked_files.add(fpath.resolve())
             raw = fpath.read_text(encoding="utf-8")
-            if not allow_syn:
-                issues.extend(_unflagged_marker_issues(raw, rel))
             obj = json.loads(raw)
+            if not allow_syn:
+                issues.extend(_unflagged_marker_issues(_with_joined_replies(raw, obj), rel))
             issues.extend(
                 check_privacy_json(obj, allow_synthetic_secrets=allow_syn, label=rel)
             )
@@ -1060,15 +1101,18 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
             continue
         rel = extra.relative_to(corpus_dir).as_posix()
         text = extra.read_bytes().decode("utf-8", errors="ignore")
-        issues.extend(_unflagged_marker_issues(text, rel))
         issues.extend(check_privacy_text(text, allow_synthetic_secrets=False, label=rel))
+        searched = text
         try:
-            for path, reply in _iter_split_replies(json.loads(text)):
+            obj = json.loads(text)
+            searched = _with_joined_replies(text, obj)
+            for path, reply in _iter_split_replies(obj):
                 issues.extend(check_privacy_text(reply, label=f"{rel}:{path}"))
         except ValueError:
             pass  # not JSON, so it saves no reply in pieces
         except Exception as error:
             issues.append(f"{rel}: could not be checked ({type(error).__name__})")
+        issues.extend(_unflagged_marker_issues(searched, rel))
     return issues
 
 
@@ -1095,28 +1139,37 @@ def scrub_directory(
         full_ids = {p.name.removesuffix(".full.json") for p in full_dir.glob("*.full.json")}
         # A sweep that failed part way lists only the sessions that succeeded, so
         # the list alone would drop the failed one without a word.
-        if manifest_path.is_file():
-            sweep = json.loads(manifest_path.read_text(encoding="utf-8"))
-            if sweep.get("complete") is not True or sweep.get("failedId"):
-                raise RuntimeError(f"refusing incomplete audit-sweep manifest under {input_dir}; rerun the sweep")
-            sessions = sweep.get("sessions")
-            if not isinstance(sessions, list):
-                raise RuntimeError(f"invalid audit-sweep manifest sessions under {input_dir}")
-            file_ids = []
-            for s in sessions:
-                fid = s.get("fileId") if isinstance(s, dict) else None
-                if not isinstance(fid, str) or not fid:
-                    raise RuntimeError(f"invalid audit-sweep session entry under {input_dir}")
-                file_ids.append(fid)
-            if "selected" in sweep and sweep["selected"] != len(set(file_ids)):
-                raise RuntimeError(
-                    f"audit-sweep manifest selected={sweep['selected']} disagrees with "
-                    f"{len(set(file_ids))} sessions under {input_dir}"
-                )
-            expected_ids = set(file_ids)
-        else:
-            expected_ids = corpus_ids | full_ids
-            file_ids = sorted(expected_ids)
+        if not manifest_path.is_file():
+            raise RuntimeError(
+                f"refusing audit-sweep folder without manifest.json under {input_dir}: it records no readerSync, "
+                "so nothing says these conversations were verified; rerun the sweep"
+            )
+        sweep = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if sweep.get("complete") is not True or sweep.get("failedId"):
+            raise RuntimeError(f"refusing incomplete audit-sweep manifest under {input_dir}; rerun the sweep")
+        sessions = sweep.get("sessions")
+        if not isinstance(sessions, list):
+            raise RuntimeError(f"invalid audit-sweep manifest sessions under {input_dir}")
+        file_ids = []
+        unverified = []
+        for s in sessions:
+            fid = s.get("fileId") if isinstance(s, dict) else None
+            if not isinstance(fid, str) or not fid:
+                raise RuntimeError(f"invalid audit-sweep session entry under {input_dir}")
+            file_ids.append(fid)
+            if s.get("readerSync") != "verified":
+                state = s.get("readerSync") or "no state"
+                unverified.append(f"{fid} ({state}: {s.get('readerSyncReason') or 'no reason'})")
+        if unverified:
+            raise RuntimeError(
+                f"refusing audit-sweep under {input_dir}, conversations not verified: " + "; ".join(unverified)
+            )
+        if "selected" in sweep and sweep["selected"] != len(set(file_ids)):
+            raise RuntimeError(
+                f"audit-sweep manifest selected={sweep['selected']} disagrees with "
+                f"{len(set(file_ids))} sessions under {input_dir}"
+            )
+        expected_ids = set(file_ids)
         unmatched = sorted((corpus_ids ^ expected_ids) | (full_ids ^ expected_ids))
         if unmatched:
             raise RuntimeError(

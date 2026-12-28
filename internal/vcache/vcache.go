@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/mjacobs/agy-reader/internal/privatefs"
 	"io"
 	"os"
 	"path/filepath"
@@ -578,7 +579,7 @@ func statFile(path string, required bool) (File, bool) {
 	if err != nil || !info.Mode().IsRegular() {
 		return File{}, false
 	}
-	return verificationStat(info)
+	return pathStat(path, info)
 }
 
 func lstatFile(path string) (File, bool) {
@@ -586,7 +587,7 @@ func lstatFile(path string) (File, bool) {
 	if err != nil {
 		return File{}, false
 	}
-	return verificationStat(info)
+	return pathStat(path, info)
 }
 
 // reusable reports whether file metadata may stand in for a content check.
@@ -1144,7 +1145,7 @@ func (c *Cache) Save() error {
 	if err := os.MkdirAll(filepath.Dir(c.path), 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(c.path), ".verification-*")
+	f, err := privatefs.Temp(filepath.Dir(c.path), ".verification-", "")
 	if err != nil {
 		return err
 	}

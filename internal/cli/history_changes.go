@@ -4,12 +4,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"strings"
 
 	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/mcp"
 )
+
+// The saved workspace need not be on the machine reading the session.
+// Preserve POSIX roots on Windows, and normalize file:///C:/... to C:/... .
+func historyPath(s string) string {
+	s = strings.TrimPrefix(s, "file://")
+	if filepath.Separator != '/' && len(s) > 3 && s[0] == '/' && s[2] == ':' && s[3] == '/' {
+		s = s[1:]
+	}
+	if filepath.Separator != '/' && strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "//") {
+		return path.Clean(s)
+	}
+	return filepath.Clean(s)
+}
+func historyAbsolute(s string) bool { return strings.HasPrefix(s, "/") || filepath.IsAbs(s) }
+func historyJoin(dir, rel string) string {
+	return historyPath(strings.TrimSuffix(dir, "/") + "/" + filepath.ToSlash(rel))
+}
 
 // Always prefer the exact path. A relative query can also name a saved
 // workspace's file when the original directory is no longer available.
@@ -19,8 +37,8 @@ type historyQuery struct {
 }
 
 func newHistoryQuery(file, workspace string) (historyQuery, error) {
-	file = filepath.Clean(strings.TrimPrefix(file, "file://"))
-	if filepath.IsAbs(file) {
+	file = historyPath(file)
+	if historyAbsolute(file) {
 		if workspace != "" {
 			return historyQuery{}, errors.New("history: use --workspace only with a relative path")
 		}
@@ -29,7 +47,10 @@ func newHistoryQuery(file, workspace string) (historyQuery, error) {
 	if !filepath.IsLocal(file) || file == "." {
 		return historyQuery{}, errors.New("history: give a file inside the workspace or an absolute path")
 	}
-	dir := strings.TrimPrefix(workspace, "file://")
+	dir := historyPath(workspace)
+	if historyAbsolute(dir) {
+		return historyQuery{absolute: historyJoin(dir, file)}, nil
+	}
 	path, err := filepath.Abs(filepath.Join(dir, file))
 	if err != nil {
 		return historyQuery{}, err
@@ -49,11 +70,11 @@ func (q historyQuery) match(file *daemon.CodeActionFile, result string, workspac
 		if uri == "" || mcp.IsWithheld(uri) {
 			continue
 		}
-		target := strings.TrimPrefix(uri, "file://")
-		if !filepath.IsAbs(target) {
+		target := historyPath(uri)
+		if !historyAbsolute(target) {
 			return "", errors.New("invalid absolute file path")
 		}
-		target = mcp.Redact(filepath.Clean(target))
+		target = mcp.Redact(target)
 		if path != "" && path != target {
 			return "", errors.New("requested and recorded file paths disagree")
 		}
@@ -61,19 +82,19 @@ func (q historyQuery) match(file *daemon.CodeActionFile, result string, workspac
 	}
 	relativeMatch := false
 	for uri, rel := range file.WorkspaceURIsToRelativePaths {
-		dir := strings.TrimPrefix(uri, "file://")
-		if !filepath.IsAbs(dir) || !filepath.IsLocal(rel) {
+		dir := historyPath(uri)
+		if !historyAbsolute(dir) || !filepath.IsLocal(rel) {
 			if file.AbsoluteURI == "" {
 				return "", errors.New("invalid workspace mapping")
 			}
 			continue
 		}
-		target := mcp.Redact(filepath.Join(dir, rel))
+		target := mcp.Redact(historyJoin(dir, rel))
 		if path != "" && path != target {
 			return "", errors.New("workspace mapping and file paths disagree")
 		}
 		path = target
-		relativeMatch = relativeMatch || filepath.Clean(rel) == q.relative
+		relativeMatch = relativeMatch || historyPath(rel) == q.relative
 	}
 	if path == "" {
 		return "", errors.New("missing file path")
@@ -82,7 +103,7 @@ func (q historyQuery) match(file *daemon.CodeActionFile, result string, workspac
 		return path, nil
 	}
 	for _, ws := range workspaces {
-		if q.relative != "" && filepath.IsAbs(ws) && filepath.Join(ws, q.relative) == path {
+		if q.relative != "" && historyAbsolute(historyPath(ws)) && historyJoin(historyPath(ws), q.relative) == path {
 			return path, nil
 		}
 	}
@@ -139,7 +160,7 @@ func (q historyQuery) changes(c mcp.Conversation, saved mcp.SavedSteps, warn fun
 			change.Root, change.SessionID = mcp.Redact(c.Root), mcp.Redact(saved.ID)
 			change.Source, change.Request = saved.Source, request
 			// A restored copy's file name may differ from the recorded id.
-			change.Open = showStep(n, shellWord(change.Root), mcp.Redact(c.ID))
+			change.Open = showStep(n, shellRoot(c.Root, change.Root), mcp.Redact(c.ID))
 			changes = append(changes, change)
 		default:
 			if first == len(changes) {

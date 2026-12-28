@@ -19,6 +19,7 @@ func mkdirAll(t *testing.T, path string) {
 func TestDefaultRootsEnvOverrideIsSingleRoot(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	mkdirAll(t, filepath.Join(home, ".gemini", "antigravity-cli"))
 	mkdirAll(t, filepath.Join(home, ".gemini", "antigravity"))
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", "/custom/root")
@@ -37,6 +38,7 @@ func TestDefaultRootsEnvOverrideIsSingleRoot(t *testing.T) {
 func TestDefaultRootsIncludesEachExistingStore(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
 	cli := filepath.Join(home, ".gemini", "antigravity-cli")
 	ide := filepath.Join(home, ".gemini", "antigravity")
@@ -58,6 +60,7 @@ func TestDefaultRootsSingleExistingStore(t *testing.T) {
 		t.Run(sub, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
 			store := filepath.Join(home, ".gemini", sub)
 			mkdirAll(t, store)
@@ -79,6 +82,7 @@ func TestDefaultRootsSingleExistingStore(t *testing.T) {
 func TestDefaultRootsFallsBackToCLIDefault(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
 
 	roots, err := DefaultRoots()
@@ -97,6 +101,7 @@ func TestDefaultRootsFallsBackToCLIDefault(t *testing.T) {
 func TestDefaultStoreRootsIgnoresEnvPin(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", "/pinned/elsewhere")
 	cli := filepath.Join(home, ".gemini", "antigravity-cli")
 	ide := filepath.Join(home, ".gemini", "antigravity")
@@ -118,6 +123,7 @@ func TestDefaultStoreRootsIgnoresEnvPin(t *testing.T) {
 func TestDefaultRootsNeverScansGeminiHomeGenerically(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("ANTIGRAVITY_CLI_ROOT", "")
 	cli := filepath.Join(home, ".gemini", "antigravity-cli")
 	mkdirAll(t, cli)

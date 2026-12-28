@@ -598,10 +598,22 @@ func clickableLinkLabeled(label, uri string) string {
 	return fmt.Sprintf("[%s](%s)", escapeLinkLabel(label), target)
 }
 
+// Normalize only absolute drive paths, even for sessions exported on Unix.
+func driveURLPath(path string) string {
+	if len(path) >= 3 && (path[0] >= 'A' && path[0] <= 'Z' || path[0] >= 'a' && path[0] <= 'z') && path[1] == ':' && (path[2] == '/' || path[2] == '\\') {
+		return "/" + strings.ReplaceAll(path, `\`, "/")
+	}
+	return path
+}
+
 // filePathLinkTarget percent-encodes a filesystem path for use as a Markdown
 // link destination. A literal % becomes %25, so a name containing "%20" stays
 // distinct from a space, and #, ?, spaces, brackets and parentheses are encoded.
 func filePathLinkTarget(path string, asFileURL bool) string {
+	if normalized := driveURLPath(path); normalized != path {
+		path = normalized
+		asFileURL = true
+	}
 	u := &url.URL{Path: path}
 	target := strings.NewReplacer("(", "%28", ")", "%29", "[", "%5B", "]", "%5D", "<", "%3C", ">", "%3E", "\\", "%5C", "\"", "%22", "'", "%27", "*", "%2A", "!", "%21", "&", "%26").Replace(u.EscapedPath())
 	if asFileURL {

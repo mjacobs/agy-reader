@@ -284,6 +284,9 @@ func TestReplaceVerifiedArchiveAfterLiveCheck(t *testing.T) {
 						}
 					}
 				}
+				if tc.openLog {
+					testfixture.FreezeForMove(t, db, live)
+				}
 				for _, suffix := range []string{"", "-wal", "-shm"} {
 					if tc.leaveLog && suffix != "" {
 						continue

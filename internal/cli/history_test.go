@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/mjacobs/agy-reader/internal/testfixture"
 )
@@ -86,10 +87,7 @@ func TestHistorySample(t *testing.T) {
 		t.Errorf("unexpected trace:\n%s", out)
 	}
 	contains(t, "open", c.Open, "agy-reader show --around 3", "--root", root, shSample)
-	opened, _, err := show("--root", c.Root, "--around", fmt.Sprint(c.Step), c.SessionID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	opened := openShowCommand(t, c.Open)
 	contains(t, "opened", opened, "## Step 3: CODE_ACTION", "PingContext")
 }
 
@@ -182,7 +180,7 @@ func TestHistoryScopesThePath(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		contains(t, "project", out, exHealth, project+"/"+file)
+		contains(t, "project", out, exHealth, filepath.Join(project, file))
 		lacks(t, "project", out, exPricing)
 	}
 	out, _, err = history(file, "--root", root, "--workspace=/another")
@@ -275,6 +273,9 @@ func TestHistoryIsReadOnlyOfflineAndMasked(t *testing.T) {
 		`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","plannerResponse":{"response":"used `+secret+`"}}`,
 		withDiff("/project/.env", "unmarked-private-value"), historyEdit("/project/"+secret)))
 	writeFileT(t, filepath.Join(dir, secret+".trajectory.json"), []byte("{"))
+	if err := os.Chtimes(dir, time.Unix(1234, 0), time.Unix(1234, 0)); err != nil {
+		t.Fatal(err)
+	}
 	before := testfixture.SnapshotTree(t, root)
 	for _, format := range []string{"text", "json"} {
 		for _, path := range []string{"a.go", ".env", "stale.go", secret} {
@@ -521,7 +522,10 @@ func TestHistoryCancelledScan(t *testing.T) {
 func TestHistoryMasksNamesBeforeFormatting(t *testing.T) {
 	root, dir := showStore(t)
 	other, broken := showStore(t)
-	const name = "password: sample-one sample-two"
+	name, maskedName := "password: sample-one sample-two", "password: [REDACTED]"
+	if filepath.Separator != '/' { // A colon denotes an NTFS alternate data stream.
+		name, maskedName = "password=sample-one sample-two", "password=[REDACTED]"
+	}
 	writeFileT(t, filepath.Join(dir, name+".trajectory.json"), historySession(exHealth, "/project", historyEdit("/project/a.go")))
 	writeFileT(t, filepath.Join(broken, name+".trajectory.json"), []byte("{"))
 	out, msg, err := history("--root", root, "--root", other, "a.go", "--format=json")
@@ -530,7 +534,7 @@ func TestHistoryMasksNamesBeforeFormatting(t *testing.T) {
 	}
 	lacks(t, "diagnostics", out+msg, "sample-one", "sample-two")
 	contains(t, "diagnostics", out, "unreadable", "named for conversation", "[REDACTED]")
-	opened, warnings, err := show("--root", root, "--around=1", "password: [REDACTED]")
+	opened, warnings, err := show("--root", root, "--around=1", maskedName)
 	if err != nil {
 		t.Fatal(err)
 	}

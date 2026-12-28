@@ -39,12 +39,18 @@ func daemonWatchEnv(t *testing.T, url string) []string {
 		"ANTIGRAVITY_CLI_ROOT=", "ANTIGRAVITY_CSRF_TOKEN=", "AGY_READER_PAIR_VERIFIER=", "ANTIGRAVITY_DAEMON_URL="+url)
 }
 
-// pointLink makes the link at path lead to target, in one step if it exists.
+// pointLink replaces an existing link in one step on Unix. Windows cannot
+// rename a directory symlink over another one.
 func pointLink(t *testing.T, target, path string) {
 	t.Helper()
 	next := path + ".next"
 	if err := os.Symlink(target, next); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if runtime.GOOS == "windows" {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
 	}
 	if err := os.Rename(next, path); err != nil {
 		t.Fatal(err)

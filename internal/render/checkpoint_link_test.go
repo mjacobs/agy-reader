@@ -137,7 +137,14 @@ func TestMarkdownAttachmentFileURLOpensSavedFile(t *testing.T) {
 		{"upper case scheme", "FILE://", "a#b.png"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if filepath.Separator != '/' && strings.Contains(tc.file, "?") {
+				t.Skip("Windows forbids '?' in a file name")
+			}
 			path := filepath.Join(t.TempDir(), tc.file)
+			expected := filepath.ToSlash(path)
+			if filepath.VolumeName(path) != "" {
+				expected = "/" + expected
+			}
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -146,8 +153,8 @@ func TestMarkdownAttachmentFileURLOpensSavedFile(t *testing.T) {
 			}
 			for _, field := range []struct{ key, line string }{{"uri", "Stored Media"}, {"sourceUri", "Source File"}} {
 				for _, got := range attachmentLinks(t, map[string]string{field.key: tc.scheme + path, "displayName": filepath.Base(path)}, field.line) {
-					wantFile(t, got, filepath.Base(path), "", path)
-					if _, err := os.Stat(got.dest.Path); err != nil {
+					wantFile(t, got, filepath.Base(path), "", expected)
+					if _, err := os.Stat(filepath.FromSlash(got.dest.Path[len(expected)-len(path):])); err != nil {
 						t.Errorf("%s: link misses the saved file: %v", got.reader, err)
 					}
 				}
