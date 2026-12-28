@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/mjacobs/agy-reader/internal/completeness"
 	"github.com/mjacobs/agy-reader/internal/mcp"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
+	"github.com/mjacobs/agy-reader/internal/testperm"
 )
 
 const shSample = "22222222-2222-2222-2222-222222222222"
@@ -670,9 +672,6 @@ func TestShowClaimsVerificationOnlyWithEvidence(t *testing.T) {
 // which, when closed, cannot be entered.
 func closedLink(t *testing.T, dir, id, suffix, message string, closed bool) {
 	t.Helper()
-	if os.Geteuid() == 0 {
-		t.Skip("root can enter every folder")
-	}
 	vault := t.TempDir()
 	target := filepath.Join(vault, id+suffix)
 	if suffix == ".db" || suffix == ".pb" {
@@ -687,10 +686,10 @@ func closedLink(t *testing.T, dir, id, suffix, message string, closed bool) {
 		t.Skip("cannot make links:", err)
 	}
 	if closed {
-		if err := os.Chmod(vault, 0); err != nil {
-			t.Fatal(err)
+		testperm.DenyRead(t, vault)
+		if _, err := os.Stat(target); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("stat %s: want permission denied, got %v", target, err)
 		}
-		t.Cleanup(func() { _ = os.Chmod(vault, 0o755) })
 	}
 }
 

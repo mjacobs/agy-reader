@@ -66,6 +66,7 @@ try {
         'TestSearchSampleAndOpenEachStep',
         'TestSearchTerminalSafePaths',
         'TestShowIsOfflineReadOnlyAndMasked',
+        'TestShowCountsAConversationItCannotOpen', 'TestShowOpensAReadableFileBesideAClosedOne',
         'TestShowNeverWritesToAStore',
         'TestEvidenceCacheBoundedLRUEviction',
         'TestEvidenceCacheEvictsAfterSelfStamp',
