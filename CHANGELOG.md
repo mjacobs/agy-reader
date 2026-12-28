@@ -4,6 +4,9 @@
 
 ### Added
 
+- `agy-reader compare A B` sets two saved conversations side by side: request,
+  model, time, tokens, files, checks, interruptions, subagents and each agent's
+  last reply. See [Compare two sessions](docs/offline-export.md#compare-two-sessions).
 - `agy-reader export` finds a conversation by name and exports it with nothing
   else running: `export last`, the start of an id, or words from its first message
   or project folder. When several match, it lists them and exports nothing. See

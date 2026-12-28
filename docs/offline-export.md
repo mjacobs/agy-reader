@@ -213,6 +213,23 @@ check with a known exit always appears, even if five later checks have no
 exit. The report gives the number of omitted items. Totals cover the entire
 available session.
 
+## Compare two sessions
+
+`agy-reader compare A B` sets two saved conversations side by side, for when you
+ran the same task twice. Give two full or partial IDs from `show --list`. The
+Markdown has one table with each run's request, model, time, tokens, changed
+files, checks with their exit codes, interruptions and subagents, followed by
+each agent's last reply. A test inside a longer command, such as `cd api && go test`,
+is not recognized as a check: the row counts such other commands and lists the
+failed ones. Step numbers belong to their own column. Actions are not
+matched across the runs, and neither run is judged. Steps a fork copied
+from its original are marked, and a line above the table warns about its figures.
+What the recording lacks says `unknown`, never zero, and incomplete token totals
+say what they leave out.
+Tokens include linked subagents and are counted as in [usage reports](usage.md):
+a call saved in both sessions counts in only one. Masking and local paths work as
+in a [handoff](handoff.md), so read the text before you share it.
+
 ## Trace a file change
 
 Use `history` to find the requests and commands around recorded writes to one
