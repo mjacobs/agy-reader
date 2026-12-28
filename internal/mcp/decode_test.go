@@ -143,6 +143,31 @@ func TestSecretInAddressKeepsTheFileName(t *testing.T) {
 	}
 }
 
+// Search reads an attachment's name as its link shows it, also when the address
+// escapes letters, and never confirms a word that is masked there.
+func TestSearchReadsEscapedLettersInAttachmentNames(t *testing.T) {
+	for _, c := range []struct{ address, name string }{
+		{"https://host.example/a/%66inal%20report.pdf", "final report.pdf"},
+		{"https://host.example/" + fakeGH + "/%66inal%20report.pdf", "final report.pdf"},
+		{"https://host.example/a/fi%6eal%20r%65port%32.pdf", "final report2.pdf"},
+		{"https://host.example/a/%46INAL.pdf", "FINAL.pdf"},
+		{"https://host.example/a/%66%69%6E%61%6C", "final"},
+		{"https://host.example/a/boo%E2%84%AA.pdf", "boo\u212a.pdf"}, // its lower case is an ASCII "k"
+		{"file://localhost/fixture/%66inal%20report.pdf", "final report.pdf"},
+	} {
+		checkAttachment(t, c.address, c.name, false)
+	}
+	for _, address := range []string{
+		"https://host.example/a/" + escapeAll(fakeGH, 1),
+		"https://host.example/a/%67" + fakeGH[1:] + "%20walrus.pdf",
+		"https://host.example/a/pass%77ord%3D" + fill,
+	} {
+		for _, word := range []string{fakeGH, fakeGH[4:16], fill, fill[len(fill)-12:]} {
+			checkAttachment(t, address, word, true)
+		}
+	}
+}
+
 // The display name says how an address is read, also when part of it is hidden.
 func TestSecretInAddressKeepsTheDisplayName(t *testing.T) {
 	for display, want := range map[string]string{
@@ -252,6 +277,69 @@ func TestBearerTokenAfterPlus(t *testing.T) {
 	c.decode("search_sessions", map[string]any{"query": fakeValue}, &found)
 	if len(found.Sessions) != 0 {
 		t.Errorf("search confirms the token: %+v", found)
+	}
+}
+
+// A token of capital letters and digits that ends in one "=" reads like the name
+// of an environment variable, whatever stands behind it.
+func TestPaddedBearerTokenIsNotAName(t *testing.T) {
+	const token = "ABCDEF01234567A"
+	for text, want := range map[string]string{
+		"https://host.example/f?h=Bearer+" + token + "=&p=1":                      "https://host.example/f?h=Bearer+[REDACTED]",
+		"https://host.example/f?h=Bearer%2B" + token + "%3D&p=1":                  "https://host.example/f?h=Bearer%2B[REDACTED]",
+		"https://host.example/f?h=Bearer+ab_cd." + token + "=&p=1":                "https://host.example/f?h=Bearer+[REDACTED]",
+		"https://host.example/f?h=Bearer+" + token + "=&token=alpha&p=1":          "https://host.example/f?h=Bearer+[REDACTED]",
+		"https://host.example/f?h=Bearer+" + token + "=#part":                     "https://host.example/f?h=Bearer+[REDACTED]",
+		"https://host.example/f?h=Bearer+" + token + "=&flag x":                   "https://host.example/f?h=Bearer+[REDACTED] x",
+		"https://host.example/Bearer+" + token + "=/next x":                       "https://host.example/Bearer+[REDACTED] x",
+		"https://host.example/f?h=Bearer+" + token + "=%26p%3D1":                  "https://host.example/f?h=Bearer+[REDACTED]",
+		`https://host.example/f?h=Bearer+` + token + `=\u0026p=1 x`:               "https://host.example/f?h=Bearer+[REDACTED] x",
+		"<https://host.example/f?h=Bearer+" + token + "=> x":                      "<https://host.example/f?h=Bearer+[REDACTED] x",
+		"[https://host.example/f?h=Bearer+" + token + "=] x":                      "[https://host.example/f?h=Bearer+[REDACTED]] x",
+		"`https://host.example/f?h=Bearer+" + token + "=` x":                      "`https://host.example/f?h=Bearer+[REDACTED]` x",
+		`{"a":"see https://host.example/f?h=Bearer+` + token + `="}`:              `{"a":"see https://host.example/f?h=Bearer+[REDACTED]"}`,
+		`"https://host.example/f?h=Bearer+` + token + `=" x`:                      `"https://host.example/f?h=Bearer+[REDACTED]" x`,
+		`"https://host.example/f?h=Bearer+` + token + `=", "p": "x"`:              `"https://host.example/f?h=Bearer+[REDACTED]p": "x"`,
+		`\"https://host.example/f?h=Bearer+` + token + `=\" x`:                    `\"https://host.example/f?h=Bearer+[REDACTED]\" x`,
+		"https://host.example/f?h=Bearer+" + token + "=/Bearer+" + token + "=/ x": "https://host.example/f?h=Bearer+[REDACTED] x",
+		`Bearer+` + token + `=|a"Bearer+` + token + `=|" x`:                       `Bearer+[REDACTED]"Bearer+[REDACTED]" x`,
+		"`https://host.example/a%20b?h=Bearer%2B" + token + "%3D` x":              "`https://host.example/a%20b?h=Bearer%2B[REDACTED]` x",
+		"https://host.example/f?h=Bearer+" + token + "==&MY_VALUE=alpha":          "https://host.example/f?h=Bearer+[REDACTED]&MY_VALUE=[REDACTED]",
+		// The rest of a longer value stays hidden.
+		"SERVICE_URL=https://host.example/f?h=Bearer+" + token + "=&p=alpha x": "SERVICE_URL=[REDACTED] x",
+		"see token=Bearer+abcdefghij0123A==:alpha more":                        "see token=[REDACTED] more",
+		`curl -H "X-Token: Bearer+abcdefghij0123A==:alpha"`:                    `curl -H "X-Token: [REDACTED]"`,
+		// These can be names, and the value behind them is hidden.
+		`Bearer+some.words.MY_VALUE="alpha"`: "Bearer+[REDACTED].MY_VALUE=[REDACTED]",
+		"Bearer+some.words.MY_VALUE=&alpha":  "Bearer+[REDACTED]",
+	} {
+		got := redactText(text)
+		if got != want {
+			t.Errorf("%q:\n got %q\nwant %q", text, got, want)
+		}
+		if again := redactText(got); again != got {
+			t.Errorf("not idempotent:\n%q\n%q", got, again)
+		}
+	}
+	// A value that holds many more tokens is read once.
+	if got := redactText(strings.Repeat("Bearer+"+token+"=/", 20_000)); got != "Bearer+"+redacted {
+		t.Errorf("a long run gives %d bytes", len(got))
+	}
+	checkAttachment(t, "https://host.example/f?h=Bearer+"+token+"=&p=1", token, true)
+}
+
+// checkAttachment looks for word in the transcript of a step with an attachment
+// at address, and searches for it.
+func checkAttachment(t *testing.T, address, word string, hide bool) {
+	t.Helper()
+	root, dir := emptyRoot(t)
+	write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", attachment(t, map[string]string{"uri": address})), day(1))
+	c := connect(t, root)
+	text, _ := c.call("get_session", map[string]any{"session_id": idNew})
+	var found searchOutput
+	c.decode("search_sessions", map[string]any{"query": `"` + word + `"`}, &found)
+	if strings.Contains(text, word) == hide || len(found.Sessions) == 1 == hide {
+		t.Errorf("%s: found %d in %s", address, len(found.Sessions), text)
 	}
 }
 
@@ -391,6 +479,125 @@ func TestEncodedNameHidesItsWholeValue(t *testing.T) {
 	}
 }
 
+// A security token in an address ends with its parameter, like its signature.
+func TestParameterAfterSecurityTokenStays(t *testing.T) {
+	for text, want := range map[string]string{
+		"https://host.example/f?x-amz-security-token=alpha&download=final%20report.pdf":                "https://host.example/f?x-amz-security-token=[REDACTED]&download=final%20report.pdf",
+		"https://host.example/f?a=1&X-Amz-Security-Token=al%2Fpha%3D&download=final%20report.pdf":      "https://host.example/f?a=1&X-Amz-Security-Token=[REDACTED]&download=final%20report.pdf",
+		"https://host.example/f?x-amz-security-%74oken=alpha%2Cbravo&download=final%20report.pdf":      "https://host.example/f?x-amz-security-%74oken=[REDACTED]&download=final%20report.pdf",
+		"https://host.example/f?x-amz-security-token=al%20pha#part%20one":                              "https://host.example/f?x-amz-security-token=[REDACTED]#part%20one",
+		"https://host.example/f?next=%2Fa%3Fx-amz-security-token%3Dalpha%26b%3Dfinal%2520report":       "https://host.example/f?next=%2Fa%3Fx-amz-security-token%3D[REDACTED]%26b%3Dfinal%2520report",
+		`"https://host.example/f?x-amz-security-token=alpha%26bravo\u0026download=final%20report.pdf"`: `"https://host.example/f?x-amz-security-token=[REDACTED]\u0026download=final%20report.pdf"`,
+		// Another secret behind it stays hidden, however it is written.
+		`https://host.example/f?x-amz-security-token=alpha&s%69g=%22%22bravo%20c`:     `https://host.example/f?x-amz-security-token=[REDACTED]`,
+		"https://host.example/f?x-amz-security-token=alpha&api%5Fkey=bravo%2Ccharlie": "https://host.example/f?x-amz-security-token=[REDACTED]",
+		// Every part of the token is hidden, also behind a blank or a quote.
+		"https://host.example/f?x-amz-security-%74oken=%20alpha%2Cbravo&b=c":  "https://host.example/f?x-amz-security-%74oken=%20[REDACTED]&b=c",
+		"https://host.example/f?x-amz-security-token= alpha%2Cbravo&b=c%20d":  "https://host.example/f?x-amz-security-token= [REDACTED]",
+		"https://host.example/f?x-amz-security-%74oken=%22alpha%20bravo%22 c": "https://host.example/f?x-amz-security-%74oken=[REDACTED] c",
+	} {
+		got := redactText(text)
+		if got != want {
+			t.Errorf("%q:\n got %q\nwant %q", text, got, want)
+		}
+		if again := redactText(got); again != got {
+			t.Errorf("not idempotent:\n%q\n%q", got, again)
+		}
+	}
+	checkAttachment(t, "https://host.example/f?x-amz-security-token=alpha&download=final%20report.pdf", "report.pdf", false)
+}
+
+// The name of a security token hides an encoded "&" however the name is written.
+func TestEncodedSecurityTokenHidesItsWholeValue(t *testing.T) {
+	for _, name := range []string{"x-amz-security-token", "x-amz-security-%74oken", "x-amz-security-%2574oken"} {
+		for _, inner := range []string{"%26", "%23", "%3C", "%3E", "%5C", "%2526", "%2C%26", "%20%26"} {
+			address := "https://host.example/f?a=1&" + name + "=alpha" + inner + "bravo&page=2"
+			want := "https://host.example/f?a=1&" + name + "=[REDACTED]&page=2"
+			if got := redactText(address); got != want {
+				t.Errorf("%q:\n got %q\nwant %q", address, got, want)
+			}
+		}
+	}
+	checkAttachment(t, "https://host.example/f?x-amz-security-%74oken=alpha%26bravo", "bravo", true)
+}
+
+// An encoded quote that nothing closes is part of its address, so the text behind
+// the address stays, unless it names another secret.
+func TestOpenEncodedQuoteEndsWithItsAddress(t *testing.T) {
+	for text, want := range map[string]string{
+		"see [f](https://host.example/f?token=%22alpha) and more\nnext line":           "see [f](https://host.example/f?token=[REDACTED]) and more\nnext line",
+		"see [f](https://host.example/f?token=%22al)pha), and more":                    "see [f](https://host.example/f?token=[REDACTED]), and more",
+		"see https://host.example/f?token=%22alpha\nnext line":                         "see https://host.example/f?token=[REDACTED]\nnext line",
+		"see <https://host.example/f?pass%77ord=%22alpha%20bravo> and more":            "see <https://host.example/f?pass%77ord=[REDACTED] and more",
+		"see `https://host.example/f?pass%77ord=%22al`pha` and more":                   "see `https://host.example/f?pass%77ord=[REDACTED]` and more",
+		"see https://host.example/f?token=%22%29alpha%2C%0Abravo&b=c and more":         "see https://host.example/f?token=[REDACTED] and more",
+		"https://host.example/f?token=%22alpha one\nhttps://host.example/f?a=b%20c d":  "https://host.example/f?token=[REDACTED] one\nhttps://host.example/f?a=b%20c d",
+		"see https://host.example/f?token=%22alpha one\npassword: bravo two":           "see https://host.example/f?token=[REDACTED]",
+		`https://host.example/f?auth=%27&a%75th=\"alpha\"`:                             `https://host.example/f?auth=[REDACTED]`,
+		`{"url":"https://host.example/f?token=%27a\u0026sig=alpha%2Cbravo","b":"c d"}`: `{"url":"https://host.example/f?token=[REDACTED]`,
+		// A quote that closes, a plain one, and one outside an address hide as much as before.
+		"see https://host.example/f?token=%22alpha bravo%22 charlie":   "see https://host.example/f?token=[REDACTED] charlie",
+		"see https://host.example/f?token=%20\"alpha bravo\ncharlie":   "see https://host.example/f?token=[REDACTED]",
+		"see https://host.example/f?a=b token=%22alpha bravo\ncharlie": "see https://host.example/f?a=b token=[REDACTED]",
+	} {
+		got := redactText(text)
+		if got != want {
+			t.Errorf("%q:\n got %q\nwant %q", text, got, want)
+		}
+		if again := redactText(got); again != got {
+			t.Errorf("not idempotent:\n%q\n%q", got, again)
+		}
+	}
+	root, dir := emptyRoot(t)
+	text := "see [f](https://host.example/f?token=%22alpha) and walrus\nnext otter"
+	write(t, dir, idNew+sidecarSuffix, session(idNew, "/w", "m", stamp(1), "", message(1, text)), day(1))
+	c := connect(t, root)
+	for word, count := range map[string]int{"walrus": 1, "otter": 1, "alpha": 0} {
+		var found searchOutput
+		c.decode("search_sessions", map[string]any{"query": word}, &found)
+		if len(found.Sessions) != count {
+			t.Errorf("%s: found %d", word, len(found.Sessions))
+		}
+	}
+}
+
+// A value can begin with signs or an empty pair of quotes in front of the quotes
+// that hold it.
+func TestQuotesBehindSignsAreHidden(t *testing.T) {
+	for text, want := range map[string]string{
+		`see pass%77ord=%3D"alpha"`:                           `see pass%77ord=[REDACTED]`,
+		`see pass%77ord=%3D"alpha bravo" c`:                   `see pass%77ord=[REDACTED] c`,
+		`see pass%77ord=%3D'alpha bravo' c`:                   `see pass%77ord=[REDACTED] c`,
+		`see pass%77ord=%3D\"alpha bravo\" c`:                 `see pass%77ord=[REDACTED] c`,
+		`see pass%77ord=%22"alpha"%22`:                        `see pass%77ord=[REDACTED]%22`,
+		`see pass%77ord=%22"alpha bravo"%22 c`:                `see pass%77ord=[REDACTED]%22 c`,
+		"see pass%77ord=%3D\"alpha bravo\"\nnext":             "see pass%77ord=[REDACTED]\nnext",
+		`https://host.example/f?sig=%3D"alpha bravo"&page=2`:  `https://host.example/f?sig=[REDACTED]&page=2`,
+		`see pass%77ord=%3D"alpha%22bravo" c`:                 `see pass%77ord=[REDACTED] c`,
+		`{"note":"see pass%77ord=%22%22","project":"walrus"}`: `{"note":"see pass%77ord=[REDACTED]","project":"walrus"}`,
+		`{"note":"see pass%77ord=%3D","project":"walrus"}`:    `{"note":"see pass%77ord=[REDACTED]","project":"walrus"}`,
+		// An empty value, and one that ends before the quote.
+		`see pass%77ord=%22%22 and "more"`: `see pass%77ord=[REDACTED] and "more"`,
+		`see pass%77ord=al%2Cpha"more"`:    `see pass%77ord=[REDACTED]"more"`,
+	} {
+		got := redactText(text)
+		if got != want {
+			t.Errorf("%q:\n got %q\nwant %q", text, got, want)
+		}
+		for where, args := range map[string]any{"argument": map[string]string{"note": text}, "list": []string{text, "next"}} {
+			raw, err := json.Marshal(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			call := step("PLANNER_RESPONSE", stamp(1), fmt.Sprintf(`"plannerResponse":{"response":"x","toolCalls":[{"id":"a","name":"open","argumentsJson":%q}]}`, raw))
+			tr := transcript{steps: []json.RawMessage{json.RawMessage(call)}}
+			if page := tr.markdown(0); strings.Contains(page, "alpha") || strings.Contains(page, "bravo") {
+				t.Errorf("%s in %s: %s", text, where, page)
+			}
+		}
+	}
+}
+
 // A quote that opens a value can be closed by one in the field beside it, so the
 // value must be hidden wherever the page prints it.
 func TestOpenQuoteAfterEncodedNameStaysHidden(t *testing.T) {
@@ -459,7 +666,7 @@ func TestNamesOfCutValues(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"key", "sig", "signature", "auth", "code", "x-amz-signature", "x-amz-credential", "x-amz-security-token", "x-goog-signature"} {
-		if query := "?a=1&" + name; !urlQueryRe.MatchString(query+"=x") || !namesQueryKey(query) && !namesSecret(query, '=') {
+		if query := "?a=1&" + name; !urlQueryRe.MatchString(query+"=x") || !namesQueryKey(query) && !namesQueryToken(query) {
 			t.Errorf("missed %q", name)
 		}
 	}
