@@ -148,7 +148,7 @@ func TestToolsAreReadOnly(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	if want := []string{"get_session", "get_tool_calls", "list_sessions", "search_sessions"}; !slices.Equal(names, want) {
+	if want := []string{"get_handoff", "get_session", "get_tool_calls", "list_sessions", "search_sessions"}; !slices.Equal(names, want) {
 		t.Errorf("tools = %v", names)
 	}
 }
@@ -443,6 +443,7 @@ func TestServerLeavesStoreUntouched(t *testing.T) {
 	for _, id := range []string{idNew, idOld, idDB, idBroken} {
 		c.call("get_session", map[string]any{"session_id": id})
 		c.call("get_tool_calls", map[string]any{"session_id": id, "include_results": true})
+		c.call("get_handoff", map[string]any{"session_id": id})
 	}
 	after := snapshot(t, root)
 	for path, want := range before {
@@ -465,6 +466,7 @@ func TestNoToolReturnsPlantedSecrets(t *testing.T) {
 		"list_sessions":   nil,
 		"search_sessions": {"query": "zebra", "matches_per_session": 20},
 		"get_session":     {"session_id": idNew},
+		"get_handoff":     {"session_id": idNew},
 		"get_tool_calls":  {"session_id": idNew, "include_results": true, "max_chars": 20000},
 	} {
 		text, failed := c.call(tool, args)

@@ -42,6 +42,7 @@ type BriefEvent struct {
 
 	planned  bool // taken from the agent's request, not from a step that ran it
 	unlinked bool // the step that ran does not name the request it came from
+	omitted  bool // left out of a short list, but still evidence
 }
 
 // Brief uses the same source and redaction as Read. Neither claims in replies
@@ -51,6 +52,14 @@ func (s *Store) Brief(ctx context.Context, c Conversation) (Brief, error) {
 	if err != nil {
 		return Brief{}, err
 	}
+	b, err := s.brief(ctx, c, t, source, warnings, 5, nil)
+	b.Events = slices.DeleteFunc(b.Events, func(e BriefEvent) bool { return e.omitted })
+	return b, err
+}
+
+// brief marks all but the last few events of each kind as omitted. visit, if set, sees each masked
+// step that decodes.
+func (s *Store) brief(ctx context.Context, c Conversation, t transcript, source string, warnings []string, keep int, visit func(n int, step *daemon.Step)) (Brief, error) {
 	b := Brief{SessionID: redactText(c.ID), Source: source, Warnings: warnings, Steps: len(t.steps), Events: []BriefEvent{}}
 	if t.duration > 0 {
 		b.Duration = t.duration.String()
@@ -90,6 +99,9 @@ func (s *Store) Brief(ctx context.Context, c Conversation) (Brief, error) {
 				continue
 			}
 			step.RunCommand.ExitCode = nil
+		}
+		if visit != nil {
+			visit(n, &step)
 		}
 		// Masking a step that touches a secrets file also hides how it ran.
 		// Only status names and approvals are read from the original.
@@ -180,7 +192,7 @@ func (s *Store) Brief(ctx context.Context, c Conversation) (Brief, error) {
 	for _, ending := range t.endings {
 		b.add(BriefEvent{Step: ending.Step, Kind: "interruption", Text: ending.String()})
 	}
-	b.finish()
+	b.finish(keep)
 	return b, ctx.Err()
 }
 
@@ -211,7 +223,7 @@ func (b *Brief) dropRepeats() {
 	})
 }
 
-func (b *Brief) finish() {
+func (b *Brief) finish(keep int) {
 	b.dropRepeats()
 	// Retain interruptions in executor order. An ending with no step number
 	// can still be the most recent one.
@@ -227,12 +239,11 @@ func (b *Brief) finish() {
 			group += " failure"
 		}
 		counts[group]++
-		if counts[group] > 5 && (e.Kind != "check" || e.Step != b.LastCheck) {
-			e.Kind = ""
+		if counts[group] > keep && (e.Kind != "check" || e.Step != b.LastCheck) {
+			e.omitted = true
 			b.Omitted++
 		}
 	}
-	b.Events = slices.DeleteFunc(b.Events, func(e BriefEvent) bool { return e.Kind == "" })
 	slices.SortStableFunc(b.Events, func(a, c BriefEvent) int { return a.Step - c.Step })
 }
 

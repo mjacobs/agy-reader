@@ -49,6 +49,10 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
 			return RunBrief(ctx, argv[1:], stdout, stderr)
+		case "handoff":
+			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer cancel()
+			return RunHandoff(ctx, argv[1:], stdout, stderr)
 		case "search":
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
@@ -270,6 +274,7 @@ Usage:
   agy-reader show --list
   agy-reader show [--around=STEP] latest|ID
   agy-reader brief [--format=text|json] latest|ID
+  agy-reader handoff [--out=NEW_FILE] [--excerpts] latest|ID
   agy-reader search [--workspace=PATH] [--model=MODEL] [--format=text|json] WORDS...
   agy-reader history [--workspace=DIR] [--format=text|json] FILE
   agy-reader --list [--titles]

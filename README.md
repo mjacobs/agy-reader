@@ -212,6 +212,7 @@ separately, and flags turns that ended early. Each numbered item includes a
 `show --around` command to open the evidence. It uses the same masked local
 files as `show` and makes no model call.
 See [Session brief](docs/offline-export.md#session-brief).
+To pass the work on, `agy-reader handoff latest --out handoff.md` writes a [masked summary for another agent](docs/handoff.md).
 
 ### Trace a file change
 
@@ -354,6 +355,7 @@ That command writes this to `~/.config/opencode/opencode.json`:
 | `search_sessions` | sessions with a step that holds every word of a query, with snippets |
 | `get_session` | a transcript as Markdown, with recorded early endings on the last page |
 | `get_tool_calls` | a session's tool calls, with arguments, status and, on request, output |
+| `get_handoff` | a short masked summary of a session for another agent |
 
 It covers the same stores as `agy-reader --list`; pass `--root` to pin others.
 It reads the watcher's JSON copies, and the session file itself when a copy is
