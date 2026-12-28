@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -136,7 +137,11 @@ func TestHandoffRefusesTheStoreAndBadArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := testfixture.SnapshotTree(t, root)
-	for _, out := range []string{filepath.Join(dir, "h.md"), filepath.Join(root, "h.md"), filepath.Join(alias, "h.md"), alias + "/../h.md"} {
+	inside := []string{filepath.Join(dir, "h.md"), filepath.Join(root, "h.md"), filepath.Join(alias, "h.md")}
+	if runtime.GOOS != "windows" { // which removes alias/.. before it follows the link
+		inside = append(inside, alias+"/../h.md")
+	}
+	for _, out := range inside {
 		_, _, err := handoff("latest", "--root", root, "--out", out)
 		if err == nil {
 			t.Fatalf("%s was accepted", out)
