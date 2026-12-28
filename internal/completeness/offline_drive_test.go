@@ -31,16 +31,19 @@ func requireDriveProjection(t *testing.T, step map[string]any, want string) {
 }
 
 func TestOfflineDriveFailedFiles(t *testing.T) {
-	for _, tool := range []string{"read_file", "edit_file"} {
-		args := map[string]any{"Path": `D:\fixture.txt`}
-		if tool == "edit_file" {
+	for _, tool := range []string{"read_file", "edit_file", "write_file"} {
+		args := map[string]any{"Path": `D:\a b\literal%20#1.txt`}
+		switch tool {
+		case "edit_file":
 			args["Target"] = "before"
 			args["Replacement"] = "after"
+		case "write_file":
+			args["Content"] = "new"
 		}
 		step, g := desktopTool236(t, tool, "ERROR", args, "PENDING", "RUNNING", "ERROR")
 		step["error"] = map[string]string{"shortError": missingFileError, "fullError": missingFileError}
 		g["result"] = map[string]any{"stepRenderInfo": map[string]string{"title": "failed"}}
-		requireDriveProjection(t, step, "file:///D:/fixture.txt")
+		requireDriveProjection(t, step, "file:///D:/a b/literal%20#1.txt")
 		step["error"].(map[string]string)["fullError"] = "mismatch"
 		requireDriveProjection(t, step, "")
 	}
@@ -76,12 +79,12 @@ func TestOfflineDriveCanceled(t *testing.T) {
 
 func TestOfflineDriveFiles(t *testing.T) {
 	const path = `C:\a b\100%#1.txt`
-	const uri = "file:///C:/a%20b/100%25%231.txt"
+	const uri = "file:///C:/a b/100%#1.txt"
 	step, g := desktopTool236(t, "read_file", "DONE", map[string]any{"Path": path}, "PENDING", "RUNNING", "DONE")
 	payload := map[string]any{"@type": "type.googleapis.com/exa.cortex.core.tools.ReadFile", "path": path, "startLine": 1, "endLine": 2}
 	g["result"] = map[string]any{"payload": payload, "result": "lines"}
 	requireDriveProjection(t, step, uri)
-	payload["path"] = `D:\other`
+	payload["path"] = `D:\mismatch.txt`
 	requireDriveProjection(t, step, "")
 	for _, bad := range []string{`C:relative`, `C:\a\..\b`, `C:\a:stream`, `\\host\share\a`, `C:\a\\b`, `C:\x.`} {
 		s, gen := desktopTool236(t, "read_file", "DONE", map[string]any{"Path": bad}, "PENDING", "RUNNING", "DONE")
