@@ -284,9 +284,21 @@ func sameContent(ctx context.Context, path string, a *completeness.Attestation, 
 // needs to save, where reading the records again would take too long.
 func sourceUnchanged(path string) func() error {
 	look := func() (seen string) {
-		for _, name := range []string{path, path + "-wal"} {
+		// SQLite writes the WAL beside the target of a database link.
+		target, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return ""
+		}
+		for _, name := range []string{target, target + "-wal"} {
 			// Opening a database can create an empty log.
-			if info, err := os.Stat(name); err == nil && info.Size() > 0 {
+			info, err := os.Stat(name)
+			if name != target && os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return ""
+			}
+			if info.Size() > 0 {
 				seen += fmt.Sprintln(name, info.Size(), info.ModTime().UnixNano())
 			}
 		}
@@ -294,7 +306,7 @@ func sourceUnchanged(path string) func() error {
 	}
 	before := look()
 	return func() error {
-		if look() != before {
+		if before == "" || look() != before {
 			return completeness.ErrExecutorsChanged
 		}
 		return nil
