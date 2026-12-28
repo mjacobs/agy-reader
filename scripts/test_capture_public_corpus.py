@@ -623,6 +623,36 @@ class TestPrivacyGate(unittest.TestCase):
                 replies = [reply for _, reply in cpc._iter_split_replies({"steps": [step]})]
                 self.assertEqual(replies, [head + tail])
 
+    def test_finds_an_escaped_marker_and_reads_several_documents(self) -> None:
+        cid = "10000000-0000-4000-8000-000000000001"
+        pieces = [{"text": {"text": "API_KEY=FAKE_"}}, {"text": {"text": "TEST_API_KEY_1234567890abcdef"}}]
+        step = {"plannerResponse": {"steps": [{"content": {"content": pieces}}]}}
+        plain = json.dumps({"cascadeId": cid})
+        bodies = {
+            "escaped": json.dumps({"cascadeId": cid, "note": "FAKE_TEST_1"}).replace("TEST_", "TEST\\u005f"),
+            "documents": plain + "\n" + json.dumps({"cascadeId": cid, "steps": [step]}),
+        }
+        case = {"id": cid, "slug": "c", "fullFile": "case.json"}
+        for body_name, body in bodies.items():
+            for name, cases in (("unflagged", [case]), ("unlisted", [])):
+                with self.subTest(body=body_name, name=name), tempfile.TemporaryDirectory() as td:
+                    corpus = Path(td)
+                    (corpus / "case.json").write_text(body, encoding="utf-8")
+                    (corpus / "manifest.json").write_text(json.dumps({"cases": cases}), encoding="utf-8")
+                    got = [i.split(" but no case")[0] for i in cpc.check_privacy_corpus(corpus)]
+                    self.assertEqual(got, ["case.json: holds FAKE_TEST_ values"])
+        # A listed file that holds no JSON, or a second document for another conversation, is refused.
+        other = json.dumps({"cascadeId": "10000000-0000-4000-8000-000000000002"})
+        for body, want in (("", "could not be checked"), (plain + "x", "could not be checked"),
+                           (plain + other, "!= manifest id")):
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as td:
+                corpus = Path(td)
+                (corpus / "case.json").write_text(body, encoding="utf-8")
+                listed = {**case, "defaultFile": "case.json", "expectedVerdict": "verified"}
+                del listed["fullFile"]
+                (corpus / "manifest.json").write_text(json.dumps({"cases": [listed]}), encoding="utf-8")
+                self.assertIn(want, "\n".join(cpc.check_privacy_corpus(corpus)))
+
     def test_finds_values_on_a_later_line_of_serialized_json(self) -> None:
         token = "ghp_" + "ABCDEFGHIJKLMNOP"
         arguments = json.dumps({"Content": "first line\n" + token})

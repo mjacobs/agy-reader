@@ -180,6 +180,36 @@ func privacyItems(v json.RawMessage, name string) []json.RawMessage {
 	return items
 }
 
+// privacyDecodedStrings returns every key and string of the JSON values in data,
+// for a value written with escapes.
+func privacyDecodedStrings(data []byte) [][]byte {
+	var found [][]byte
+	var walk func(any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case string:
+			found = append(found, []byte(v))
+		case []any:
+			for _, item := range v {
+				walk(item)
+			}
+		case map[string]any:
+			for key, value := range v {
+				walk(key)
+				walk(value)
+			}
+		}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	for {
+		var v any
+		if decoder.Decode(&v) != nil {
+			return found
+		}
+		walk(v)
+	}
+}
+
 // privacySplitReplies returns each reply step of the JSON values in data, joined
 // as the reader shows it. A value cut between two pieces of a reply is in none of
 // the bytes on their own. Data that is not JSON has none. Only a plannerResponse
@@ -299,7 +329,7 @@ func privacyScanRoots(validationDir string, roots []string) (findings []string, 
 			}
 			allowSynthetic := syntheticFiles[filepath.Clean(path)]
 			if absRoot == absValidation && !allowSynthetic && path != filepath.Join(absValidation, "manifest.json") &&
-				slices.ContainsFunc(append([][]byte{data}, privacySplitReplies(data)...), func(text []byte) bool {
+				slices.ContainsFunc(slices.Concat([][]byte{data}, privacyDecodedStrings(data), privacySplitReplies(data)), func(text []byte) bool {
 					return bytes.Contains(text, []byte(privacySyntheticMarker))
 				}) {
 				findings = append(findings, fmt.Sprintf("%s: holds %s values but no case sets syntheticSecrets for it", rel, privacySyntheticMarker))
@@ -396,6 +426,23 @@ func TestSplitReplyReadsKeysInWireOrder(t *testing.T) {
 	replies := privacySplitReplies(data)
 	if want := "API_KEY=FAKE_TEST_API_KEY_1234567890abcdef"; len(replies) != 1 || string(replies[0]) != want {
 		t.Errorf("replies = %q, want %q", replies, want)
+	}
+}
+
+func TestEscapedMarkerRequiresSyntheticFlag(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{"case.json": `{"note":"FAKE_TEST\u005f1"}`, "manifest.json": `{"version":1,"cases":[]}`} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	findings, _, err := privacyScanRoots(dir, []string{dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(dir, "case.json") + ": holds " + privacySyntheticMarker
+	if len(findings) != 1 || !strings.HasPrefix(findings[0], want) {
+		t.Errorf("findings = %v", findings)
 	}
 }
 

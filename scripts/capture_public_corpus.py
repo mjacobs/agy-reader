@@ -1052,9 +1052,18 @@ def _unflagged_marker_issues(text: str, label: str) -> list[str]:
     return [f"{label}: holds {SYNTHETIC_MARKER} values but no case sets syntheticSecrets for it"]
 
 
-def _with_joined_replies(text: str, obj: Any) -> str:
-    """Add each joined reply to the text, for a marker cut between two pieces."""
-    return "\n".join([text, *(reply for _, reply in _iter_split_replies(obj))])
+def _documents(text: str):
+    """Yield each JSON document of the text in turn; raise ValueError where one is not JSON."""
+    decoder, end = json.JSONDecoder(), 0
+    while (start := re.compile(r"[ \t\r\n]*").match(text, end).end()) < len(text):
+        value, end = decoder.raw_decode(text, start)
+        yield value
+
+
+def _with_decoded(text: str, docs: list[Any]) -> str:
+    """Add to the text each decoded string and joined reply, for a marker escaped or cut in two."""
+    found = [s for doc in docs for _, s in (*_iter_strings(doc), *_iter_split_replies(doc))]
+    return "\n".join([text, *found])
 
 
 def check_privacy_corpus(corpus_dir: Path) -> list[str]:
@@ -1078,17 +1087,23 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
             fpath = corpus_dir / rel
             checked_files.add(fpath.resolve())
             raw = fpath.read_text(encoding="utf-8")
-            obj = json.loads(raw)
+            try:
+                docs = list(_documents(raw))
+            except ValueError:
+                docs = []
+            if not docs:
+                issues.append(f"{rel}: could not be checked (not JSON)")
+                continue
             if not allow_syn:
-                issues.extend(_unflagged_marker_issues(_with_joined_replies(raw, obj), rel))
-            issues.extend(
-                check_privacy_json(obj, allow_synthetic_secrets=allow_syn, label=rel)
-            )
-            if key == "defaultFile" and case.get("expectedVerdict") in ("verified", "verified-source-only"):
-                if obj.get("cascadeId") != cid:
-                    issues.append(
-                        f"{rel}: cascadeId {obj.get('cascadeId')!r} != manifest id {cid!r}"
-                    )
+                issues.extend(_unflagged_marker_issues(_with_decoded(raw, docs), rel))
+            for obj in docs:
+                issues.extend(
+                    check_privacy_json(obj, allow_synthetic_secrets=allow_syn, label=rel)
+                )
+                if key == "defaultFile" and case.get("expectedVerdict") in ("verified", "verified-source-only"):
+                    found = obj.get("cascadeId") if isinstance(obj, dict) else None
+                    if found != cid:
+                        issues.append(f"{rel}: cascadeId {found!r} != manifest id {cid!r}")
         bin_rel = case.get("binaryFile")
         if bin_rel:
             bpath = corpus_dir / bin_rel
@@ -1110,14 +1125,19 @@ def check_privacy_corpus(corpus_dir: Path) -> list[str]:
         rel = extra.relative_to(corpus_dir).as_posix()
         text = extra.read_bytes().decode("utf-8", errors="ignore")
         issues.extend(check_privacy_text(text, allow_synthetic_secrets=False, label=rel))
+        docs: list[Any] = []
         searched = text
         try:
-            obj = json.loads(text)
-            searched = _with_joined_replies(text, obj)
-            for path, reply in _iter_split_replies(obj):
-                issues.extend(check_privacy_text(reply, label=f"{rel}:{path}"))
+            for obj in _documents(text):
+                docs.append(obj)
+                for path, reply in _iter_split_replies(obj):
+                    issues.extend(check_privacy_text(reply, label=f"{rel}:{path}"))
         except ValueError:
-            pass  # not JSON, so it saves no reply in pieces
+            pass  # from here on not JSON, so no more replies in pieces
+        except Exception as error:
+            issues.append(f"{rel}: could not be checked ({type(error).__name__})")
+        try:
+            searched = _with_decoded(text, docs)
         except Exception as error:
             issues.append(f"{rel}: could not be checked ({type(error).__name__})")
         issues.extend(_unflagged_marker_issues(searched, rel))
