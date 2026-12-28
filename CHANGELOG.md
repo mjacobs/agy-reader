@@ -30,8 +30,9 @@
   columns there, and `--titles=false` turns them off.
 - `agy-reader usage --task=all|SESSION_ID` shows tokens by task: a session and
   its linked subagents, with large calls and the steps behind them, recorded
-  retries, repeated file reads and the cache-hit rate around each large call. The
-  report without the option is unchanged. See [Task view](docs/usage.md#task-view).
+  retries, repeated file reads and the cache-hit rate around each large call. Tokens
+  of subagents without a saved link, and of the subagents below them, have their own
+  total. The report without the option is unchanged. See [Task view](docs/usage.md#task-view).
 
 - On Linux, activity in a T3 Code store can start an on-demand watcher. The
   supplied systemd trigger watches only the CLI and IDE stores, so once the watcher
@@ -55,6 +56,10 @@
 
 ### Fixed
 
+- `agy-reader doctor` no longer fails for a healthy desktop IDE store because a
+  separately installed `agy` is another version than the one recorded. It still
+  shows the difference as a warning, and a CLI store still fails. See
+  [Doctor](docs/doctor.md).
 - The last page of MCP `get_session` reports turns that ended early. A canceled
   turn used to end with only “End of session.”
 - Watch mode keeps saving a conversation after it gains something the reader
