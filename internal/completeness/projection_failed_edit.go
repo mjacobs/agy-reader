@@ -44,8 +44,8 @@ func editWithoutResult(step protoreflect.Message, path string) proto.Message {
 // an existing file without Overwrite) has the same result shape. The daemon
 // presents the requested file creation from Path, without an overwrite flag or
 // action result. With Overwrite=true, 1.5.12 also sets create_file.overwrite.
-func projectFailedWrite(step, generic, result protoreflect.Message) (proto.Message, error) {
-	path, ok := failedFileTool(step, generic, result, false, "write_file", "Path", "Content", "Overwrite")
+func projectFailedWrite(step, generic, result protoreflect.Message, offline bool) (proto.Message, error) {
+	path, ok := failedFileTool(step, generic, result, offline, "write_file", "Path", "Content", "Overwrite")
 	if !ok {
 		return nil, errors.New("unsupported failed write_file projection")
 	}

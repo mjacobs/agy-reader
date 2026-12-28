@@ -528,7 +528,7 @@ func projectStep(step protoreflect.Message, offline bool) (proto.Message, error)
 			return native, nil
 		}
 		if tool == "write_file" {
-			native, err := projectFailedWrite(step, generic, result)
+			native, err := projectFailedWrite(step, generic, result, offline)
 			if err != nil {
 				return nil, err
 			}
