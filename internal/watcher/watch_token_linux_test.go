@@ -39,7 +39,9 @@ func runAgyProcess(t *testing.T, root, logName string, args ...string) (conn dis
 	}
 	t.Cleanup(stop)
 	for start := time.Now(); conn.BaseURL == ""; time.Sleep(10 * time.Millisecond) {
-		if found, _ := discovery.DiscoverConnection(root); discovery.OwnsEndpoint(root, found.BaseURL) {
+		// The process can write its log while it is looked for. Its address then comes
+		// from the log alone, which is not the case under test.
+		if found, _ := discovery.DiscoverConnection(root); found.Process && discovery.OwnsEndpoint(root, found.BaseURL) {
 			conn = found
 		} else if time.Since(start) > 10*time.Second {
 			t.Fatal("the process was not discovered")
