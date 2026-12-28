@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -54,6 +56,11 @@ func TestHistoryOfflineDrivePaths(t *testing.T) {
 	root := t.TempDir()
 	raw := mustCompactJSON(map[string]any{"trajectoryId": id, "cascadeId": id, "metadata": map[string]any{}, "steps": steps})
 	db := materializeInlineCase(t, root, id, "drive-paths", "sqlite", []byte(raw)).SourcePath
+	// Set the directory timestamp after SQLite closes its journal. Windows
+	// can otherwise report the last fixture write during the first read.
+	if err := os.Chtimes(filepath.Dir(db), fixtureDay(1), fixtureDay(1)); err != nil {
+		t.Fatal(err)
+	}
 	before := testfixture.SnapshotTree(t, root)
 	run := func(args ...string) []byte {
 		t.Helper()
