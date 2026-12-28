@@ -114,7 +114,7 @@ func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 		unused := "could not be read"
 		if sum.err == nil && e.holdsAnother(sum) {
 			// The session file is what opens, unless it cannot be read.
-			if opens := s.summarize(ctx, e.original()); opens.err == nil {
+			if opens := s.summarize(ctx, e.original()); opens.err == nil && !strings.EqualFold(opens.recorded, sum.recorded) {
 				sum, unused = opens, "holds another conversation"
 				named[i] = append(named[i], sum.others()...)
 			}
@@ -195,7 +195,7 @@ func (s *Store) Started(ctx context.Context, c Conversation, found []Conversatio
 	})
 	sums := make([]cachedSummary, len(asked))
 	_ = forEach(ctx, len(asked), func(i int) { // the caller checks ctx
-		if p := asked[i]; p.State == StateOlderCopy && !p.entry.blocked {
+		if p := asked[i]; p.State == StateOlderCopy && !p.entry.blocked && p.entry.source != "" {
 			sums[i] = s.summarize(ctx, p.entry.original())
 		} else {
 			sums[i].err = errors.New("no current session file to read")

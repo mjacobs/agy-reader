@@ -127,7 +127,11 @@ an older copy that changed after it began. It skips one that they say is a
 subagent's, with a warning, and goes by the last step of a restored session file,
 not by when it was restored. The list doesn't ask, so it can leave such a row
 unmarked or higher up. If a file that may name it as a subagent's cannot be read,
-`latest` opens it and warns that it cannot tell for certain. When the
+`latest` opens it and warns that it cannot tell for certain. A saved copy dated
+as late as its session file, or later, is taken to be complete, so a worker or a
+later step that only the session file records can be missed. If a restore dated
+every session file later than its copy, `latest` may read them all, which can
+take a while in a large store. When the
 saved data is too damaged to tell, the list marks it `[subagent?]`, and `latest`
 shows that row and opens nothing.
 

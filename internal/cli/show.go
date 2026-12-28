@@ -204,7 +204,7 @@ func latestSaved(ctx context.Context, store *mcp.Store, found []mcp.Conversation
 			continue
 		}
 		store.AskSession(ctx, c)
-		if i+1 < len(found) && c.Active.Before(found[i+1].Active) {
+		if !c.Subagent && i+1 < len(found) && c.Active.Before(found[i+1].Active) {
 			// Its files changed later than its last step: another may be newer.
 			slices.SortStableFunc(found[i:], func(a, b mcp.Conversation) int { return b.Active.Compare(a.Active) })
 			i--

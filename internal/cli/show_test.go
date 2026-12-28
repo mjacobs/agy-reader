@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mjacobs/agy-reader/internal/cache"
 	"github.com/mjacobs/agy-reader/internal/completeness"
 	"github.com/mjacobs/agy-reader/internal/mcp"
 	"github.com/mjacobs/agy-reader/internal/testfixture"
@@ -661,6 +662,10 @@ func TestShowLatestSaysWhenAParentCannotBeRead(t *testing.T) {
 			saveAt(t, filepath.Join(dir, exHealth+".trajectory.json"), timed(exHealth, "parent prompt", 1, 1), 1)
 			saveAt(t, filepath.Join(dir, exHealth+".db"), []byte("not a database"), day)
 		},
+		"newest copy damaged, no session file": func(t *testing.T, dir string, day int) {
+			saveAt(t, filepath.Join(dir, exHealth+".trajectory.json"), timed(exHealth, "parent prompt", 1, 1), 1)
+			saveAt(t, filepath.Join(dir, exHealth+cache.NewerSuffix), []byte(`{"steps":[{"type":`), day)
+		},
 		"closed": func(t *testing.T, dir string, day int) {
 			if day > 3 { // a closed file does not tell when it changed
 				closedLink(t, dir, exHealth, ".db", "parent prompt", true)
@@ -683,6 +688,50 @@ func TestShowLatestSaysWhenAParentCannotBeRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A legacy file and its copy, renamed together, hold one conversation. Only the
+// copy has the parent that sync recorded.
+func TestShowLatestKeepsTheParentInARenamedCopy(t *testing.T) {
+	root, dir := showStore(t)
+	saveAt(t, filepath.Join(dir, exHealth+".trajectory.json"), exportSession(exHealth, "shop-api", "My conversation", ""), 1)
+	raw := exportSession(exChild, "shop-api", "Worker prompt", "")
+	legacy, saved := filepath.Join(dir, exPricing+".pb"), filepath.Join(dir, exPricing+".trajectory.json")
+	testfixture.LegacySource(t, legacy, raw)
+	writeFileT(t, saved, raw)
+	if _, err := cache.StampParentCascadeID(saved, exHealth); err != nil {
+		t.Fatal(err)
+	}
+	setDay(t, legacy, 2)
+	setDay(t, saved, 2)
+	list, msg, err := show("--root", root, "--list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "row", rowOf(list, exPricing), "original+copy [subagent] Worker prompt")
+	lacks(t, "message", msg, "holds another conversation")
+	for _, command := range []string{"show", "brief"} {
+		var out, msg bytes.Buffer
+		if err := Run([]string{command, "--root", root, "latest"}, &out, &msg); err != nil {
+			t.Fatal(err)
+		}
+		contains(t, command, out.String(), "My conversation")
+	}
+}
+
+// The warning stays when the session file also turns out to be older.
+func TestShowLatestNamesARestoredWorkerItSkips(t *testing.T) {
+	root, dir := showStore(t)
+	saveAt(t, filepath.Join(dir, exChild+".trajectory.json"), timed(exChild, "Old user copy", 1, 1), 1)
+	worker := bytes.Replace(timed(exChild, "Worker prompt", 1, 2), []byte(`"metadata":{},"steps"`), []byte(`"metadata":{"parentConversationId":"`+exHealth+`"},"steps"`), 1)
+	saveDatabase(t, filepath.Join(dir, exChild+".db"), worker, 9)
+	saveAt(t, filepath.Join(dir, exHealth+".trajectory.json"), timed(exHealth, "My conversation", 3, 3), 3)
+	out, msg, err := show("--root", root, "latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contains(t, "latest", out, "My conversation")
+	contains(t, "warnings", msg, "skipping "+exChild)
 }
 
 // Restoring a session file dates it later than the last step in it.
