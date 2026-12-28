@@ -353,6 +353,16 @@ class TestScrubber(unittest.TestCase):
                 post(f'{{"{key}": 2, "{key}": 1}}')
         self.assertEqual(post('{"numTotalSteps": 1, "other": 1, "other": 2}'), {"numTotalSteps": 1, "other": 2})
 
+    def test_post_json_refuses_a_paged_list_written_twice(self) -> None:
+        def post(body: str) -> dict:
+            with mock.patch.object(cpc.urllib.request, "urlopen") as urlopen:
+                urlopen.return_value.__enter__.return_value.read.return_value = body.encode()
+                return cpc._post_json("http://127.0.0.1:1", "GetCascadeTrajectorySteps", {})
+
+        for key in ("Steps", "generatorMetadata", "executorMetadata", "ExecutorMetadatas"):
+            with self.subTest(key), self.assertRaisesRegex(RuntimeError, "more than once"):
+                post(f'{{"{key}": [{{}}], "{key}": [{{}}]}}')
+
     def test_scrub_directory_refuses_partial_audit_sweep(self) -> None:
         cid1 = "11111111-2222-4333-8444-555555555555"
         cid2 = "22222222-3333-4444-8555-666666666666"

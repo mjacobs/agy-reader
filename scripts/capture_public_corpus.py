@@ -473,11 +473,15 @@ def _is_key(key: str, name: str) -> bool:
     return len(key) == len(name) and key.casefold() == name.casefold()
 
 
-def _refuse_repeated_totals(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """Refuse a total written twice alike, of which json would keep only the last."""
+# The totals and the lists they count; a continuation page names one list in the singular.
+PAGED_KEYS = (*TOTAL_KEYS, "executorMetadata", *TOTAL_KEYS.values())
+
+
+def _refuse_repeated_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Refuse a total or list written twice alike, of which json would keep only the last."""
     seen: set[str] = set()
     for key, _ in pairs:
-        if key in seen and any(_is_key(key, name) for name in TOTAL_KEYS.values()):
+        if key in seen and any(_is_key(key, name) for name in PAGED_KEYS):
             raise RuntimeError(f"{key} is given more than once")
         seen.add(key)
     return dict(pairs)
@@ -502,7 +506,7 @@ def _post_json(
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"), object_pairs_hook=_refuse_repeated_totals)
+        return json.loads(resp.read().decode("utf-8"), object_pairs_hook=_refuse_repeated_keys)
 
 
 def _fetch_trajectory(
