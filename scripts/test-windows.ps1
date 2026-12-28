@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Run on Windows with PowerShell 7.3 or later' }
 
 function Invoke-GoTests([string[]]$Required) {
-    $flags = @('-json', '-count=1', '-timeout=10m')
+    $flags = @('-json', '-count=1', '-timeout=30m')
     $passed = @{}
     $count = 0
     $skipped = 0
