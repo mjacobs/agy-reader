@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -166,11 +167,14 @@ func identifyConn(ctx context.Context, conn net.Conn, base *url.URL) error {
 	if err := req.Write(conn); err != nil {
 		return noAnswer()
 	}
-	r := bufio.NewReader(conn)
+	// Bound the status line and headers before the HTTP parser allocates them.
+	headers := &io.LimitedReader{R: conn, N: 64 << 10}
+	r := bufio.NewReader(headers)
 	resp, err := http.ReadResponse(r, req)
 	if err != nil {
 		return noAnswer()
 	}
+	headers.N = math.MaxInt64 // The listing body has its own limit below.
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("it answered a listing without a token with HTTP %d", resp.StatusCode)
