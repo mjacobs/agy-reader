@@ -18,13 +18,18 @@ import (
 	"github.com/mjacobs/agy-reader/internal/discovery"
 )
 
-// takePort ends srv and starts another service at its address, which answers 404. It
-// counts the requests and the ones that carry token.
+// takePort ends srv and starts another service at its address.
 func takePort(t *testing.T, srv *httptest.Server, token string) (requests, tokens *atomic.Int32) {
 	t.Helper()
-	requests, tokens = &atomic.Int32{}, &atomic.Int32{}
-	addr := srv.Listener.Addr().String()
 	srv.Close()
+	return serveOther(t, srv.Listener.Addr().String(), token)
+}
+
+// serveOther starts a service at addr that answers 404. It counts the requests and
+// the ones that carry token.
+func serveOther(t *testing.T, addr, token string) (requests, tokens *atomic.Int32) {
+	t.Helper()
+	requests, tokens = &atomic.Int32{}, &atomic.Int32{}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		t.Fatal(err)

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 )
 
@@ -21,6 +22,9 @@ var ErrUnidentified = errors.New("the service at the daemon's address could not 
 // the client's own timeout, so that a silent service ends as ErrUnidentified.
 const identifyTimeout = 25 * time.Second
 
+// errClosesConn is a right answer on a connection that then cannot be used again.
+var errClosesConn = errors.New("it does not keep the connection open after a listing")
+
 type identifyLimitKey struct{}
 
 // LimitIdentification returns a context whose requests spend at most limit on the
@@ -30,7 +34,7 @@ func LimitIdentification(ctx context.Context, limit time.Duration) context.Conte
 }
 
 // GuardToken makes c identify the daemon again before it sends a token, for an
-// address that is known only from a log and that another program can take over
+// address on this machine that another program can take over
 // (agy-reader#cry0).
 //
 // The check belongs to the connection, not to the moment: the listing without a
@@ -42,6 +46,10 @@ func LimitIdentification(ctx context.Context, limit time.Duration) context.Conte
 // owned, if not nil, reports whether a process known to be the daemon listens at
 // the address now. It is asked after the connection is open, and replaces the
 // listing, which a daemon that wants a token for everything refuses.
+//
+// On Linux the listening socket that passed is remembered. A new connection to that
+// same socket needs no other check, so a daemon that closes every connection, whose
+// log was truncated, or whose listing stalls keeps its token.
 func (c *Client) GuardToken(owned func() bool) {
 	base, err := url.Parse(c.BaseURL)
 	if err != nil {
@@ -51,28 +59,15 @@ func (c *Client) GuardToken(owned func() bool) {
 	if c.HTTP.Transport != nil {
 		plain = c.HTTP.Transport
 	}
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	c.HTTP.Transport = &tokenGuard{plain: plain, base: base, identified: &http.Transport{
+	g := &tokenGuard{plain: plain, base: base, owned: owned}
+	g.identified = &http.Transport{
 		// The address is on this machine: there is no proxy, which would be
 		// identified in place of the daemon.
 		Proxy:           nil,
 		IdleConnTimeout: 90 * time.Second,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dialer.DialContext(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			if owned != nil && owned() {
-				return conn, nil
-			}
-			if err := identifyConn(ctx, conn, base); err != nil {
-				_ = conn.Close()
-				// The service controls its answer, so err must not quote it.
-				return nil, fmt.Errorf("%w (%v)", ErrUnidentified, err)
-			}
-			return conn, nil
-		},
-	}}
+		DialContext:     g.dial,
+	}
+	c.HTTP.Transport = g
 }
 
 // tokenGuard sends requests that carry a token over identified connections only.
@@ -80,7 +75,56 @@ type tokenGuard struct {
 	plain      http.RoundTripper
 	identified *http.Transport
 	base       *url.URL
+	owned      func() bool
+	// listener is the listening socket that passed the check (listenerID).
+	mu       sync.Mutex
+	listener string
 }
+
+func (g *tokenGuard) dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	before := listenerID(addr)
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dialer.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	if g.sameListener(addr) {
+		return conn, nil
+	}
+	if g.owned == nil || !g.owned() {
+		err = identifyConn(ctx, conn, g.base)
+	}
+	if (err == nil || errors.Is(err, errClosesConn)) && before != "" && before == listenerID(addr) {
+		g.mu.Lock()
+		g.listener = before
+		g.mu.Unlock()
+	}
+	if err == nil {
+		return conn, nil
+	}
+	_ = conn.Close()
+	if errors.Is(err, errClosesConn) {
+		if conn, dialErr := dialer.DialContext(ctx, network, addr); dialErr == nil {
+			if g.sameListener(addr) {
+				return conn, nil
+			}
+			_ = conn.Close()
+		}
+	}
+	// The service controls its answer, so err must not quote it.
+	return nil, fmt.Errorf("%w (%v)", ErrUnidentified, err)
+}
+
+// sameListener reports whether the socket that passed the check still listens at
+// addr. Asked after connecting, it holds for that connection.
+func (g *tokenGuard) sameListener(addr string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.listener != "" && g.listener == listenerID(addr)
+}
+
+// CloseIdleConnections is called by http.Client.CloseIdleConnections.
+func (g *tokenGuard) CloseIdleConnections() { g.identified.CloseIdleConnections() }
 
 func (g *tokenGuard) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Header.Get(CSRFHeader) == "" {
@@ -138,10 +182,12 @@ func identifyConn(ctx context.Context, conn net.Conn, base *url.URL) error {
 	if len(body) > responseLimit || checkListingBody(body, true) != nil {
 		return errors.New("its answer to a listing without a token is not a trajectory listing")
 	}
-	// Bytes after the answer, or a connection about to close, leave nothing that
-	// the request with the token could use.
-	if resp.Close || r.Buffered() > 0 || !stop() {
-		return errors.New("it does not keep the connection open after a listing")
+	// Bytes after the answer leave nothing that the request with the token could use.
+	if r.Buffered() > 0 || !stop() {
+		return errors.New("it sent more than its answer to a listing without a token")
+	}
+	if resp.Close {
+		return errClosesConn
 	}
 	return nil
 }

@@ -144,3 +144,18 @@ func TestACPLookupRefusalAndCancel(t *testing.T) {
 		t.Fatalf("got %v after %s, want an error once ctx ends", err, time.Since(start))
 	}
 }
+
+// Once a port was silent, each later question may hold up its caller only briefly.
+func TestACPLookupWaitsBrieflyForAPortThatWasSilent(t *testing.T) {
+	root, _, asked := lookupFixture(t, silent)
+	l := &ACPLookup{firstWait: time.Second, limit: 1200 * time.Millisecond}
+	if _, err := l.Discover(t.Context(), root); !errors.Is(err, ErrACPUndecided) {
+		t.Fatalf("got %v, want ErrACPUndecided", err)
+	}
+	time.Sleep(400 * time.Millisecond)
+	start := time.Now()
+	_, err := l.Discover(t.Context(), root)
+	if took := time.Since(start); err == nil || asked.Load() != 2 || took > 700*time.Millisecond {
+		t.Fatalf("got %v after %s and %d questions, want a second question that waits about %s", err, took, asked.Load(), acpRetryWait)
+	}
+}

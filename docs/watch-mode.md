@@ -274,8 +274,8 @@ the address and looks for another daemon; one pinned with
 `ANTIGRAVITY_DAEMON_URL` keeps trying the pinned address, without the token
 unless `ANTIGRAVITY_CSRF_TOKEN` supplies one. The explicit credential is also
 used when the reader tries another daemon through automatic fallback. If the
-server stops after confirmation and another program takes its port within the
-same poll, that program can still receive the token. The watcher still tries
+address is pinned, the server stops after confirmation and another program takes
+its port within the same poll, that program can still receive the token. The watcher still tries
 the shared server first on each poll if it keeps returning an outdated copy.
 That slows the poll, and the reader verifies the copy before writing it.
 

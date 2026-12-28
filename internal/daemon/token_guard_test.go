@@ -136,10 +136,6 @@ func TestGuardTokenRefusesOtherAnswers(t *testing.T) {
 		"redirect to a listing": func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/elsewhere", http.StatusTemporaryRedirect)
 		},
-		"closes the connection": func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Connection", "close")
-			_, _ = io.WriteString(w, listing)
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := newGuardedService(t, "", answer)
