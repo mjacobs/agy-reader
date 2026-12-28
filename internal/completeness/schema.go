@@ -533,10 +533,15 @@ type Snapshot struct {
 	Digest           string
 	StepCount        int
 	OmittedExecutors int
-	trajectory       proto.Message
-	sourceOnly       []SourceOnlyField
-	implicitScope    json.RawMessage
-	projCache        *projectionCache
+	// ExecutorsTooLarge says that the omitted records are over a limit of the
+	// comparison; executors identifies them once ReadExecutors has read them.
+	ExecutorsTooLarge bool
+	executors         *ExecutorSet
+	executorsLate     bool // reading them ran out of time
+	trajectory        proto.Message
+	sourceOnly        []SourceOnlyField
+	implicitScope     json.RawMessage
+	projCache         *projectionCache
 }
 
 // projectionCache holds the projection of one Snapshot's trajectory.

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mjacobs/agy-reader/internal/cache"
+	"github.com/mjacobs/agy-reader/internal/completeness"
 	"github.com/mjacobs/agy-reader/internal/daemon"
 	"github.com/mjacobs/agy-reader/internal/discovery"
 	"github.com/mjacobs/agy-reader/internal/doctor"
@@ -202,8 +203,9 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 		if report.Stamped > 0 {
 			fmt.Fprintf(stderr, "stamped %d parent link(s)\n", report.Stamped)
 		}
+		checkErr := checkExecutors(ctx, sidecarPath, traj, stderr)
 		fmt.Fprintf(stderr, "wrote %s%s\n", sidecarPath, session.VerifiedNote(traj))
-		return nil
+		return checkErr
 	}
 
 	if sidecarPath != "" && !traj.FromCache {
@@ -235,6 +237,33 @@ func Run(argv []string, stdout, stderr io.Writer) error {
 			return err
 		}
 		return nil
+	}
+	return nil
+}
+
+// checkExecutors compares the executor records that the sidecar of traj, already
+// written, leaves out, and records the outcome there. Only an interrupt is an
+// error: the saved transcript stands without the comparison.
+func checkExecutors(ctx context.Context, sidecarPath string, traj *daemon.Trajectory, stderr io.Writer) error {
+	if traj.CheckExecutors == nil {
+		return nil
+	}
+	fmt.Fprintf(stderr, "transcript saved; checking %d executor metadata records with agy\n", traj.Verification.OmittedExecutors)
+	transcript := traj.Verification
+	traj.CheckExecutors(ctx)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err := cache.Write(sidecarPath, traj); err != nil {
+		// The conversation changed meanwhile, or the disk is full: the first copy stays.
+		// After a new record the cache no longer knows the claim, but the comparison said why.
+		reason, check := completeness.ErrExecutorsChanged, traj.Verification.ExecutorCheck
+		if errors.Is(err, reason) || check != nil && check.Reason == reason.Error() {
+			err = reason
+		} else {
+			err = fmt.Errorf("the result was not saved: %w", err)
+		}
+		traj.Verification = transcript.WithExecutors(nil, err)
 	}
 	return nil
 }

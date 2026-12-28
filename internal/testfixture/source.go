@@ -122,6 +122,19 @@ func SourceWithSchema(t testing.TB, path string, raw []byte, schema string) *sql
 	Exec(t, db, "INSERT INTO trajectory_metadata_blob VALUES('main',?)", Binary(t, m.Get(f.ByName("metadata")).Message()))
 	return db
 }
+
+// OpenSource opens a source that a test wrote and closed.
+func OpenSource(t testing.TB, path string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
 func Binary(t testing.TB, m protoreflect.Message) []byte {
 	t.Helper()
 	b, err := proto.Marshal(m.Interface())

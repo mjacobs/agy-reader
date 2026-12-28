@@ -126,6 +126,17 @@ conversation as `VERIFIED WITH SOURCE-ONLY FIELDS` with the reason. It still
 qualifies the record; the helper's `Reader sync: PASS` line and the record say
 how many of the required conversations verified that way.
 
+A conversation too large to save with its executor metadata can still be fully
+checked (see [completeness.md](completeness.md#partial-responses-and-verified-transcripts)).
+It counts as `verified`, or as `verifiedSourceOnly` if it also carries a
+source-only field, and the summary adds `executor-metadata-checked-not-saved=N`.
+The sweep asks the running agy for every record, whatever an existing sidecar says.
+`audit-qualify` prints such a conversation as `VERIFIED WITH EXECUTOR METADATA NOT
+SAVED`, and it qualifies the record. When its executor metadata could not be
+compared, it is `transcript-only` with the reason, and does not qualify. The
+comparison has the time in `--timeout` to itself, so if it ran out of time, repeat
+the sweep with a longer one. `--save-full` does not make this comparison.
+
 Do not replace this sweep with a loop over ordinary `--sync`: the ordinary
 command may use an existing sidecar when the daemon fails. The audit sweep
 never falls back to cached transcript data.

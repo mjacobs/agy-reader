@@ -19,7 +19,8 @@ $store = Join-Path $env:USERPROFILE '.gemini\antigravity-cli'
 .\bin\agy-reader.exe export --root $store last --out=chat.md
 ```
 
-The `show` commands printed by `search`, `brief` and `history` use PowerShell 7.3+
+The `show` commands printed by `search`, `brief` and `history`, and the `--sync`
+commands printed by `doctor`, `audit-qualify` and `--watch`, use PowerShell 7.3+
 quoting on Windows. Run them in `pwsh` with `agy-reader.exe` on `PATH`. If a
 store path is masked, set `$env:ANTIGRAVITY_CLI_ROOT` to that store before
 running the command. Check the value first if you switch between stores.

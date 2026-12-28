@@ -44,7 +44,7 @@ try {
         'TestRunLoopSyncsIDEStoreReachedThroughCLISymlink', 'TestPollThatSyncsKeepsWatchRunning',
         'TestDeferredCheckKeepsStaleCopyWait',
         'TestHistorySample', 'TestFetchByIDRejectsWrongConversationFromSymlinkedWAL',
-        'TestShellWord', 'TestMaskedShowRoot', 'TestWatchMovedWALImage',
+        'TestShellWord', 'TestMaskedShowRoot', 'TestCheckCommandInShell', 'TestWatchMovedWALImage',
         'TestWatchDropsFetchWhenItsLinkLeadsElsewhere',
         'TestWatchReleasesStoreItsOtherNameLeft',
         'TestWatchWaitsForOwnerOfStoreItsLinkNowLeadsTo',

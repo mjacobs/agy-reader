@@ -32,6 +32,22 @@ fetch/write boundary. Object formatting and key order are not contractual.
 Consumers should tolerate unknown step types and use `metadata.createdAt`
 for step timestamps.
 
+A session with very large executor metadata is saved without
+`executorMetadatas`, and `agyReader.completeness.omittedExecutorMetadata` says
+how many records are missing. Consumers then cannot tell why a turn ended early,
+or which settings and customizations it ran with. All steps are present. The
+`representation` beside that count says whether the missing records were checked:
+
+| `representation` | Missing records |
+|---|---|
+| `verified-transcript-executors-v1` | each matched agy's when it was checked, and `executors` holds their SHA-256 digests |
+| `verified-transcript-v1` | not checked; `executorCheck`, when present, says why a check failed |
+
+A `verified-transcript-v1` copy may also hold `comparedExecutors`, the digests of an
+earlier comparison. The reader uses them to save work; they do not describe the
+missing records as they are now. See
+[Partial responses and verified transcripts](completeness.md#partial-responses-and-verified-transcripts).
+
 ## Machine-enforceable JSON schema & contract verification
 
 Consumers should use [schema/trajectory-sidecar.schema.json](../schema/trajectory-sidecar.schema.json)

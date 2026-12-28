@@ -423,6 +423,9 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 			return false, fmt.Errorf("cache: completeness unknown: %w", err)
 		}
 		if result := snapshot.CheckAttestation(t.RawJSON, t.Verification); result.State != completeness.Verified {
+			if v := t.Verification; result.State == completeness.Incomplete && (v.Executors != nil || v.ExecutorCheck != nil) {
+				return false, completeness.ErrExecutorsChanged
+			}
 			return false, fmt.Errorf("cache: completeness %s: %s", result.State, result.Reason)
 		}
 		verified, verifiedSource = true, sourcePath
@@ -500,7 +503,11 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 			if reader == nil {
 				reader = map[string]json.RawMessage{}
 			}
-			reader["completeness"], err = json.Marshal(t.Verification)
+			var saved *completeness.Attestation
+			if json.Unmarshal(reader["completeness"], &saved) != nil {
+				saved = nil
+			}
+			reader["completeness"], err = json.Marshal(t.Verification.KeepExecutors(saved))
 			if err != nil {
 				return false, err
 			}
@@ -556,6 +563,9 @@ func replaceVerified(dst sidecarTarget, t *daemon.Trajectory, verifiedAt time.Ti
 			return false, err
 		}
 		return true, nil
+	}
+	if t.Verification != nil && t.Verification.Executors != nil {
+		checkLive = t.SnapshotRecheck
 	}
 	_, rewrote, err := dst.writeAtomicChecked(data, verifiedAt, dst.chtimes, checkLive)
 	if err != nil {

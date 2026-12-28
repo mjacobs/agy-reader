@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/mjacobs/agy-reader/internal/session"
 )
 
 // PowerShell passes -- to native programs but consumes it for shell functions.
@@ -117,5 +119,18 @@ func checkShowArgs(t *testing.T, line, store, id string) {
 	want := []string{"agy-reader", "show", "--around", "1", "--root", store, "--", id}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("got %q, %v; want %q", got, err, want)
+	}
+}
+
+// The command that checks executor metadata is built outside this package, and is
+// quoted for the same shell as the show commands.
+func TestCheckCommandInShell(t *testing.T) {
+	for _, store := range []string{"/fixture/store", "store's $backup", `C:\Jo's "store" [1]`} {
+		line := session.CheckCommand(store, "it's $1")
+		got, err := parseCommand(t, line)
+		want := []string{"agy-reader", "--root", store, "--sync", "it's $1"}
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s: got %q, %v; want %q", line, got, err, want)
+		}
 	}
 }

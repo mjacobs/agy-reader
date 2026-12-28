@@ -310,14 +310,33 @@ func (c *Client) call(ctx context.Context, method string, body, out any) error {
 	return nil
 }
 
-func (c *Client) request(ctx context.Context, method, media string, payload []byte, limit int) ([]byte, error) {
-	endpoint, err := url.JoinPath(c.BaseURL, rpcPathPrefix+method)
+func (c *Client) request(ctx context.Context, method, media string, payload []byte, limit int) (respBody []byte, err error) {
+	err = c.stream(ctx, method, media, payload, limit, func(body io.Reader) error {
+		var readErr error
+		respBody, readErr = io.ReadAll(io.LimitReader(body, int64(limit)+1))
+		if readErr != nil {
+			return fmt.Errorf("read response: %w", readErr)
+		}
+		if len(respBody) > limit {
+			return fmt.Errorf("%w: %s response exceeds size limit", ErrRecovery, method)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
+	return respBody, nil
+}
+
+// stream hands a successful response body to read. limit bounds an error body.
+func (c *Client) stream(ctx context.Context, method, media string, payload []byte, limit int, read func(io.Reader) error) error {
+	endpoint, err := url.JoinPath(c.BaseURL, rpcPathPrefix+method)
+	if err != nil {
+		return err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return nil, fmt.Errorf("new request: %w", err)
+		return fmt.Errorf("new request: %w", err)
 	}
 	req.Header.Set("Content-Type", media)
 	if c.CSRFToken != "" {
@@ -330,19 +349,19 @@ func (c *Client) request(ctx context.Context, method, media string, payload []by
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("call %s: %w (is `agy` running?)", method, err)
+		return fmt.Errorf("call %s: %w (is `agy` running?)", method, err)
 	}
 	defer resp.Body.Close()
 
-	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if resp.StatusCode >= 300 {
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 		// The status line is the answer, so it is reported even when the body
 		// that follows is cut short.
 		statusErr := &StatusError{Method: method, StatusCode: resp.StatusCode}
 		if statusErr.authentication() {
 			// Don't echo an authentication response body: it could contain a
 			// credential supplied by the caller.
-			return nil, statusErr
+			return statusErr
 		}
 		statusErr.Message = string(respBody)
 		var errEnv struct {
@@ -353,13 +372,7 @@ func (c *Client) request(ctx context.Context, method, media string, payload []by
 		} else if json.Unmarshal(respBody, &errEnv) == nil && errEnv.Message != "" {
 			statusErr.Message = errEnv.Message
 		}
-		return nil, statusErr
+		return statusErr
 	}
-	if readErr != nil {
-		return nil, fmt.Errorf("read response: %w", readErr)
-	}
-	if len(respBody) > limit {
-		return nil, fmt.Errorf("%w: %s response exceeds size limit", ErrRecovery, method)
-	}
-	return respBody, nil
+	return read(resp.Body)
 }
