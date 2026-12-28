@@ -569,6 +569,54 @@ func TestShowLatestJudgesAWorkerByTheIDInside(t *testing.T) {
 	}
 }
 
+// After a restore the session file can hold another conversation than the copy
+// beside it. The session file opens, so latest and the list go by that.
+func TestShowLatestJudgesTheFileThatOpens(t *testing.T) {
+	parent := []byte(`{"cascadeId":"` + exHealth + `","steps":[
+		{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"parent prompt"}},
+		{"type":"CORTEX_STEP_TYPE_INVOKE_SUBAGENT","invokeSubagent":{"results":[{"conversationId":"` + exChild + `"}]}}]}`)
+	for name, tc := range map[string]struct {
+		copyHolds, databaseHolds string
+		copyDay                  int
+		damaged                  bool // the database
+		row, latest              string
+	}{
+		"the user's beside a worker's copy":        {exChild, exPricing, 2, false, "original database prompt", "database prompt"},
+		"the same, with a copy that looks newer":   {exChild, exPricing, 4, false, "original database prompt", "database prompt"},
+		"a worker's beside the user's copy":        {exPricing, exChild, 2, false, "original [subagent] database prompt", "parent prompt"},
+		"a database that cannot be read, a copy":   {exPricing, exPricing, 2, true, "older copy copy prompt", "copy prompt"},
+		"a database that cannot be read, a worker": {exChild, exPricing, 2, true, "older copy [subagent] copy prompt", "parent prompt"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, dir := showStore(t)
+			saveAt(t, filepath.Join(dir, exHealth+".trajectory.json"), parent, 1)
+			saveAt(t, filepath.Join(dir, exPricing+".trajectory.json"), exportSession(tc.copyHolds, "shop-api", "copy prompt", ""), tc.copyDay)
+			database := filepath.Join(dir, exPricing+".db")
+			saveDatabase(t, database, exportSession(tc.databaseHolds, "shop-api", "database prompt", ""), 3)
+			if tc.damaged {
+				saveAt(t, database, []byte("not a database"), 3)
+			}
+			list, msg, err := show("--root", root, "--list")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row := rowOf(list, exPricing); !strings.HasSuffix(row, " cli "+tc.row) {
+				t.Errorf("row = %q, want %q", row, tc.row)
+			}
+			if !tc.damaged {
+				contains(t, "message", msg, exPricing+".trajectory.json holds another conversation")
+			}
+			for _, command := range []string{"show", "brief"} {
+				var out, msg bytes.Buffer
+				if err := Run([]string{command, "--root", root, "latest"}, &out, &msg); err != nil {
+					t.Fatal(err)
+				}
+				contains(t, command, out.String(), tc.latest)
+			}
+		})
+	}
+}
+
 // When the saved data does not tell, latest names the conversation and stops.
 func TestShowLatestAsksWhenItCannotTell(t *testing.T) {
 	for name, data := range map[string]string{

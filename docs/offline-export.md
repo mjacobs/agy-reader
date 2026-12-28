@@ -109,7 +109,7 @@ than `agy-reader --list`. The source states are:
 
 | State | Meaning |
 | --- | --- |
-| `original` | the session file, with no saved copy or an unreadable one |
+| `original` | the session file, with no saved copy, an unreadable one or one that holds another conversation |
 | `original+copy` | both, and the copy is as new as the session file |
 | `copy only` | the session file is gone |
 | `older copy` | the session file changed after the copy was saved, or cannot be opened; the row comes from the copy |

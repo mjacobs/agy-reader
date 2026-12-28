@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mjacobs/agy-reader/internal/completeness"
+	"github.com/mjacobs/agy-reader/internal/discovery"
 )
 
 // Source states of a conversation: which of its files a listing found and used.
@@ -38,7 +39,8 @@ type Conversation struct {
 	Unsure   bool   // it may be a subagent's, but its saved data does not tell
 	Problem  string // a file that could not be read, even if another could
 
-	entry entry
+	entry  entry
+	inside string // the id it records
 }
 
 // Redact hides what looks like a secret in text.
@@ -101,16 +103,23 @@ func (e entry) state(from string) string {
 // every conversation to learn that of each.
 func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 	named := make([][]string, len(found))
-	// inside is the id each one records, or its file name if it records none.
-	inside := make([]string, len(found))
 	err := forEach(ctx, len(found), func(i int) {
 		c := &found[i]
 		if c.entry.closed != nil {
 			return // Find said all there is to say
 		}
 		e, sum := c.entry, s.summarize(ctx, c.entry)
+		named[i] = sum.others()
+		unused := "could not be read"
+		if sum.err == nil && e.holdsAnother(sum) {
+			// The session file is what opens, unless it cannot be read.
+			if opens := s.summarize(ctx, e.original()); opens.err == nil {
+				sum, unused = opens, "holds another conversation"
+				named[i] = append(named[i], sum.others()...)
+			}
+		}
 		c.Title, c.Active, c.Subagent, c.Unsure = sum.summary.Title, sum.latest, sum.subagent, sum.unsure
-		named[i], inside[i] = sum.named, strings.ToLower(cmp.Or(sum.recorded, c.ID))
+		c.inside = strings.ToLower(sum.recorded)
 		if sum.err != nil {
 			c.State = StateUnreadable
 			c.Problem = redactText(sum.err.Error())
@@ -118,24 +127,39 @@ func (s *Store) Describe(ctx context.Context, found []Conversation) error {
 		}
 		c.State = e.state(sum.summary.Source)
 		if c.State == StateOriginal && e.sidecar != "" {
-			c.Problem = "the saved copy " + filepath.Base(e.sidecar) + " could not be read; the session file was read instead"
+			c.Problem = "the saved copy " + filepath.Base(e.sidecar) + " " + unused + "; the session file was read instead"
 		}
 	})
 	started := map[string]bool{}
-	for i, ids := range named {
+	for _, ids := range named {
 		for _, id := range ids {
-			if id != inside[i] { // naming itself says nothing
-				started[id] = true
-			}
+			started[id] = true
 		}
 	}
 	for i := range found {
-		if c := &found[i]; started[inside[i]] {
+		if c := &found[i]; started[c.inside] {
 			c.Subagent, c.Unsure = true, false
 		}
 	}
 	slices.SortStableFunc(found, func(a, b Conversation) int { return b.Active.Compare(a.Active) })
 	return err
+}
+
+// original is e without its saved copies.
+func (e entry) original() entry {
+	e.sidecar, e.older, e.sidecarStamp = "", "", fileStamp{}
+	return e
+}
+
+// holdsAnother reports whether sum, read from e's saved copy, describes another
+// conversation than the session file beside it, as after a restore. A file that
+// does not give its id at a glance is taken to hold the one it is named for.
+func (e entry) holdsAnother(sum cachedSummary) bool {
+	if e.source == "" || e.blocked || sum.summary.Source == "offline" {
+		return false
+	}
+	id, _ := discovery.ReadSQLiteCascadeID(e.source)
+	return !strings.EqualFold(cmp.Or(id, e.id), sum.recorded)
 }
 
 // SessionSaysSubagent reports whether the session file of a conversation that
