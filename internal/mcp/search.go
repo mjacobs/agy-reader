@@ -161,22 +161,24 @@ func containsAll(text string, terms []string) bool {
 }
 
 var (
-	// An attachment's line in a rendered step, with the link's label apart.
-	attachmentLineRe = regexp.MustCompile(`(?m)^(- \*\*(?:Stored Media|Source File):\*\* \[)(.*)(\]\([^()\s]*\))$`)
-	// What the renderer writes in a label for a character of the name.
+	// The line of an attachment, or of a file that was viewed or edited, in a
+	// rendered step, with the link's label apart. Viewed lines can follow the link.
+	fileLineRe = regexp.MustCompile(`(?m)^((?:- \*\*(?:Stored Media|Source File)|(?:- )?\*\*File):\*\* \[)(.*)(\]\([^()\s]*\)(?: \((?:Lines \d+-\d+|From line \d+)\))?)$`)
+	// What the renderer writes in a label for a character of the name. In the label
+	// of a file, a reference such as &lt; is part of the name and is itself escaped.
 	labelEscapeRe = regexp.MustCompile(`\\[[:punct:]]|&#91;|&#93;|&lt;|&gt;`)
 	labelEntities = map[string]string{"&#91;": "[", "&#93;": "]", "&lt;": "<", "&gt;": ">"}
 )
 
-// shownNames writes the file names of attachment links as a Markdown reader
-// shows them, so that a search for a name finds it: the renderer escapes the
-// underscore in draft_v2.pdf, for one. Only the text to search changes.
+// shownNames writes the names in links to files and attachments as a Markdown
+// reader shows them, so that a search for a name finds it: the renderer escapes
+// the underscore in draft_v2.pdf, for one. Only the text to search changes.
 func shownNames(text string) string {
 	if !strings.Contains(text, ":** [") {
 		return text // no link line, so spare the pattern
 	}
-	return attachmentLineRe.ReplaceAllStringFunc(text, func(line string) string {
-		m := attachmentLineRe.FindStringSubmatch(line)
+	return fileLineRe.ReplaceAllStringFunc(text, func(line string) string {
+		m := fileLineRe.FindStringSubmatch(line)
 		return m[1] + labelEscapeRe.ReplaceAllStringFunc(m[2], func(written string) string {
 			if written[0] == '\\' {
 				return written[1:]

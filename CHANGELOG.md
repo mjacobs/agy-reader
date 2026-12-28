@@ -112,6 +112,21 @@
   percent escapes. `get_session` showed a token in an attachment's address when,
   for example, its underscore was written as `%5F`, and the link's label showed
   the token decoded. Links to ordinary encoded names are unchanged.
+- `agy-reader search` and MCP `search_sessions` find a viewed or edited file by the
+  name that its step shows, also when that name has an underscore together with a
+  space, parenthesis or asterisk, such as `my_notes (old).md`.
+- `show`, `search`, `brief`, `history` and the MCP server hide a token after
+  `Bearer+` in a web address, where the plus sign stands for a space. They also
+  withhold the contents of a secrets file whose path has percent escapes, such as
+  `%2Eenv`.
+- Those commands and the MCP server show and find an attachment by its file name
+  when another part of its address holds a secret. `final%20report.pdf` in a
+  folder named after a token was shown with its escape, and a search for "final
+  report.pdf" missed it.
+- Those commands and the MCP server hide the whole value after a secret name that
+  is written with percent escapes. In `api%5Fkey=one%2Ctwo` the part after the
+  encoded comma was shown, and so was a whole value that starts with an encoded
+  dollar sign.
 - Sync a conversation where agy refused a board read with
   `unknown tool: "read_board"`, although later reads worked. That one step blocked
   the whole conversation. See

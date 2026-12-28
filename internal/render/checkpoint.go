@@ -99,8 +99,8 @@ func checkpointMediaReference(uri, displayName string, escaped bool) string {
 	if strings.IndexFunc(uri, unicode.IsControl) >= 0 {
 		return inlineCode(uri)
 	}
-	if len(uri) >= len("file://") && strings.EqualFold(uri[:len("file://")], "file://") {
-		path := fileURLPath(driveURLPath(uri[len("file://"):]), displayName, escaped)
+	if rest, ok := cutFileScheme(uri); ok {
+		path := fileURLPath(rest, displayName, escaped)
 		return checkpointLink(uri, path, filePathLinkTarget(path, true))
 	}
 	var u *url.URL
@@ -130,6 +130,51 @@ func checkpointMediaReference(uri, displayName string, escaped bool) string {
 	// A plain "&" stays: in a web address it separates query parameters.
 	target = entityRef.ReplaceAllString(target, "&amp;$1")
 	return checkpointLink(uri, u.Path, target)
+}
+
+// cutFileScheme returns the text after "file://". A drive path comes back with
+// forward slashes, so that a location and its masked copy are read alike.
+func cutFileScheme(uri string) (rest string, ok bool) {
+	const scheme = "file://"
+	if len(uri) < len(scheme) || !strings.EqualFold(uri[:len(scheme)], scheme) {
+		return uri, false
+	}
+	return driveURLPath(uri[len(scheme):]), true
+}
+
+// MaskMediaLocations writes masked, a copy of m in which parts of the values
+// are replaced by a marker such as [HIDDEN], so that what is left of its
+// locations is shown as it would be in m. The brackets of a marker would
+// otherwise turn a percent-escaped path into a plain one, and a web address with
+// a user name into one that does not parse. Both show their file name with its
+// escapes. The marker is escaped where the location is read as escaped.
+func MaskMediaLocations(m, masked daemon.Media) daemon.Media {
+	masked.URI = maskedLocation(m.URI, masked.URI, m.DisplayName, m.URI == m.SourceURI)
+	masked.SourceURI = maskedLocation(m.SourceURI, masked.SourceURI, m.DisplayName, true)
+	return masked
+}
+
+func maskedLocation(uri, masked, displayName string, escaped bool) string {
+	if uri == masked {
+		return masked
+	}
+	marked := strings.NewReplacer("[", "%5B", "]", "%5D", "\"", "%22").Replace(masked)
+	if rest, ok := cutFileScheme(uri); ok {
+		if fileURLPath(rest, displayName, escaped) != rest {
+			return marked // read as escaped, so it had no brackets of its own
+		}
+		return masked
+	}
+	if _, err := url.Parse(uri); err != nil {
+		return masked
+	}
+	if _, err := url.Parse(masked); err == nil {
+		return masked
+	}
+	if _, err := url.Parse(marked); err != nil {
+		return masked
+	}
+	return marked
 }
 
 // fileURLPath returns the path that rest, the text after "file://", names.

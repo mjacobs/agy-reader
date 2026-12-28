@@ -7,6 +7,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/mjacobs/agy-reader/internal/daemon"
+	"github.com/mjacobs/agy-reader/internal/render"
 )
 
 // Redaction errs toward hiding too much. Transcripts hold command output and
@@ -100,6 +103,12 @@ var (
 	// Digest, AWS and similar schemes: a list of name=value after the scheme.
 	authParamsRe = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\\?["']?\s*[:=]\s*\\?["']?)(?:[a-z][a-z0-9\-]*[ \t]+)?` + authParam + `(?:[ \t]*,?[ \t]*` + authParam + `)*`)
 	bearerRe     = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9_\-.~+/]{12,}=*`)
+	// The query of a web address writes the space as "+". This runs last, and
+	// beforeName applies: a token can hold "+" too, so it can seem to go on up to
+	// the name of the next secret.
+	bearerPlusRe = regexp.MustCompile(`(?i)\b(bearer\+\s*)[A-Za-z0-9_\-.~+/]{12,}=*`)
+	// A name whose value follows. Group 1 is one that only counts right before it.
+	lastNameRe = regexp.MustCompile(`[^A-Za-z0-9_]?(?:(?i:` + sensitiveWord + `|authorization)\\?["'` + "`" + `]?\s*[:=]\s*|\b([A-Z_][A-Z0-9_]+=))$`)
 
 	// scheme://user:password@host, and a bare token in the user position.
 	urlPasswordRe = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@"'<>]*:)[^\s/@"'<>]+@`)
@@ -263,10 +272,9 @@ func notOpaque(v string) bool {
 // group 2, the value.
 func valueEdits(re *regexp.Regexp, s string, keep func(string) bool) []edit {
 	var edits []edit
-	for _, at := range re.FindAllStringIndex(s, -1) {
-		g := re.FindStringSubmatch(s[at[0]:at[1]])
-		if g != nil && !keep(g[2]) {
-			edits = append(edits, edit{at[0] + len(g[1]), at[1], redacted})
+	for _, at := range re.FindAllStringSubmatchIndex(s, -1) {
+		if !keep(s[at[4]:at[5]]) {
+			edits = append(edits, edit{at[3], at[1], redacted})
 		}
 	}
 	return edits
@@ -508,6 +516,36 @@ func (p *passage) applyPatterns(groups int) {
 		p.hideValues(curlUserRe, notSecret)
 		p.hideValues(sshpassRe, notSecret)
 	}
+	if groups&groupHeader != 0 {
+		var edits []edit
+		for _, at := range bearerPlusRe.FindAllStringSubmatchIndex(p.text, -1) {
+			if to := beforeName(p.text, at[3], at[1]); to > at[3] {
+				edits = append(edits, edit{at[3], to, redacted})
+			}
+		}
+		p.apply(edits)
+	}
+}
+
+// beforeName returns the end of the value text[from:to] without the name of
+// another secret that it runs into, as in one/api_key=two. The name must stay:
+// masked text is masked again once it is rendered, and that can hide more of
+// what follows the name.
+func beforeName(text string, from, to int) int {
+	end := to
+	if sign := strings.TrimLeft(text[to:], " \t\r\n"); sign != "" && (sign[0] == ':' || sign[0] == '=') {
+		end = len(text) - len(sign) + 1
+	}
+	if end == len(text) {
+		return to
+	}
+	from = max(from, end-100) // more than any name, so that a long value costs no more
+	name := lastNameRe.FindStringSubmatchIndex(text[from:end])
+	// "=" can also be padding at the end of a token.
+	if name == nil || name[2] >= 0 && strings.IndexByte(" \t\r\n&#,;)%<>", text[end]) >= 0 {
+		return to
+	}
+	return from + name[0]
 }
 
 // notEnvValue keeps only references and empty or already hidden values. Unlike
@@ -918,11 +956,20 @@ func revealingCommand(command string) bool {
 	if slices.ContainsFunc(commands, envPrints) || slices.ContainsFunc(commands, shellPrints) || slices.ContainsFunc(commands, psPrints) || envDumpRe.MatchString(command) || envScriptRe.MatchString(command) || secretCommandRe.MatchString(command) {
 		return true
 	}
-	// JavaScript's process.env is spelled like a dotenv file.
-	if isSecretPath(strings.NewReplacer("process.env", "", "meta.env", "").Replace(command)) {
-		return true
-	}
-	return printsInherited(command)
+	return inAnyForm(command, namesSecretFile) || printsInherited(command)
+}
+
+// namesSecretFile reports a command that names a secrets file. JavaScript's
+// process.env is spelled like a dotenv file.
+func namesSecretFile(command string) bool {
+	return isSecretPath(strings.NewReplacer("process.env", "", "meta.env", "").Replace(command))
+}
+
+// inAnyForm reports text that matches as written or once its percent escapes are
+// decoded: file:///w/%2Eenv is a dotenv file to whoever opens it.
+func inAnyForm(text string, matches func(string) bool) bool {
+	return matches(text) || hasEscape(text) &&
+		slices.ContainsFunc(decodings(text), func(p passage) bool { return matches(p.text) })
 }
 
 // A revealing step hides every string except the fields that say what it did.
@@ -1136,7 +1183,7 @@ func revealingField(key string, v any) bool {
 		for name, child := range t {
 			if k == "workspaceuristorelativepaths" {
 				// A secrets path can span both the workspace and the file.
-				if rel, ok := child.(string); ok && isSecretPath(filepath.Join(name, rel)) {
+				if rel, ok := child.(string); ok && inAnyForm(filepath.Join(name, rel), isSecretPath) {
 					return true
 				}
 			}
@@ -1169,7 +1216,7 @@ func revealingField(key string, v any) bool {
 		case isCommand:
 			return revealingCommand(t)
 		case strings.Contains(k, "path"), strings.Contains(k, "file"), strings.Contains(k, "uri"), strings.Contains(k, "directory"):
-			return isSecretPath(t)
+			return inAnyForm(t, isSecretPath)
 		}
 	}
 	return false
@@ -1194,18 +1241,19 @@ func redactValue(v any, hide bool) any {
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for key, child := range t {
+			list, isList := child.([]any)
 			switch {
 			case strings.EqualFold(key, "workspaceUrisToRelativePaths"):
 				// Like absoluteUri, these paths name the action itself.
 				out[key] = redactPaths(child)
-			case envKeyRe.MatchString(key):
-				out[redactText(key)] = blank(child, redacted)
-			case sensitiveNameRe.MatchString(key) && !isScalarFlag(child):
+			case namesSecretValue(key, child):
 				out[redactText(key)] = blank(child, redacted)
 			case hide && withheldKeys[strings.ToLower(key)]:
 				out[redactText(key)] = blank(child, withheld)
 			case strings.EqualFold(key, "argumentsJson"):
 				out[key] = redactArguments(child, hide)
+			case key == "media" && isList: // text under this name is no attachment
+				out[key] = redactMedia(list, hide)
 			default:
 				if text, ok := child.(string); ok && hide && text != "" && !namesAction(key) {
 					out[redactText(key)] = withheld
@@ -1230,6 +1278,31 @@ func redactValue(v any, hide bool) any {
 	return v
 }
 
+// redactMedia redacts a list of attachments. A secret in one part of an address
+// must not change how the renderer reads the other parts, such as the file name.
+func redactMedia(media []any, hide bool) any {
+	clean := redactValue(media, hide)
+	after, _ := clean.([]any)
+	for i := range after {
+		item, _ := media[i].(map[string]any)
+		masked, _ := after[i].(map[string]any)
+		if masked == nil {
+			continue
+		}
+		text := func(m map[string]any, key string) string { s, _ := m[key].(string); return s }
+		located := func(m map[string]any) daemon.Media {
+			return daemon.Media{URI: text(m, "uri"), SourceURI: text(m, "sourceUri"), DisplayName: text(m, "displayName")}
+		}
+		shown := render.MaskMediaLocations(located(item), located(masked))
+		for key, location := range map[string]string{"uri": shown.URI, "sourceUri": shown.SourceURI} {
+			if text(masked, key) != "" {
+				masked[key] = location
+			}
+		}
+	}
+	return clean
+}
+
 // redactArguments redacts a tool call's arguments, which are JSON in a string.
 func redactArguments(v any, hide bool) any {
 	s, ok := v.(string)
@@ -1252,6 +1325,11 @@ func redactArguments(v any, hide bool) any {
 	return strings.TrimSuffix(b.String(), "\n")
 }
 
+// namesSecretValue reports a field that holds environment variables or a secret.
+func namesSecretValue(key string, v any) bool {
+	return envKeyRe.MatchString(key) || sensitiveNameRe.MatchString(key) && !isScalarFlag(v)
+}
+
 // isScalarFlag keeps counters and switches such as "maxToken": 4096.
 func isScalarFlag(v any) bool {
 	switch v.(type) {
@@ -1271,7 +1349,11 @@ func blank(v any, marker string) any {
 		}
 		out := make(map[string]any, len(t))
 		for key, child := range t {
-			out[redactText(key)] = blank(child, marker)
+			under := marker
+			if namesSecretValue(key, child) {
+				under = redacted
+			}
+			out[redactText(key)] = blank(child, under)
 		}
 		return out
 	case []any:
