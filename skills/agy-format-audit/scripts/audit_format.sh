@@ -176,7 +176,7 @@ else
 
     MISSING=()
     for t in "${EXPECTED_TABLES[@]}"; do
-        if ! echo "$TABLES" | grep -Fq "$t"; then
+        if ! grep -Fxq "$t" <<< "$TABLES"; then
             MISSING+=("$t")
         fi
     done
