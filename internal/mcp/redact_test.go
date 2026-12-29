@@ -48,7 +48,10 @@ func TestPatternGroupsMissNothing(t *testing.T) {
 		p := passage{text: want}
 		p.apply(envObjects(p.text))
 		p.apply(variableDefaults(p.text))
+		p.apply(tableColumns(p.text))
+		p.apply(plistSecrets(p.text))
 		p.text = redactLines(p.text)
+		p.apply(literalSecrets(p.text))
 		p.applyPatterns(allGroups)
 		want = p.text
 		if got := redactText(text); got != want {
