@@ -141,9 +141,17 @@ func (d *LargeDaemon) Asked() []int {
 // Serve starts the daemon and returns its URL.
 func (d *LargeDaemon) Serve(t testing.TB) string {
 	t.Helper()
+	srv := httptest.NewServer(d.Handler(t))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// Handler serves the same RPCs in memory or over HTTP.
+func (d *LargeDaemon) Handler(t testing.TB) http.Handler {
+	t.Helper()
 	header := Binary(t, Message(t, "gemini_coder.Trajectory", []byte(`{"cascadeId":"`+LargeID+`","metadata":{}}`)).ProtoReflect())
 	envelope := protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), header)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		var req struct {
@@ -187,9 +195,7 @@ func (d *LargeDaemon) Serve(t testing.TB) string {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
-	t.Cleanup(srv.Close)
-	return srv.URL
+	})
 }
 
 func (d *LargeDaemon) page(w http.ResponseWriter, offset int) {

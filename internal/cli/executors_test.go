@@ -2,8 +2,12 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -211,6 +215,47 @@ func TestSweepComparisonOutOfTime(t *testing.T) {
 		t.Fatalf("%v, manifest %+v\n%s", err, m, out)
 	}
 	assertOutputStrings(t, out, []string{completeness.TranscriptReason + " (not checked: the comparison ran out of time)\n"}, nil)
+}
+
+type sweepRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f sweepRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSweepSavesTranscriptAfterPageDeadline(t *testing.T) {
+	l := newLargeStore(t)
+	l.d.Stall = true
+	handler := l.d.Handler(t)
+	t.Setenv("ANTIGRAVITY_DAEMON_URL", "http://daemon.invalid")
+	t.Setenv("PATH", t.TempDir())
+
+	var pageErrors []error
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	http.DefaultTransport = sweepRoundTrip(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		err := r.Context().Err()
+		if filepath.Base(r.URL.Path) == "GetCascadeTrajectoryExecutorMetadatas" {
+			pageErrors = append(pageErrors, err)
+		}
+		if err != nil {
+			return nil, err
+		}
+		return w.Result(), nil
+	})
+
+	out, manifest, m, err := l.sweep(t, "--timeout", "1s")
+	if len(pageErrors) == 0 || !errors.Is(pageErrors[0], context.DeadlineExceeded) {
+		t.Fatalf("executor page errors = %v, want first page to reach its deadline", pageErrors)
+	}
+	if err != nil || !m.Complete || len(m.Sessions) != 1 || m.Sessions[0].ReaderSync != "transcript-only" {
+		t.Fatalf("%v, manifest %+v\n%s", err, m, out)
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(manifest), "corpus", testfixture.LargeID+".trajectory.json"))
+	if err != nil || !strings.Contains(string(data), "echo fixture") {
+		t.Fatalf("saved transcript missing fixture command: %v", err)
+	}
 }
 
 // A large conversation whose source also carries a field that agy does not send
