@@ -40,6 +40,19 @@ and contents are withheld for files such as `.env` and `id_ed25519`. Redaction r
 and before a search match counts, so a page break can't expose half a token and a search can't
 confirm a guess.
 
+A block of environment variables is hidden up to its closing bracket, whatever its values hold. It is
+known by its name (`env`, `environment`, `containerEnv`, `env_vars`), as an object or list in JSON or
+code, a block in YAML, a section in TOML or `ENV` in a Dockerfile. If the text is cut before the
+bracket, all that follows is hidden, up to the next file or part of a diff or of `grep` output. In
+`${NAME:-value}` the value is hidden for an upper-case or secret-sounding name; a small number, a switch
+or a plain folder such as `/tmp` stays. The numbers and file names that `grep`, `cat -n` and `bat` put
+before a line do not hide a block from this.
+
+Commands of secret stores, such as `kubectl get secret`, `terraform output` or `gcloud secrets versions
+access`, are recognized with options in any place. The list is in `internal/mcp/secretstores.go`.
+A file named just `token`, `password` or `api_key` counts as a secrets file when it is viewed or
+printed, but a folder or a source file such as `token.go` does not.
+
 Text with percent escapes is checked as written and as it reads decoded, since a link's label shows
 the decoded name: `%5F` in a token is an underscore, and `%255F` is one after two rounds. Only the
 part that holds the secret is replaced. The rest of an address keeps its spelling. The path of a
@@ -85,6 +98,10 @@ Limits:
   compose.yaml` does, or when only part of the file was read. Matches of agy's built-in file search
   are covered: every value from a settings file is hidden there, harmless ones too. A settings line
   quoted in another kind of file, such as Markdown or a script, is not.
+- A block of variables in YAML or TOML that is written as one JSON string, with `\n` for its line breaks,
+  is not recognized in plain output, and neither is a block whose names or line numbers are coloured, or one
+  behind numbers in other forms, such as `L5:` or `5)`. Except between colour codes, values of
+  upper-case or secret-sounding names are mostly hidden there all the same.
 - If `printenv X` runs in the background and a later step reports its output, that bare value
   is not recognized.
 - It hides some harmless text, such as `GOOS=linux`, and all the output of a command that

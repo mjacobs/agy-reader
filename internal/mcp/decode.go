@@ -227,7 +227,8 @@ func withBorders(p passage) (forms []passage) {
 			assigns = envLineRe.MatchString(strings.TrimSuffix(firstLine(rest), "\n"))
 		}
 		// The rest of proxy-authorization, the longest start with other signs, fits.
-		key := end > at[1] && groupsIn(p.text[at[1]:min(end+20, len(p.text))]) != 0
+		start := p.text[at[1]:min(end+20, len(p.text))]
+		key := end > at[1] && (groupsIn(start) != 0 || envNameRe.MatchString(start))
 		if keyed, listed = keyed || key, listed || assigns; key || assigns {
 			if lines == nil {
 				keys, lines = []byte(p.text), []byte(p.text)
