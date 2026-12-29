@@ -44,7 +44,7 @@ const authParam = `[a-z][a-z0-9_\-]*[ \t]*=[ \t]*(?:` + quotedRun + `|[^\s"',\\]
 
 // sensitiveWord ends the name of a setting that holds a secret. Plurals such
 // as "tokens" are left out: they count things.
-const sensitiveWord = `(?:password|passwd|passphrase|passcode|secret|token|jwt|api[_\-. ]?key|apikey|access[_\-. ]?key(?:[_\-. ]?id)?|secret[_\-. ]?key|private[_\-. ]?key|signing[_\-. ]?key|encryption[_\-. ]?key|master[_\-. ]?key|auth[_\-. ]?key|session[_\-. ]?key|skey|service[_\-. ]?key|credentials?|cookie|connection[_\-. ]?string)`
+const sensitiveWord = `(?:password|passwd|passphrase|passcode|secret|token|jwt|api[_\-. ]?key|apikey|access[_\-. ]?key(?:[_\-. ]?id)?|secret[_\-. ]?key|private[_\-. ]?key|signing[_\-. ]?key|encryption[_\-. ]?key|master[_\-. ]?key|auth[_\-. ]?key|session[_\-. ]?key|skey|service[_\-. ]?key|credentials?|cookie|connection[_\-. ]?string|pre[_\-. ]?shared[_\-. ]?key|secret_key_base|password[0-9])`
 
 // quotedOrBare matches a double-quoted, single-quoted or JSON-escaped quoted
 // value, or a bare run. An unterminated quote falls through to the bare run.
@@ -99,7 +99,7 @@ var (
 	// Cookie headers run to the end of the line or the quote around them. The
 	// whole value, or the part after an equals sign, may have quotes of its own.
 	cookieRe = regexp.MustCompile(`(?i)\b((?:set-)?cookie\s*:\s*)(?:` + quotedRun + `(?:` + cookiePart + `)*|(?:` + cookiePart + `)+)`)
-	authRe   = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\\?["']?\s*[:=]\s*\\?["']?)(?:(?:basic|bearer|token|digest|apikey|negotiate|ntlm)\s+|[a-z][a-z0-9\-]*[ \t]+)?[^\s"',\\]+`)
+	authRe   = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\\?["']?\s*[:=]\s*\\?["'` + "`" + `]?)(?:(?:basic|bearer|token|digest|apikey|negotiate|ntlm)\s+|[a-z][a-z0-9\-]*[ \t]+)?[^\s"',\\]+`)
 	// Digest, AWS and similar schemes: a list of name=value after the scheme.
 	authParamsRe = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\\?["']?\s*[:=]\s*\\?["']?)(?:[a-z][a-z0-9\-]*[ \t]+)?` + authParam + `(?:[ \t]*,?[ \t]*` + authParam + `)*`)
 	bearerRe     = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9_\-.~+/]{12,}=*`)
@@ -202,7 +202,7 @@ func maySetSecret(line string) bool {
 		return false
 	}
 	name := strings.TrimRight(line[:i], "\"' \t")
-	return name != "" && strings.IndexByte("dDeEgGlLnNsStTyY", name[len(name)-1]) >= 0 && sensitiveNameRe.MatchString(name[max(0, len(name)-24):])
+	return name != "" && strings.IndexByte("dDeEgGlLnNsStTyY0123456789", name[len(name)-1]) >= 0 && sensitiveNameRe.MatchString(name[max(0, len(name)-24):])
 }
 
 // exprRe matches the start of a call, an index expression or a generic type,
@@ -278,7 +278,11 @@ func valueEdits(re *regexp.Regexp, s string, keep func(string) bool) []edit {
 	var edits []edit
 	for _, at := range re.FindAllStringSubmatchIndex(s, -1) {
 		if !keep(s[at[4]:at[5]]) {
-			edits = append(edits, edit{at[3], at[1], redacted})
+			to := at[1]
+			if strings.HasSuffix(s[at[3]:to], "[REDACTED") && strings.HasPrefix(s[to:], "]") {
+				to++ // a value that is hidden in part ends with the whole marker
+			}
+			edits = append(edits, edit{at[3], to, redacted})
 		}
 	}
 	return edits
@@ -429,10 +433,13 @@ func (p *passage) redact(seen []piece) {
 	}
 	p.apply(envObjects(p.text))
 	p.apply(variableDefaults(p.text))
+	p.apply(tableColumns(p.text))
+	p.apply(plistSecrets(p.text))
 	// Sections go first: the other rules hide the bracket that opens a longer value.
 	p.apply(lineEdits(p.text, redactNumbered(p.text, hideEnvSections)))
 	p.apply(lineEdits(p.text, redactLines(p.text)))
 	p.apply(lineEdits(p.text, redactNumbered(p.text, hideLines)))
+	p.apply(literalSecrets(p.text)) // a line of a settings file has gone whole by now
 	s := p.text
 	var b strings.Builder
 	b.Grow(len(s))
@@ -506,13 +513,35 @@ func openEnded(chunk string) bool {
 	return strings.Count(chunk, `"`)%2 == 1 || strings.Count(chunk, "'")%2 == 1
 }
 
+// hideToName hides what re finds after its first group, but not the name of the next
+// value: something between them that ended the match before can be hidden by now.
+func (p *passage) hideToName(re *regexp.Regexp) {
+	var edits []edit
+	for _, at := range re.FindAllStringSubmatchIndex(p.text, -1) {
+		to := beforeName(p.text, at[3], at[1])
+		if to == at[1] && to-at[3] > len(redacted) && strings.Contains(p.text[at[3]:to], redacted) {
+			// The same for an option such as -p, but then its value goes, too.
+			start := strings.LastIndexByte(p.text[:at[2]], '\n') + 1
+			if l, ok := literalAt(p.text, to); ok && strings.Count(p.text[start:at[3]], string(l.quote))%2 == 0 && !isKey(p.text, l) {
+				to = l.to
+			}
+		}
+		if to > at[3] && !allHiddenRe.MatchString(p.text[at[3]:to]) {
+			edits = append(edits, edit{at[3], to, redacted})
+		}
+	}
+	p.apply(union(edits))
+}
+
+var allHiddenRe = regexp.MustCompile(`^\[REDACTED\](?:[ \-]*[A-Za-z0-9_\-]+=\[REDACTED\])*$`)
+
 func (p *passage) applyPatterns(groups int) {
 	if groups&groupToken != 0 {
 		p.hide(tokenRe, redacted, 0)
 		p.hideValues(opaqueRe, notOpaque)
 	}
 	if groups&groupHeader != 0 {
-		p.hide(cookieRe, redacted, 0)
+		p.hideToName(cookieRe)
 		p.hide(authParamsRe, redacted, 0)
 		p.hide(authRe, redacted, 0)
 		p.hide(bearerRe, redacted, 0)
@@ -523,7 +552,7 @@ func (p *passage) applyPatterns(groups int) {
 		p.hide(urlQueryRe, redacted, 0)
 	}
 	if groups&groupEnvAssign != 0 {
-		p.hide(envItemRe, redacted, 0)
+		p.hideToName(envItemRe)
 		p.hideValues(envAssignRe, notEnvValue)
 	}
 	if groups&groupName != 0 {
@@ -545,6 +574,7 @@ func (p *passage) applyPatterns(groups int) {
 		}
 		p.apply(edits)
 	}
+	p.apply(bareSettings(p.text))
 }
 
 // paddedTokens finds the tokens after "Bearer+" that end in "=" and that the
@@ -1054,7 +1084,7 @@ func revealingCommand(command string) bool {
 	if slices.ContainsFunc(commands, envPrints) || slices.ContainsFunc(commands, shellPrints) || slices.ContainsFunc(commands, psPrints) || slices.ContainsFunc(commands, storePrints) || slices.ContainsFunc(commands, readsBareSecret) || readsBareSecretFile(command) || envDumpRe.MatchString(command) || envScriptRe.MatchString(command) || secretCommandRe.MatchString(command) {
 		return true
 	}
-	return inAnyForm(command, namesSecretFile) || printsInherited(command)
+	return inAnyForm(command, namesSecretFile) || printsInherited(command) || printsEnvironment(command, commands)
 }
 
 // namesSecretFile reports a command that names a secrets file. JavaScript's

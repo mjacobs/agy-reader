@@ -48,6 +48,18 @@ bracket, all that follows is hidden, up to the next file or part of a diff or of
 or a plain folder such as `/tmp` stays. The numbers and file names that `grep`, `cat -n` and `bat` put
 before a line do not hide a block from this.
 
+In code, the literal that belongs to a secret-sounding name is hidden also when a type, a call or an
+operator stands between them, as in `API_KEY: str = "x"`, `getenv("DB_PASSWORD", "x")` or
+`password == "x"`. The same goes for XML, property lists, SQL passwords and user names with a password
+in front of `@tcp(`. In Markdown, the value after a bold label, in the next cell of a table or below a
+heading such as `Password` is hidden. Types, short words such as `required`, numbers and names of
+settings stay. A value that PowerShell, `setx` or fish puts in the environment is hidden whatever its
+name, as with `export`.
+
+Commands that print the environment are recognized in PowerShell and `cmd` too, such as `gci env:`,
+`$env:NAME` or `echo %NAME%`, and in programs such as `awk`, `jq`, `lua` or `systemctl show`. Paths such
+as `$env:TEMP` do not count unless they are all that is printed.
+
 Commands of secret stores, such as `kubectl get secret`, `terraform output` or `gcloud secrets versions
 access`, are recognized with options in any place. The list is in `internal/mcp/secretstores.go`.
 A file named just `token`, `password` or `api_key` counts as a secrets file when it is viewed or
@@ -91,6 +103,8 @@ Limits:
   script with a `case` or a function. On 8,441 real tool calls this hid 13 more outputs than
   guessing did. A variable printed some other way, such as by a program the command runs, can still
   show. `NAME=value` lines are hidden either way.
+- A secret in a plain sentence, such as "the password is x", gets through unless it stands in quotes or
+  backticks. So does one in a table cell that holds other words as well.
 - An unquoted secret of several words is hidden in full only when its name starts the line, as in
   YAML. In the middle of a line, only its first word is.
 - A line from an `environment:` block is recognized by the block's heading. Without the heading, a

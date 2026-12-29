@@ -82,7 +82,9 @@
   blocks of environment variables in JSON, YAML, TOML, code and Dockerfiles, defaults
   such as `${NAME:-value}`, blocks behind `grep -A` or `bat` line numbers, the output
   of more secret stores, with options in any place, and the contents of more secrets
-  files. See [Redaction](NOTES-mcp.md#redaction).
+  files. They also hide passwords in typed code, calls and comparisons, in Markdown
+  labels and tables, and in XML and SQL, and the output of PowerShell, `cmd` and other
+  commands that print the environment. See [Redaction](NOTES-mcp.md#redaction).
 - `agy-reader doctor` no longer fails for a healthy desktop IDE store because a
   separately installed `agy` is another version than the one recorded. It still
   shows the difference as a warning, and a CLI store still fails. See
