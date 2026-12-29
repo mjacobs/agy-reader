@@ -462,3 +462,65 @@ shows the daemon is reachable; it does not clear a rejected credential.
   of date (agy-reader#n9g8). It is kept because every attempt to fetch the slow
   conversation earlier made watch time out early in other cases
   (agy-reader#wkdd).
+
+## Rare failures and how to recover
+
+These five are accepted limits. Each needs unusual timing, and each has so far
+only been reproduced or worked out in constructed cases.
+
+Four of them make watch report a rejected credential that in fact works. They all
+also need a second conversation that the daemon refuses with HTTP 401 or 403.
+The log says `authentication failed; sync blocked`, and with
+`--watch-idle-timeout` set watch can then call the store idle (`daemon rejected
+authentication for ~...; root is idle`) and, once every store is idle, exit.
+
+Once the daemon is answering normally again, starting watch again helps if the
+refused conversation is gone or the daemon now serves it, or if another
+conversation needs saving and the daemon serves it. If the refused conversation
+is all that watch has to fetch, the new watch reports the same and exits again
+(see [Known limits](#known-limits)). In that case run it without
+`--watch-idle-timeout`. It then keeps running and logging the message, and the
+message clears once it saves a conversation.
+
+- **The conversation listing fails briefly.** Saved transcripts are up to date
+  but take more than five seconds to check, an error reply mentions a refused
+  connection, and the listing that watch requests to check the daemon fails too.
+  If later polls get no conversation from the daemon, the rejection stays after
+  it has recovered, even once the refused conversation is gone.
+- **A standalone session answers for the shared server.** This needs an unpinned
+  watch with a shared CLI server and a standalone session, and a saved
+  transcript that is up to date but slow to check. The shared server's error
+  reply for it mentions a refused connection, and the standalone session then
+  serves it. Watch asks the shared server for its listing only when a fetch ends
+  in such an error. If none does, watch does not ask, and nothing shows that the
+  credential works.
+- **Copying a conversation for the test-pair verifier is slow.** The copy can
+  take several seconds, and watch asks about the next conversation only after it.
+  If the daemon could serve that one only for a short time, watch misses it in
+  that poll. A conversation that still needs saving is asked for again on later
+  polls. One whose saved transcript is up to date may not be, and then the
+  message stays until watch saves a conversation, for example after one changes.
+  Starting watch again does not clear it while the refused conversation is all
+  there is to fetch. The [test-pair helper](test-pair.md) never combines the
+  verifier with an idle timeout, so with the helper watch does not exit.
+- **A forward proxy limits how many requests run at once.** Watch can ask about
+  several conversations at the same time when the daemon has been serving early
+  copies of them. If one slow request takes the proxy's only free slot, the
+  proxy refuses the request that would have shown the credential works. Allow
+  more simultaneous requests in the proxy. The rejection clears when a later
+  fetch through the proxy returns a conversation, which can take a few polls.
+
+The fifth leaves an archived conversation without its transcript saved. It needs
+the test-pair verifier at work while agy archives the conversation, and a move
+that takes the `.db` file to `archive/` but leaves its `-wal` file in
+`conversations/`. If the two files then no longer read the same, watch logs
+`write sidecar ... failed: ... persisted source and its WAL files disagree after
+archive`. This can happen, for example, after a partial SQLite checkpoint while
+another program is reading the database, or when a new reply reaches the `-wal`
+file after a full checkpoint. To recover:
+
+1. Check that nothing has edited the conversation since it was archived. If
+   something has, stop here: the `-wal` file left behind may be out of date.
+2. Copy the `.db` and `-wal` files somewhere safe.
+3. Move the `.db` file from `archive/` back into `conversations/`, next to the
+   `-wal` file. The next poll saves the transcript.
