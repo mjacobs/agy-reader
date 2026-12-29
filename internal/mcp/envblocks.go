@@ -76,7 +76,7 @@ func envObjects(text string) []edit {
 		}
 		start := first + max(at[4], at[8])
 		if strings.HasPrefix(text[start:], redacted) {
-			name = start
+			from, name = start+len(redacted), start+len(redacted)
 			continue
 		}
 		if places == nil {
@@ -478,16 +478,17 @@ func isReference(value string) bool {
 	return ends <= 1
 }
 
-// hideNumberedLines runs redactLines on lines without what grep -A, bat and
-// others put before them. There "6-" stands before a line and "5:" before the
+// hideNumberedLines runs rules on lines without what grep -A, bat and others put
+// before them. There "6-" stands before a line and "5:" before the
 // one that matched, so neither the block nor its indentation shows.
-func hideNumberedLines(lines []string) {
+func hideNumberedLines(lines []string, rules func(lines []string)) {
 	judge := func(first int, gutters []int) {
 		texts := make([]string, len(gutters))
 		for i, g := range gutters {
 			texts[i] = lines[first+i][g:]
 		}
-		for i, text := range strings.Split(redactLines(strings.Join(texts, "\n")), "\n") {
+		rules(texts)
+		for i, text := range texts {
 			lines[first+i] = lines[first+i][:gutters[i]] + text
 		}
 	}
