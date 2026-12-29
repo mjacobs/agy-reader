@@ -242,3 +242,45 @@ func TestQuietWatchAfterLateT3Listing(t *testing.T) {
 		})
 	}
 }
+
+// A server that lists slowly and always refuses one conversation is looked up again
+// after each poll. Its refusal shows that it is up, so an earlier outage is forgotten.
+func TestQuietWatchForgetsOutageWhenSlowT3DaemonRefuses(t *testing.T) {
+	slowPortEnv(t)
+	srv := slowACPDaemon(t, 2500*time.Millisecond)
+	next := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if bytes.Contains(body, []byte("denied")) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		next.ServeHTTP(w, r)
+	})
+	root := t.TempDir()
+	seedPB(t, root, "conversations", "denied", time.Now())
+	seedPB(t, root, "conversations", "allowed", time.Now().Add(-time.Hour))
+	advertiseACPLog(t, root, srv.URL)
+	var logs bytes.Buffer
+	w := NewWatcher(t.Context(), root, discovery.Connection{}, false, log.New(&logs, "", 0), time.Second, 2*time.Second, nil)
+	poll := func() {
+		t.Helper()
+		if w.Tick() {
+			t.Fatalf("watch expired with a server that answers:\n%s", logs.String())
+		}
+		time.Sleep(time.Second)
+	}
+	for len(w.forbiddenOnly) == 0 {
+		if poll(); strings.Count(logs.String(), "tick:") > 10 {
+			t.Fatalf("the refused conversation was not set aside:\n%s", logs.String())
+		}
+	}
+	w.IdleTicks = 1 // one short outage
+	for range 8 {
+		if poll(); w.IdleTicks == 0 {
+			return
+		}
+	}
+	t.Fatalf("healthy polls kept the count of the earlier outage:\n%s", logs.String())
+}

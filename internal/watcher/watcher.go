@@ -259,8 +259,13 @@ func (w *Watcher) Tick() (idleExpired bool) {
 	w.Logger.Printf("tick: %d synced, %d skipped, %d up-to-date, %d failed%s", synced, skipped, upToDate, failed, cacheNote)
 	if synced+confirmed == 0 && w.ConsecutiveFailures == 0 {
 		err := w.lookup.ConfirmQuiet(ctx, w.BaseURL)
-		if ctx.Err() != nil || errors.Is(err, discovery.ErrACPUndecided) {
+		if ctx.Err() != nil {
 			return false
+		}
+		if errors.Is(err, discovery.ErrACPUndecided) {
+			// A refused conversation shows that the daemon answered this poll.
+			// Without one, the question alone does not end an idle streak.
+			return refused && w.UpdateIdle(false)
 		}
 		if err != nil {
 			w.Logger.Printf("watch: the daemon at %s did not confirm its earlier listing", w.BaseURL)
