@@ -429,8 +429,10 @@ func (p *passage) redact(seen []piece) {
 	}
 	p.apply(envObjects(p.text))
 	p.apply(variableDefaults(p.text))
+	// Sections go first: the other rules hide the bracket that opens a longer value.
+	p.apply(lineEdits(p.text, redactNumbered(p.text, hideEnvSections)))
 	p.apply(lineEdits(p.text, redactLines(p.text)))
-	p.apply(lineEdits(p.text, redactNumbered(p.text)))
+	p.apply(lineEdits(p.text, redactNumbered(p.text, hideLines)))
 	s := p.text
 	var b strings.Builder
 	b.Grow(len(s))
@@ -634,13 +636,13 @@ func notEnvValue(value string) bool {
 	return (v[0] == '$' || v[0] == '=') && !hasDefault(v)
 }
 
-// redactNumbered is redactLines for lines behind numbers that it does not know.
-func redactNumbered(s string) string {
-	if !strings.ContainsAny(s, "=:") {
+// redactNumbered applies rules to lines behind numbers that they do not know.
+func redactNumbered(s string, rules func(lines []string)) string {
+	if !strings.ContainsAny(s, "=:") && !strings.Contains(s, "ENV") {
 		return s
 	}
 	lines := strings.Split(s, "\n")
-	hideNumberedLines(lines)
+	hideNumberedLines(lines, rules)
 	return strings.Join(lines, "\n")
 }
 
@@ -653,6 +655,12 @@ func redactLines(s string) string {
 		return s
 	}
 	lines := strings.Split(s, "\n")
+	hideLines(lines)
+	return strings.Join(lines, "\n")
+}
+
+func hideLines(lines []string) {
+	hideEnvSections(lines)
 	for i := 0; i < len(lines); {
 		end := i
 		for end < len(lines) && envLineRe.MatchString(lines[end]) {
@@ -704,7 +712,6 @@ func redactLines(s string) string {
 			lines[i+1] = hideLine(lines[i+1])
 		}
 	}
-	hideEnvSections(lines)
 	for i := 0; i < len(lines); i++ {
 		number := numberRe.FindString(lines[i])
 		g := envBlockRe.FindStringSubmatch(lines[i][len(number):])
@@ -745,7 +752,6 @@ func redactLines(s string) string {
 			lines[i] = gutter + replaceValue(yamlPairRe, next, notEnvValue)
 		}
 	}
-	return strings.Join(lines, "\n")
 }
 
 // column is where a line's text starts, not counting its gutter. With key, list
