@@ -225,10 +225,10 @@ func sourceSinceSweep(entry SweepSession, current map[string]discovery.Session) 
 	if err != nil && (errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil) {
 		return "source could not be checked in time; run audit-qualify again"
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, completeness.ErrExecutorsChanged) {
 		return "source unreadable since the sweep (" + err.Error() + "); rerun audit-sweep"
 	}
-	if digest != entry.SourceDigest {
+	if err != nil || digest != entry.SourceDigest {
 		return "source changed since the sweep; rerun audit-sweep"
 	}
 	return ""

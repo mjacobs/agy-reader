@@ -268,12 +268,8 @@ func checkExecutors(ctx context.Context, client *daemon.Client, s discovery.Sess
 // sameContent reads the source again and fails unless it still holds the
 // transcript of a and the records in set.
 func sameContent(ctx context.Context, path string, a *completeness.Attestation, set *completeness.ExecutorSet) error {
-	transcript, err := completeness.ReadSyncSnapshot(ctx, path)
-	if err != nil {
-		return err
-	}
-	records, err := completeness.ReadExecutorSet(ctx, path)
-	if err == nil && (transcript.Digest != a.SourceDigest || !set.Equal(records)) {
+	records, err := completeness.ReadMatchingExecutorSet(ctx, path, a.SourceDigest)
+	if err == nil && !set.Equal(records) {
 		err = completeness.ErrExecutorsChanged
 	}
 	return err
