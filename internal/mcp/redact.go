@@ -133,11 +133,12 @@ var (
 	// A whole line that is an assignment, behind a diff, quote or grep prefix.
 	envLineRe = regexp.MustCompile(`^([\s+\->|]*(?:[^\s=]*\d+[:\-|\t]\s*)?(?:export\s+|declare\s+-\w+\s+|set\s+)?[A-Za-z_][A-Za-z0-9_]*=)(.+)$`)
 
-	// "env": {...} and "env": [...] in JSON text, escaped or not.
-	envObjectRe = regexp.MustCompile(`(?i)(\\?["'](?:env|environ|environment|environment_?variables|env_?vars?)\\?["']\s*:\s*)(?:\{[^{}]*\}|\[[^\[\]]*\])`)
-	// env: or environment: opening a YAML block.
-	envBlockRe = regexp.MustCompile(`(?i)^([\s+\-|>]*(?:\d+:\s)?\s*)(?:- )?["']?(?:env|environment|environment_?variables|env_?vars?)["']?:\s*$`)
-	yamlPairRe = regexp.MustCompile(`^([\s+\-|>]*(?:\d+:\s)?\s*(?:- )?["']?[A-Za-z0-9_.\-]+["']?\s*[:=]\s*)(\S.*)$`)
+	// A name and its value inside a YAML block of variables.
+	yamlPairRe = regexp.MustCompile(`^([\s+\-|>]*(?:\d+:\s)?\s*(?:- )?(?:"[^"]+"|'[^']+'|["']?[A-Za-z0-9_.\-]+["']?)\s*[:=]\s*)(\S.*)$`)
+
+	// A line there with no value: a name whose value follows, or only the name of a
+	// variable to pass on.
+	envNameLineRe = regexp.MustCompile(`^[\s+\-|>]*(?:\d+:\s)?\s*(?:- *(?:[A-Za-z_][A-Za-z0-9_]*)?|(?:- *)*(?:[^\s:{\[]+:|"[^"]+":)\s*(?:[&!]\S+\s*)*)\s*(?:#.*)?$`)
 
 	// A secret whose value is a YAML block on the lines below it.
 	secretBlockRe = regexp.MustCompile(`(?i)^\s*(?:- +)*["']?[A-Za-z0-9_.\-]*` + sensitiveWord + `["']?\s*:\s*(?:[!&]\S+\s+)*[|>][+\-0-9]*\s*(?:#.*)?$`)
@@ -163,7 +164,7 @@ func isPlaceholder(value string) bool {
 	if value[0] == '\'' && strings.HasPrefix(v, "$") && isWord(v[1:]) {
 		return false
 	}
-	return placeholderRe.MatchString(v)
+	return placeholderRe.MatchString(v) && !hasDefault(v)
 }
 
 // notSecret reports a matched value that is a reference, a placeholder or a
@@ -178,7 +179,7 @@ func notSecret(value string) bool {
 	}
 	switch v[0] {
 	case '$', '<', '{', '=', '*':
-		return true
+		return !hasDefault(v)
 	case '%':
 		return placeholderRe.MatchString(v)
 	}
@@ -294,7 +295,6 @@ const (
 	groupToken = 1 << iota
 	groupHeader
 	groupURL
-	groupEnvObject
 	groupEnvAssign
 	groupName
 	groupCommand
@@ -317,7 +317,6 @@ var triggers = []struct {
 	}},
 	{groupHeader, []string{"cookie", "authorization", "bearer"}},
 	{groupURL, []string{"://", "key=", "sig=", "signature=", "auth=", "code=", "credential=", "token="}},
-	{groupEnvObject, []string{"env\"", "env'", "env\\", "environ", "envvar", "env_var"}},
 	{groupName, []string{"pass", "secret", "token", "jwt", "key", "credential", "cookie", "connection"}},
 	{groupCommand, []string{"curl", "sshpass"}},
 }
@@ -428,7 +427,10 @@ func (p *passage) redact(seen []piece) {
 	if strings.Contains(p.text, "PRIVATE KEY") {
 		p.hide(privateKeyRe, redacted, 0)
 	}
+	p.apply(envObjects(p.text))
+	p.apply(variableDefaults(p.text))
 	p.apply(lineEdits(p.text, redactLines(p.text)))
+	p.apply(lineEdits(p.text, redactNumbered(p.text)))
 	s := p.text
 	var b strings.Builder
 	b.Grow(len(s))
@@ -445,7 +447,7 @@ func (p *passage) redact(seen []piece) {
 		groups := groupsIn(chunk)
 		// A value can continue on later lines: take lines until the quotes
 		// and brackets this one opens are closed.
-		for n := 1; groups != 0 && n < maxSpan && start+len(chunk) < len(s) && openEnded(chunk, groups); n++ {
+		for n := 1; groups != 0 && n < maxSpan && start+len(chunk) < len(s) && openEnded(chunk); n++ {
 			more := firstLine(s[start+len(chunk):])
 			groups |= groupsIn(more)
 			chunk = s[start : start+len(chunk)+len(more)]
@@ -494,11 +496,7 @@ func firstLine(s string) string {
 	return s
 }
 
-func openEnded(chunk string, groups int) bool {
-	if groups&groupEnvObject != 0 &&
-		(strings.Count(chunk, "{") > strings.Count(chunk, "}") || strings.Count(chunk, "[") > strings.Count(chunk, "]")) {
-		return true
-	}
+func openEnded(chunk string) bool {
 	// The value is on the next line, after "name:" or "--name \\".
 	if t := strings.TrimRight(chunk, " \t\r\n"); t != "" && strings.IndexByte("=:>\\", t[len(t)-1]) >= 0 {
 		return true
@@ -521,9 +519,6 @@ func (p *passage) applyPatterns(groups int) {
 		p.hide(urlPasswordRe, redacted, len("@"))
 		p.hide(urlTokenRe, redacted, len("@"))
 		p.hide(urlQueryRe, redacted, 0)
-	}
-	if groups&groupEnvObject != 0 {
-		p.hide(envObjectRe, `"`+redacted+`"`, 0)
 	}
 	if groups&groupEnvAssign != 0 {
 		p.hide(envItemRe, redacted, 0)
@@ -636,14 +631,25 @@ func notEnvValue(value string) bool {
 	if v != value && value[0] == '\'' {
 		return isPlaceholder(value)
 	}
-	return v[0] == '$' || v[0] == '='
+	return (v[0] == '$' || v[0] == '=') && !hasDefault(v)
 }
 
-// redactLines handles the two layouts that only show across lines: a run of
-// assignments, where values may contain spaces (the output of env, a dotenv
-// file), and YAML, where an env block or a value can cover several lines.
-func redactLines(s string) string {
+// redactNumbered is redactLines for lines behind numbers that it does not know.
+func redactNumbered(s string) string {
 	if !strings.ContainsAny(s, "=:") {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	hideNumberedLines(lines)
+	return strings.Join(lines, "\n")
+}
+
+// redactLines handles the layouts that only show across lines: a run of
+// assignments, where values may contain spaces (the output of env, a dotenv
+// file), YAML, where an env block or a value can cover several lines, and
+// sections of variables in TOML.
+func redactLines(s string) string {
+	if !strings.ContainsAny(s, "=:") && !strings.Contains(s, "ENV") {
 		return s
 	}
 	lines := strings.Split(s, "\n")
@@ -698,6 +704,7 @@ func redactLines(s string) string {
 			lines[i+1] = hideLine(lines[i+1])
 		}
 	}
+	hideEnvSections(lines)
 	for i := 0; i < len(lines); i++ {
 		number := numberRe.FindString(lines[i])
 		g := envBlockRe.FindStringSubmatch(lines[i][len(number):])
@@ -716,10 +723,14 @@ func redactLines(s string) string {
 			rest := strings.TrimLeft(next, " \t+-|>0123456789:")
 			deeper := len(next)-len(strings.TrimLeft(next, " \t+|>")) > indent
 			item := strings.HasPrefix(strings.TrimLeft(next, " \t"), "- ")
-			if rest != "" && !deeper && !item {
+			comment := strings.HasPrefix(rest, "#")
+			if rest != "" && !deeper && !item && !comment {
 				break
 			}
 			i++
+			if comment && !deeper {
+				continue
+			}
 			if key >= 0 && continues(next, key) {
 				lines[i] = gutter + hideLine(next)
 				continue
@@ -727,6 +738,9 @@ func redactLines(s string) string {
 			key = -1
 			if yamlPairRe.MatchString(next) {
 				key = column(next, true)
+			} else if rest != "" && !comment && !envNameLineRe.MatchString(next) {
+				lines[i] = gutter + hideLine(next)
+				continue
 			}
 			lines[i] = gutter + replaceValue(yamlPairRe, next, notEnvValue)
 		}
@@ -772,7 +786,7 @@ var (
 	// Commands whose output is a secret.
 	secretCommandRe = regexp.MustCompile(`\b(?:gh\s+auth\s+(?:token|status\s+.*-t)|gcloud\s+auth\s+(?:application-default\s+)?print-|aws\s+(?:configure\s+(?:get|export)|sts\s+(?:assume|get-session)|secretsmanager\s+get|ssm\s+get-param|ecr\s+get-login)|az\s+account\s+get-access-token|infisical\s+(?:secrets|export|run)|secrets\s+(?:get|show|run|sync|export)|(?:bw|rbw)\s+(?:get|list|export|unlock)|op\s+(?:read|item\s+get)|pass\s+show|secret-tool\s+(?:lookup|search)|security\s+find-(?:generic|internet)-password|vault\s+(?:kv\s+get|read)|kubectl\s+(?:get|describe)\s+secrets?|sops\s+(?:-d|--decrypt|decrypt)|age\s+(?:-d|--decrypt)|gpg\s+.*(?:-d\b|--decrypt|--export-secret)|openssl\s+rand|docker\s+secret)`)
 	// Files that exist to hold secrets or environment variables.
-	secretFileRe = regexp.MustCompile(`(?i)(?:^|[/\s"'=:@<])(?:\.env(?:rc|\.[a-z0-9_.\-]+)?|[a-z0-9_.\-]+\.env|\.secrets?|\.netrc|_netrc|\.pgpass|\.npmrc|\.pypirc|\.git-credentials|\.htpasswd|\.my\.cnf|\.vault-token|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|credentials(?:\.(?:json|ya?ml|toml|db))?|secrets?\.(?:json|ya?ml|toml|env|txt)|[a-z0-9_.\-]*(?:api[_\-]?key|password|credential|private[_\-]?key)[a-z0-9_.\-]*\.(?:txt|json|ya?ml|csv|toml)|auth\.json|hosts\.yml|service[_\-]?account[a-z0-9_\-]*\.json|kubeconfig|[a-z0-9_.\-]+\.(?:pem|key|p12|pfx|jks|keystore|kdbx|age))(?:$|[\s"'` + "`" + `;|&)>?#])|/\.(?:aws|kube)/config\b|/\.docker/config\.json\b`)
+	secretFileRe = regexp.MustCompile(`(?i)(?:^|[/\s"'=:@<])(?:\.env(?:rc|[.*{][a-z0-9_.\-*{},]*|[\-_][a-z0-9_\-]+(?:\.(?:bak|local|old|enc))?\*?)?|\.en?\*|[a-z0-9_.\-]+\.env|\.secrets?(?:/[^\s"'` + "`" + `;|&)>]+)?|(?:[^\s"'=:@<]*/)?run/secrets/[^\s"'` + "`" + `;|&)>]+|\.dev\.vars(?:\.[a-z0-9_.\-]+)?|\.netrc|_netrc|\.pgpass|\.npmrc|\.pypirc|\.git-credentials|\.htpasswd|\.my\.cnf|\.vault-token|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|credentials(?:\.(?:json|ya?ml|toml|db))?|secrets?\.(?:json|ya?ml|toml|env|txt)|[a-z0-9_.\-]*(?:api[_\-]?key|password|credential|private[_\-]?key)[a-z0-9_.\-]*\.(?:txt|json|ya?ml|csv|toml)|[a-z0-9_.\-]*token\.txt|auth\.json|oauth_creds\.json|rclone\.conf|\.s3cfg|[a-z0-9_.\-]+\.tfstate(?:\.backup)?|hosts\.yml|service[_\-]?account[a-z0-9_\-]*\.json|kubeconfig|[a-z0-9_.\-]+\.(?:pem|key|p12|pfx|jks|keystore|kdbx|age))(?:$|[\s"'` + "`" + `;|&)>?#*{])|/\.(?:aws|kube)/config\b|/\.docker/config\.json\b`)
 )
 
 // programRe matches a plain program name or path. A file descriptor, a variable
@@ -1031,7 +1045,7 @@ func revealingCommand(command string) bool {
 		return false
 	}
 	commands := shellCommands(command, 0)
-	if slices.ContainsFunc(commands, envPrints) || slices.ContainsFunc(commands, shellPrints) || slices.ContainsFunc(commands, psPrints) || envDumpRe.MatchString(command) || envScriptRe.MatchString(command) || secretCommandRe.MatchString(command) {
+	if slices.ContainsFunc(commands, envPrints) || slices.ContainsFunc(commands, shellPrints) || slices.ContainsFunc(commands, psPrints) || slices.ContainsFunc(commands, storePrints) || slices.ContainsFunc(commands, readsBareSecret) || readsBareSecretFile(command) || envDumpRe.MatchString(command) || envScriptRe.MatchString(command) || secretCommandRe.MatchString(command) {
 		return true
 	}
 	return inAnyForm(command, namesSecretFile) || printsInherited(command)
@@ -1294,7 +1308,9 @@ func revealingField(key string, v any) bool {
 		case isCommand:
 			return revealingCommand(t)
 		case strings.Contains(k, "path"), strings.Contains(k, "file"), strings.Contains(k, "uri"), strings.Contains(k, "directory"):
-			return inAnyForm(t, isSecretPath)
+			// A folder can be called token too, as in a source tree.
+			folder := strings.Contains(k, "dir") || strings.Contains(k, "search") || strings.Contains(k, "workspace")
+			return inAnyForm(t, isSecretPath) || !folder && isBareSecretPath(t)
 		}
 	}
 	return false

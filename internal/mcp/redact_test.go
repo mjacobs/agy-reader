@@ -45,7 +45,10 @@ func TestPatternGroupsMissNothing(t *testing.T) {
 		if strings.Contains(want, "PRIVATE KEY") {
 			want = privateKeyRe.ReplaceAllString(want, redacted)
 		}
-		p := passage{text: redactLines(want)}
+		p := passage{text: want}
+		p.apply(envObjects(p.text))
+		p.apply(variableDefaults(p.text))
+		p.text = redactLines(p.text)
 		p.applyPatterns(allGroups)
 		want = p.text
 		if got := redactText(text); got != want {
