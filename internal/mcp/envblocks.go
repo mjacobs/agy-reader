@@ -345,14 +345,45 @@ func hideEnvSections(lines []string) {
 }
 
 // valueOpen tells whether a TOML value goes on after its line.
-type valueOpen struct{ brackets, quotes int }
-
-func (v *valueOpen) read(line string) {
-	v.quotes += strings.Count(line, `"""`) + strings.Count(line, `'''`)
-	v.brackets += strings.Count(line, "[") + strings.Count(line, "{") - strings.Count(line, "]") - strings.Count(line, "}")
+type valueOpen struct {
+	brackets int
+	quote    string // the quotes of a text over several lines that is open
 }
 
-func (v *valueOpen) more() bool { return v.quotes%2 == 1 || v.quotes == 0 && v.brackets > 0 }
+// read takes in one more line. A bracket in a string or a comment counts for nothing.
+func (v *valueOpen) read(line string) {
+	quote := v.quote
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote != "":
+			if c == '\\' && quote[0] == '"' {
+				i++
+			} else if strings.HasPrefix(line[i:], quote) {
+				i += len(quote) - 1
+				quote = ""
+			}
+		case c == '"' || c == '\'':
+			quote = line[i : i+1]
+			if three := strings.Repeat(quote, 3); strings.HasPrefix(line[i:], three) {
+				quote = three
+				i += 2
+			}
+		case c == '#':
+			i = len(line)
+		case c == '[' || c == '{':
+			v.brackets++
+		case c == ']' || c == '}':
+			v.brackets--
+		}
+	}
+	v.quote = ""
+	if len(quote) == 3 {
+		v.quote = quote
+	}
+}
+
+func (v *valueOpen) more() bool { return v.quote != "" || v.brackets > 0 }
 
 // hasDefault reports a reference that also gives a value, as in ${NAME:-value}.
 func hasDefault(value string) bool {
