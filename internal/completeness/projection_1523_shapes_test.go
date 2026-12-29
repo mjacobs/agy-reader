@@ -281,7 +281,7 @@ func TestCanceledRunCommandPayload1523(t *testing.T) {
 		"missing task isDaemon":  {`"isDaemon":true,`, ``},
 		"missing task movedAt":   {`,"movedToBackgroundAt":"2026-01-01T00:00:01Z"`, ``},
 		"empty task id":          {`"id":"fixture/task-1"`, `"id":""`},
-		"extra preToolHook":      {`"toolSource":`, `"preToolHookResults":[{"decision":"allow"}],"toolSource":`},
+		"hook that denied":       {`"toolSource":`, `"preToolHookResults":[{"decision":"deny"}],"toolSource":`},
 		"wrong transitions":      {`{"updatedStatus":"CORTEX_STEP_STATUS_RUNNING"},`, ``},
 		"mismatched commandLine": {`"commandLine":"echo fixture"`, `"commandLine":"echo other"`},
 		"empty toolSummary":      {`"toolSummary":"Fixture"`, `"toolSummary":""`},
@@ -489,7 +489,7 @@ func TestCanceledReadAutoApprove238(t *testing.T) {
 	requireOfflineMatchesRPC(t, s, raw, shown)
 
 	for name, change := range map[string][2]string{
-		"allow decision":      {`"decision":"auto_approve"`, `"decision":"allow"`},
+		"deny decision":       {`"decision":"auto_approve"`, `"decision":"deny"`},
 		"with reason":         {`"decision":"auto_approve"`, `"decision":"auto_approve","reason":"rule"`},
 		"two hooks":           {`[{"decision":"auto_approve"}]`, `[{"decision":"auto_approve"},{"decision":"auto_approve"}]`},
 		"missing completedAt": {`"completedAt": "2026-01-01T00:00:01Z",`, ``},

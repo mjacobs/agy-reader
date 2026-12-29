@@ -377,7 +377,7 @@ func TestDeniedReadWithoutLines2401(t *testing.T) {
 	for _, bad := range []struct {
 		args     map[string]any
 		decision string
-	}{{map[string]any{"Path": path}, "allow"}, {map[string]any{"Path": path, "StartLine": 2}, "deny"}} {
+	}{{map[string]any{"Path": path}, "allow"}, {map[string]any{"Path": path, "StartLine": 0}, "deny"}} {
 		raw, shown := build(bad.args, bad.decision)
 		require1216(t, snapshot1216(t, raw), raw, shown, Unknown)
 	}

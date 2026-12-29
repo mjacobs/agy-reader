@@ -185,25 +185,6 @@ func TestDenied1412Refusals(t *testing.T) {
 	}
 	for _, c := range []denied1412Case{denied1412ReadFile, denied1412ReadLines} {
 		cases = append(cases,
-			refusal{"skill file path", c, readRule, func(s map[string]any) {
-				setArgument(s, "Path", "/fixture-home/ws/SKILL.md", json.RawMessage(`"/fixture-home/ws/SKILL.md"`))
-			}, true},
-			refusal{"path with a space", c, readRule, func(s map[string]any) {
-				setArgument(s, "Path", "/fixture-home/ws/a b.txt", json.RawMessage(`"/fixture-home/ws/a b.txt"`))
-			}, true},
-			refusal{"lines reversed", c, readRule, func(s map[string]any) {
-				setArgument(s, "StartLine", "5", json.RawMessage(`5`))
-				setArgument(s, "EndLine", "4", json.RawMessage(`4`))
-			}, true},
-			refusal{"an end line alone", c, readRule, func(s map[string]any) {
-				delete(obj(s, "generic", "args"), "StartLine")
-				call := obj(s, "metadata", "toolCall")
-				var args map[string]json.RawMessage
-				_ = json.Unmarshal([]byte(call["argumentsJson"].(string)), &args)
-				delete(args, "StartLine")
-				b, _ := json.Marshal(args)
-				call["argumentsJson"] = string(b)
-			}, true},
 			refusal{"another tool source", c, readRule, func(s map[string]any) { obj(s, "metadata")["toolSource"] = "CORTEX_COMPONENT_SOURCE_CUSTOMIZATION" }, false},
 		)
 	}

@@ -102,7 +102,7 @@ func TestRejectedCommand164(t *testing.T) {
 		{`"generic":{`, `"generic":{"result":{"result":"ran"},`},
 	})
 	for name, args := range map[string]map[string]any{
-		"unobserved wait": {"CommandLine": "which sample", "WaitMsBeforeAsync": 7000, "toolSummary": "List fixtures"},
+		"unobserved wait": {"CommandLine": "which sample", "WaitMsBeforeAsync": -1, "toolSummary": "List fixtures"},
 		"wait as text":    {"CommandLine": "which sample", "WaitMsBeforeAsync": "5000", "toolSummary": "List fixtures"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -159,14 +159,14 @@ func TestTimedRejectedCommand164(t *testing.T) {
 		{`failed for unsandboxed`, `failed for sandboxed`},
 		{`{"updatedStatus":"CORTEX_STEP_STATUS_WAITING"},`, ``},
 		{`COMPONENT_SOURCE_BUILTIN`, `COMPONENT_SOURCE_UNSPECIFIED`},
-		{`"toolSource":`, `"preToolHookResults":[{"decision":"allow"}],"toolSource":`},
+		{`"toolSource":`, `"preToolHookResults":[{"decision":"ask"}],"toolSource":`},
 		{`"NotificationTimeoutSeconds":"30"`, `"NotificationTimeoutSeconds":"31"`},
 		{`"generic":{`, `"generic":{"result":{"result":"ran"},`},
 	})
 	for name, args := range map[string]map[string]any{
 		"zero timeout":    {"NotificationTimeoutSeconds": 0},
 		"timeout as text": {"NotificationTimeoutSeconds": "30"},
-		"sandbox bypass":  {"BypassSandbox": true},
+		"no bypass":       {"BypassSandbox": false},
 		"daemon false":    {"IsDaemon": false},
 		"empty summary":   {"toolSummary": ""},
 	} {
@@ -188,7 +188,7 @@ func TestCanceledPrompt164(t *testing.T) {
 	requireOfflineMatchesRPC(t, s, raw, shown)
 	require1216(t, s, raw, replace1216(t, shown, `"blocking":true,`, `"blocking":true,"waitMsBeforeAsync":"10000",`), Incomplete)
 	refuse164(t, raw, shown, [][2]string{
-		{`10000`, `7000`},
+		{`10000`, `-1`},
 		{`{"updatedStatus":"CORTEX_STEP_STATUS_WAITING"},`, ``},
 		{`COMPONENT_SOURCE_BUILTIN`, `COMPONENT_SOURCE_UNSPECIFIED`},
 		{`"toolSource":`, `"preToolHookResults":[{"decision":"deny"}],"toolSource":`},

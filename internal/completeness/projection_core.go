@@ -324,9 +324,9 @@ func projectStep(step protoreflect.Message, offline bool) (proto.Message, error)
 		case "run_command", "view_file", "read_file", "edit_file", "call_mcp_tool", "webview_browser":
 			outerFields = permissionOuterFields
 		case "write_file":
-			// Only a FileEdit payload qualifies write_file records
-			// (acpModernPermissions1516).
-			if fileEditPayload(step) {
+			// A FileEdit payload (acpModernPermissions1516) or a call the
+			// user rejected (projectStopped165) qualifies write_file records.
+			if fileEditPayload(step) || !tool143Get(step, "generic").Message().Has(tool143Get(step, "generic").Message().Descriptor().Fields().ByName("result")) {
 				outerFields = permissionOuterFields
 			}
 		default:
@@ -344,6 +344,17 @@ func projectStep(step protoreflect.Message, offline bool) (proto.Message, error)
 	gf := generic.Descriptor().Fields()
 	if !onlyFields(generic, fieldSet("args", "result")) {
 		return nil, errors.New("unsupported generic fields")
+	}
+	if !generic.Has(gf.ByName("result")) {
+		if native, ok := projectRefused165(step, generic); ok {
+			return native, nil
+		}
+		if native, ok := projectStopped165(step, generic); ok {
+			return native, nil
+		}
+	}
+	if native, err, ok := projectFileAddress165(step, offline); ok {
+		return native, err
 	}
 	if qualifiedDesktopPassthrough(step, generic) || qualifiedWebview2401(step, generic) {
 		return nil, nil
@@ -1296,9 +1307,9 @@ func outerErrorRepeated(step, native protoreflect.Message) bool {
 // generate_image call with invalid arguments and a send_message call with the
 // rejected Priority argument or a missing recipient are presented unchanged; a
 // run_command that a pre-tool hook denied is presented as a RUN_COMMAND step
-// (see projectDeniedRunCommand, applied by the caller). A read_file that a
-// pre-tool hook denied or that supplied a bare filename is presented as
-// VIEW_FILE. A failed manage_task, denied by a hook or
+// (see projectDeniedRunCommand, applied by the caller). Calls that a pre-tool
+// hook denied or whose path is not absolute have their own rule, which the
+// caller applies first (projectRefused165). A failed manage_task, denied by a hook or
 // killing a task that had already finished, unchanged
 // (qualifyFailedManageTask1412). One refused read_board call is presented
 // unchanged too (unknownBoardRead164).
@@ -1385,13 +1396,16 @@ func qualifyResultless(step, generic protoreflect.Message) (proto.Message, error
 	case "run_command":
 		args = []string{"CommandLine", "Cwd", "WaitMsBeforeAsync"}
 	case "read_file":
-		if errorStartsWith(step, readPathError) {
-			return projectRelativeRead(step, generic)
-		}
 		if native, ok := protectedRead164(step, generic); ok {
 			return native, nil
 		}
-		return projectDeniedRead1412(step, generic)
+		switch {
+		case !hookFree164(step):
+			return nil, errors.New("unsupported hook-denied read_file")
+		case errorStartsWith(step, readPathError):
+			return nil, errors.New("unsupported relative read_file")
+		}
+		return nil, errors.New("unsupported failed read_file")
 	case "manage_task":
 		return nil, qualifyFailedManageTask1412(step, generic)
 	case "manage_subagents":

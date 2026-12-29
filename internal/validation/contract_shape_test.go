@@ -25,7 +25,7 @@ import (
 
 // minCorpusShapePaths guards against accidental loss of canonical trajectory
 // shape-path coverage across the committed testdata/validation corpus.
-const minCorpusShapePaths = 1732
+const minCorpusShapePaths = 1733
 
 func TestVerifyContractSchemaMatchesPublished(t *testing.T) {
 	publishedPath := filepath.Join("..", "..", "schema", "trajectory-sidecar.schema.json")

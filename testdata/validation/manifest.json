@@ -806,6 +806,31 @@
         "rejected"
       ],
       "notes": "Invented steps in forms that earlier releases saved, most of them approved in T3 Code"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000e81",
+      "slug": "syn-refused165",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "synthetic",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/syn-refused165/full.json",
+      "defaultFile": "cases/syn-refused165/default.json",
+      "features": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "run_command",
+        "search_web",
+        "ask_question",
+        "refused165",
+        "hook-denied",
+        "relative-path",
+        "file-address",
+        "rejected",
+        "canceled"
+      ],
+      "notes": "Invented calls in the forms agy 1.6.5 saves when a hook, a path or the user stops them, and a read by file address"
     }
   ]
 }

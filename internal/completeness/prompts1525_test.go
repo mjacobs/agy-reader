@@ -142,7 +142,7 @@ func TestConversationApproval1525(t *testing.T) {
        "persistGrants"`},
 		{"wrong response step", "\"stepIndex\": 0,\n      \"permission\"", "\"stepIndex\": 7,\n      \"permission\""},
 		{"wrong transition", `"updatedStatus": "CORTEX_STEP_STATUS_WAITING"`, `"updatedStatus": "CORTEX_STEP_STATUS_PENDING"`},
-		{"hook result", `"toolSource":`, `"preToolHookResults":[{"decision":"allow"}],"toolSource":`},
+		{"hook result", `"toolSource":`, `"preToolHookResults":[{"decision":"deny"}],"toolSource":`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bad := replace1216(t, raw, tc.before, tc.after)
