@@ -228,7 +228,7 @@ func TestRefused165Bounds(t *testing.T) {
 	}
 	refuse("write without content", file165("", "write_file", map[string]any{"Path": "/fixture/x.txt"}, create165("file:///fixture/x.txt", nil)), denial, nil, deny)
 	refuse("write with text for a flag", file165("", "write_file", map[string]any{"Path": "/fixture/x.txt", "Content": "a", "Overwrite": "false"}, create165("file:///fixture/x.txt", nil)), denial, nil, deny)
-	for _, address := range []string{"file://server/x", "file:///a?q", "file:///a#f", "file:///a%zz", `file:///a\b`, "file:///a/../b", "file://"} {
+	for _, address := range []string{"file://server/x", "file:///a?q", "file:///a#f", "file:///a%zz", `file:///a\b`, "file:///a/../b", "file://", "file://localhost%2Ffixture/x"} {
 		refuse("address "+address, view165("", map[string]any{"Path": address}, map[string]any{"absolutePathUri": address}), denial, nil, deny)
 	}
 	mcp := refused165{tool: "call_mcp_tool", args: map[string]any{"ServerName": "fixture", "ToolName": "find"}}
@@ -236,6 +236,17 @@ func TestRefused165Bounds(t *testing.T) {
 	command := func(name string, value any) refused165 {
 		args := map[string]any{"CommandLine": "echo hi", "WaitMsBeforeAsync": 500, "toolSummary": "Greet", name: value}
 		return refused165{"", "run_command", "RUN_COMMAND", "runCommand", args, run165("echo hi")}
+	}
+	for _, c := range deniedCalls165() {
+		if c.field == "" {
+			refuse(c.tool+" with an unknown argument", c, denial, func(s map[string]any) { setArgument(s, "Future", "x", []byte(`"x"`)) }, deny)
+			if c.tool == "schedule" {
+				continue // An older rule accepts it, and the comparison covers all of it.
+			}
+			refuse(c.tool+" that never started", c, denial, func(s map[string]any) {
+				obj(s, "metadata", "internalMetadata")["statusTransitions"] = []any{map[string]any{"updatedStatus": "CORTEX_STEP_STATUS_ERROR"}}
+			}, deny)
+		}
 	}
 	refuse("daemon false", command("IsDaemon", false), denial, nil, deny)
 	refuse("no timeout", command("NotificationTimeoutSeconds", 0), denial, nil, deny)

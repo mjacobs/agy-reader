@@ -106,6 +106,9 @@ func qualifyFailedManageTask1412(step, generic protoreflect.Message) error {
 		return unsupported
 	}
 	if deniedByPreToolHook(step) {
+		if !historicalTransitions(step, "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_RUNNING", "CORTEX_STEP_STATUS_ERROR") {
+			return unsupported
+		}
 		return nil
 	}
 	hook, ok := onlyHookResult(step)

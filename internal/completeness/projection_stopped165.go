@@ -53,9 +53,9 @@ func projectStopped165(step, generic protoreflect.Message) (proto.Message, bool)
 			return out, true
 		}
 	case "manage_task":
-		return nil, canceled
+		return nil, canceled && genericArgsAllowed(generic, "Action", "Input", "TaskId")
 	default:
-		return nil, (canceled && shownUnchanged165(tool)) || rejectedMCP165(step, tool)
+		return nil, (canceled && shownUnchanged165(generic, tool)) || rejectedMCP165(step, tool)
 	}
 	return nil, false
 }

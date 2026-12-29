@@ -149,6 +149,8 @@ func TestStopped165Bounds(t *testing.T) {
 	refuse("no completion time", write, "CANCELED", func(s map[string]any) { delete(s["metadata"].(map[string]any), "completedAt") }, canceled...)
 	refuse("hook before the start", write, "CANCELED", allowedHook165, "PENDING", "CANCELED")
 	refuse("start time before the start", write, "CANCELED", func(s map[string]any) { s["metadata"].(map[string]any)["startedAt"] = "2026-01-01T00:00:00Z" }, "PENDING", "CANCELED")
+	task := refused165{tool: "manage_task", args: map[string]any{"Action": "list", "Future": "x"}}
+	refuse("unknown argument", task, "CANCELED", nil, "PENDING", "CANCELED")
 	refuse("unknown tool", refused165{tool: "future_tool", args: map[string]any{"a": "b"}}, "CANCELED", nil, canceled...)
 	refuse("hook denied", write, "CANCELED", func(s map[string]any) {
 		s["metadata"].(map[string]any)["preToolHookResults"] = []any{map[string]any{"decision": "deny"}}
@@ -289,6 +291,7 @@ func TestAnsweredCommand165(t *testing.T) {
 						s := snapshot1216(t, raw)
 						requireOfflineMatchesRPC(t, s, raw, shown)
 						require1216(t, s, raw, replace1216(t, shown, `"waitMsBeforeAsync":500`, `"waitMsBeforeAsync":501`), Incomplete)
+						require1216(t, s, raw, replace1216(t, shown, `,"waitMsBeforeAsync":500`, ``), Incomplete)
 					})
 				}
 			}

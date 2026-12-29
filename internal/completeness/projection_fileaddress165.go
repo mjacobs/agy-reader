@@ -73,7 +73,7 @@ func projectFileAddress165(step protoreflect.Message, offline bool) (proto.Messa
 func addressedPath165(address string) (string, bool) {
 	rest := strings.TrimPrefix(strings.TrimPrefix(address, fileScheme165), "localhost")
 	path, err := url.PathUnescape(rest)
-	return path, err == nil && !strings.ContainsAny(rest, "?#") && verbatimURIPath(path)
+	return path, err == nil && strings.HasPrefix(rest, "/") && !strings.ContainsAny(rest, "?#") && verbatimURIPath(path)
 }
 
 // nameByPath165 replaces the address with the plain path in a copied step: in both

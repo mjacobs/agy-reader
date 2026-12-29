@@ -48,19 +48,27 @@ func projectRefused165(step, generic protoreflect.Message) (proto.Message, bool)
 			return refusedSearch165(step, generic)
 		}
 	case "swarm":
-		return nil, denied
+		return nil, denied && exactGenericArgs(step, generic, "action")
 	}
-	return nil, denied && shownUnchanged165(tool)
+	return nil, denied && shownUnchanged165(generic, tool)
 }
 
-// shownUnchanged165 lists the tools whose calls the ordinary response repeats as
-// they were saved when they never ran. The comparison covers every argument.
-func shownUnchanged165(tool string) bool {
-	switch tool {
-	case "ask_question", "call_mcp_tool", "define_subagent", "manage_subagents", "run_workflow", "schedule", "send_message", "update_steps":
-		return true
-	}
-	return false
+// unchangedArguments165 lists the tools whose calls the ordinary response repeats
+// as they were saved when they never ran, with the arguments each one has.
+var unchangedArguments165 = map[string][]string{
+	"ask_question":     {"questions"},
+	"call_mcp_tool":    {"Arguments", "ServerName", "ToolName"},
+	"define_subagent":  {"Description", "EnableMCPTools", "EnableSubagentTools", "EnableWriteTools", "Name", "SystemPrompt"},
+	"manage_subagents": {"Action", "ConversationIds"},
+	"run_workflow":     {"Args", "Cwd", "Description", "Script", "ScriptPath", "WaitMsBeforeAsync"},
+	"schedule":         {"CronExpression", "DurationSeconds", "IsDaemon", "Prompt", "TimerCondition"},
+	"send_message":     {"Message", "Recipient"},
+	"update_steps":     {"steps"},
+}
+
+func shownUnchanged165(generic protoreflect.Message, tool string) bool {
+	names, ok := unchangedArguments165[tool]
+	return ok && genericArgsAllowed(generic, names...)
 }
 
 // calledSource165 reports whether a step names the source its tool has: an MCP

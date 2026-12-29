@@ -79,6 +79,10 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 		if canceledPayloadCommand {
 			allowed = true
 			notificationWait = canceledWait
+		} else if answered && !hookFree164(step) {
+			// Interactive sessions save a hook result on every command. The
+			// response shows its wait.
+			notificationWait, allowed = answeredWait, true
 		} else if acpApproval {
 			allowed = acpCommandArgs1516(step, generic, offline)
 			// A timed ACP command retains the wait and the completed
