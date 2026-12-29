@@ -889,3 +889,35 @@ func TestCheckSidecarSessionAndFetchDiskReturnContextErrWhenCanceled(t *testing.
 		t.Fatalf("FetchDisk traj = %+v, want nil on canceled context", traj)
 	}
 }
+
+func TestVerifiedNoteUsesConversationFilename(t *testing.T) {
+	root := t.TempDir()
+	tr := &daemon.Trajectory{
+		CascadeID:      testCascadeID,
+		SourcePath:     filepath.Join(root, "conversations", "imported.db"),
+		Verification:   &completeness.Attestation{OmittedExecutors: 2},
+		CheckExecutors: func(context.Context) {},
+	}
+	want := CheckCommand(root, "imported") + ")"
+	if note := VerifiedNote(tr); !strings.HasSuffix(note, want) {
+		t.Fatalf("note ends with the wrong sync command: %q, want suffix %q", note, want)
+	}
+}
+
+func TestSourceUnchangedSeesLinkedDatabaseWAL(t *testing.T) {
+	_, s, db := testFixture(t)
+	testfixture.Exec(t, db, "PRAGMA journal_mode=WAL")
+	testfixture.Exec(t, db, "PRAGMA wal_autocheckpoint=0")
+	link := filepath.Join(t.TempDir(), "imported.db")
+	if err := os.Symlink(s.PBPath, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	check := sourceUnchanged(link)
+	if err := check(); err != nil {
+		t.Fatalf("unchanged link: %v", err)
+	}
+	testfixture.Exec(t, db, "INSERT INTO executor_metadata(idx,data) VALUES(75, X'00')")
+	if err := check(); !errors.Is(err, completeness.ErrExecutorsChanged) {
+		t.Fatalf("after commit to target WAL: got %v, want ErrExecutorsChanged", err)
+	}
+}

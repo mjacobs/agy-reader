@@ -286,20 +286,25 @@ func readSnapshot(ctx context.Context, path string, allowTranscript bool) (*Snap
 	return readSnapshotConn(ctx, conn, allowTranscript)
 }
 
-func readSnapshotConn(ctx context.Context, conn *sql.Conn, allowTranscript bool) (_ *Snapshot, resultErr error) {
+func readSnapshotConn(ctx context.Context, conn *sql.Conn, allowTranscript bool) (*Snapshot, error) {
 	tx, err := conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("read-only source snapshot: %w", err)
 	}
 	defer tx.Rollback()
+	return finishSnapshotTx(ctx, tx, allowTranscript)
+}
+
+// finishSnapshotTx reads the transcript and commits before building its digest.
+func finishSnapshotTx(ctx context.Context, tx *sql.Tx, allowTranscript bool) (_ *Snapshot, resultErr error) {
 	var version int
-	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return nil, err
 	}
 	if version != 1 {
 		return nil, refusal("unsupported SQLite source version")
 	}
-	if err = checkSchema(ctx, tx); err != nil {
+	if err := checkSchema(ctx, tx); err != nil {
 		return nil, err
 	}
 	m, err := newMessage("gemini_coder.Trajectory")

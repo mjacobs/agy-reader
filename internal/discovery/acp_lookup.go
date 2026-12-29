@@ -36,6 +36,7 @@ var errNoACPAnswer = errors.New("no answer in time")
 // The zero value is ready. It must not be used by two goroutines at once.
 type ACPLookup struct {
 	log, base string
+	late      bool // the last lookup accepted a listing from an earlier poll
 	// open receives the answer to the open question, if there is one.
 	open chan acpAnswer
 	// slow is set when the last question took longer than acpFirstWait.
@@ -53,7 +54,20 @@ type acpAnswer struct {
 
 // Discover looks up the daemon of root. An open question ends with ctx.
 func (l *ACPLookup) Discover(ctx context.Context, root string) (Connection, error) {
+	l.late = false
 	return discoverConnection(ctx, root, l.identify)
+}
+
+// ConfirmQuiet checks the listener once after a late listing on a poll with
+// no conversation to fetch. Its own answer may take several polls, and it
+// still checks the adopted address if the server log has since been truncated.
+func (l *ACPLookup) ConfirmQuiet(ctx context.Context, base string) error {
+	if !l.late || base != l.base {
+		return nil
+	}
+	err := l.identify(ctx, l.log, base)
+	l.late = errors.Is(err, ErrACPUndecided)
+	return err
 }
 
 func (l *ACPLookup) identify(ctx context.Context, log, base string) error {
@@ -84,6 +98,7 @@ func (l *ACPLookup) identify(ctx context.Context, log, base string) error {
 		select {
 		case a := <-l.open:
 			if err := take(a); !l.silent {
+				l.late = err == nil
 				return err
 			}
 		default:

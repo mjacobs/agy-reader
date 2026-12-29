@@ -268,12 +268,8 @@ func checkExecutors(ctx context.Context, client *daemon.Client, s discovery.Sess
 // sameContent reads the source again and fails unless it still holds the
 // transcript of a and the records in set.
 func sameContent(ctx context.Context, path string, a *completeness.Attestation, set *completeness.ExecutorSet) error {
-	transcript, err := completeness.ReadSyncSnapshot(ctx, path)
-	if err != nil {
-		return err
-	}
-	records, err := completeness.ReadExecutorSet(ctx, path)
-	if err == nil && (transcript.Digest != a.SourceDigest || !set.Equal(records)) {
+	records, err := completeness.ReadMatchingExecutorSet(ctx, path, a.SourceDigest)
+	if err == nil && !set.Equal(records) {
 		err = completeness.ErrExecutorsChanged
 	}
 	return err
@@ -284,9 +280,21 @@ func sameContent(ctx context.Context, path string, a *completeness.Attestation, 
 // needs to save, where reading the records again would take too long.
 func sourceUnchanged(path string) func() error {
 	look := func() (seen string) {
-		for _, name := range []string{path, path + "-wal"} {
+		// SQLite writes the WAL beside the target of a database link.
+		target, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return ""
+		}
+		for _, name := range []string{target, target + "-wal"} {
 			// Opening a database can create an empty log.
-			if info, err := os.Stat(name); err == nil && info.Size() > 0 {
+			info, err := os.Stat(name)
+			if name != target && os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return ""
+			}
+			if info.Size() > 0 {
 				seen += fmt.Sprintln(name, info.Size(), info.ModTime().UnixNano())
 			}
 		}
@@ -294,7 +302,7 @@ func sourceUnchanged(path string) func() error {
 	}
 	before := look()
 	return func() error {
-		if look() != before {
+		if before == "" || look() != before {
 			return completeness.ErrExecutorsChanged
 		}
 		return nil
@@ -620,7 +628,8 @@ func VerifiedNote(t *daemon.Trajectory) string {
 		case t.CheckExecutors == nil:
 			return note + "omitted (too large to check)"
 		}
-		return note + "omitted (not checked; to check them: " + CheckCommand(filepath.Dir(filepath.Dir(t.SourcePath)), t.CascadeID) + ")"
+		fileID := strings.TrimSuffix(filepath.Base(t.SourcePath), filepath.Ext(t.SourcePath))
+		return note + "omitted (not checked; to check them: " + CheckCommand(filepath.Dir(filepath.Dir(t.SourcePath)), fileID) + ")"
 	}
 	if t == nil || t.Verification == nil || t.Verification.Reason != completeness.SourceOnlyReason {
 		return ""

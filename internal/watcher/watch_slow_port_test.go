@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -180,4 +181,106 @@ func TestLateT3AnswerSendsNoTokenToNextService(t *testing.T) {
 	if tokens.Load() != 0 || w.BaseURL != "" {
 		t.Fatalf("the next service got the token %d time(s), address %q: %s", tokens.Load(), w.BaseURL, logs.String())
 	}
+}
+
+func TestQuietWatchAfterLateT3Listing(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaced=%v", replaced), func(t *testing.T) {
+			slowPortEnv(t)
+			srv := slowACPDaemon(t, 2500*time.Millisecond)
+			var listings atomic.Int32
+			next := srv.Config.Handler
+			srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories") {
+					listings.Add(1)
+				}
+				next.ServeHTTP(w, r)
+			})
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, "conversations"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			var logs bytes.Buffer
+			w := NewWatcher(t.Context(), root, discovery.Connection{}, false, log.New(&logs, "", 0), time.Second, 2*time.Second, nil)
+			if w.Tick() || w.IdleTicks != 1 {
+				t.Fatal("first missing poll should count toward idle")
+			}
+			advertiseACPLog(t, root, srv.URL)
+			if w.Tick() || !w.undecided || w.IdleTicks != 1 {
+				t.Fatal("an outstanding listing should preserve the idle count")
+			}
+			time.Sleep(time.Second)
+			if replaced {
+				takePort(t, srv, "unused")
+				for range 6 {
+					if w.Tick() && w.BaseURL == "" {
+						return
+					}
+				}
+				t.Fatalf("the replacement kept watch awake: %s", logs.String())
+			}
+			w.Tick()
+			if w.BaseURL != srv.URL {
+				t.Fatalf("lost the discovered address: %s", logs.String())
+			}
+			if err := os.Truncate(filepath.Join(root, "log", "acp-server-20260101_000000-111.log"), 0); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(3 * time.Second)
+			for range 3 {
+				if w.Tick() || w.IdleTicks != 0 || w.BaseURL != srv.URL {
+					t.Fatalf("quiet daemon did not settle: %s", logs.String())
+				}
+			}
+			if n := listings.Load(); n != 2 {
+				t.Fatalf("got %d listings, want discovery and one confirmation", n)
+			}
+			srv.Close()
+			if w.Tick() || !w.Tick() {
+				t.Fatalf("expected two missing polls after recovery: %s", logs.String())
+			}
+		})
+	}
+}
+
+// A server that lists slowly and always refuses one conversation is looked up again
+// after each poll. Its refusal shows that it is up, so an earlier outage is forgotten.
+func TestQuietWatchForgetsOutageWhenSlowT3DaemonRefuses(t *testing.T) {
+	slowPortEnv(t)
+	srv := slowACPDaemon(t, 2500*time.Millisecond)
+	next := srv.Config.Handler
+	srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if bytes.Contains(body, []byte("denied")) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		next.ServeHTTP(w, r)
+	})
+	root := t.TempDir()
+	seedPB(t, root, "conversations", "denied", time.Now())
+	seedPB(t, root, "conversations", "allowed", time.Now().Add(-time.Hour))
+	advertiseACPLog(t, root, srv.URL)
+	var logs bytes.Buffer
+	w := NewWatcher(t.Context(), root, discovery.Connection{}, false, log.New(&logs, "", 0), time.Second, 2*time.Second, nil)
+	poll := func() {
+		t.Helper()
+		if w.Tick() {
+			t.Fatalf("watch expired with a server that answers:\n%s", logs.String())
+		}
+		time.Sleep(time.Second)
+	}
+	for len(w.forbiddenOnly) == 0 {
+		if poll(); strings.Count(logs.String(), "tick:") > 10 {
+			t.Fatalf("the refused conversation was not set aside:\n%s", logs.String())
+		}
+	}
+	w.IdleTicks = 1 // one short outage
+	for range 8 {
+		if poll(); w.IdleTicks == 0 {
+			return
+		}
+	}
+	t.Fatalf("healthy polls kept the count of the earlier outage:\n%s", logs.String())
 }

@@ -170,9 +170,7 @@ func RunAuditSweepTo(ctx context.Context, args []string, out io.Writer) error {
 	returned := map[string]string{}
 	for _, s := range sessions {
 		var fullTraj *daemon.Trajectory
-		fetchCtx, cancel := context.WithTimeout(ctx, *timeout)
-		t, fetchErr := fetchSweepPresentation(fetchCtx, client, s)
-		cancel()
+		t, fetchErr := fetchSweepPresentation(ctx, client, s, *timeout)
 		if fetchErr == nil {
 			fetchErr = checkSweepIdentity(ctx, s, t.CascadeID, returned)
 		}
@@ -240,16 +238,21 @@ func RunAuditSweepTo(ctx context.Context, args []string, out io.Writer) error {
 // Keep corpus rendering independent of qualification. If full JSON or a
 // continuation exceeds the budget, use the same bounded transcript as sync
 // when SQLite confirms executor records are outside the transcript scope.
-func fetchSweepPresentation(ctx context.Context, c *daemon.Client, s discovery.Session) (*daemon.Trajectory, error) {
-	t, err := c.FetchTrajectoryWithFallback(ctx, s.CascadeID, s.InternalCascadeID)
+func fetchSweepPresentation(ctx context.Context, c *daemon.Client, s discovery.Session, timeout time.Duration) (*daemon.Trajectory, error) {
+	fetchCtx, cancel := context.WithTimeout(ctx, timeout)
+	t, err := c.FetchTrajectoryWithFallback(fetchCtx, s.CascadeID, s.InternalCascadeID)
+	cancel()
 	if !errors.Is(err, daemon.ErrRecovery) || errors.Is(err, daemon.ErrAuthentication) {
 		return t, err
 	}
-	snap, sourceErr := completeness.ReadSyncSnapshot(ctx, s.PBPath)
+	// A stalled continuation can use the whole first deadline.
+	transcriptCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	snap, sourceErr := completeness.ReadSyncSnapshot(transcriptCtx, s.PBPath)
 	if sourceErr != nil || snap.OmittedExecutors == 0 {
 		return nil, err
 	}
-	return c.GetTranscript(ctx, snap.CascadeID(), false, snap.StepCount, snap.GeneratorCount(), snap.OmittedExecutors)
+	return c.GetTranscript(transcriptCtx, snap.CascadeID(), false, snap.StepCount, snap.GeneratorCount(), snap.OmittedExecutors)
 }
 
 func fetchSweepFull(ctx context.Context, c *daemon.Client, s discovery.Session, id string) (*daemon.Trajectory, error) {

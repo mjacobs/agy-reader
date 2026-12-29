@@ -1,6 +1,7 @@
 package daemon_test
 
 import (
+	"github.com/mjacobs/agy-reader/internal/daemon"
 	"io"
 	"net/http"
 	"strings"
@@ -59,5 +60,24 @@ func TestGuardTokenReconnectsWhileListingStalls(t *testing.T) {
 	got := srv.requests()
 	if len(got) != 3 || strings.Fields(got[2])[0] == strings.Fields(got[1])[0] {
 		t.Fatalf("want a second connection without a listing, got %q", got)
+	}
+}
+
+// Process discovery recognizes the server at startup. By the first fetch its
+// log no longer names the port and it requires a token even for a listing.
+func TestGuardTokenRemembersOwnedListenerBeforeFirstFetch(t *testing.T) {
+	srv := newGuardedService(t, "", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(daemon.CSRFHeader) != guardToken {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		answerAsDaemon(w, r)
+	})
+	var visible atomic.Bool
+	visible.Store(true)
+	c := guardedClient(srv.URL, visible.Load)
+	visible.Store(false)
+	if err := c.LoadTrajectory(t.Context(), "aaa"); err != nil {
+		t.Fatalf("first fetch after log truncation: %v", err)
 	}
 }

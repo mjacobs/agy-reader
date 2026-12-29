@@ -87,7 +87,17 @@ func executorsInBounds(count int, size, largest int64) bool {
 // ReadExecutorSet reads the executor records of the database at path, one at a
 // time. It selects by rowid, because a sorted read of the blobs would keep all of
 // them when idx has no index.
-func ReadExecutorSet(ctx context.Context, path string) (_ *ExecutorSet, err error) {
+func ReadExecutorSet(ctx context.Context, path string) (*ExecutorSet, error) {
+	return readExecutorSet(ctx, path, nil)
+}
+
+// ReadMatchingExecutorSet reads the records only as evidence for the specified
+// transcript. Both must belong to the same SQLite read transaction.
+func ReadMatchingExecutorSet(ctx context.Context, path, transcriptDigest string) (*ExecutorSet, error) {
+	return readExecutorSet(ctx, path, &transcriptDigest)
+}
+
+func readExecutorSet(ctx context.Context, path string, transcriptDigest *string) (_ *ExecutorSet, err error) {
 	defer func() {
 		if err != nil && ctx.Err() != nil {
 			err = ctx.Err() // SQLite only says that it was interrupted
@@ -104,6 +114,21 @@ func ReadExecutorSet(ctx context.Context, path string) (_ *ExecutorSet, err erro
 		return nil, err
 	}
 	defer tx.Rollback()
+	set, err := readExecutorSetTx(ctx, tx)
+	if err != nil || transcriptDigest == nil {
+		return set, err
+	}
+	transcript, err := finishSnapshotTx(ctx, tx, true)
+	if err != nil {
+		return nil, err
+	}
+	if transcript.Digest != *transcriptDigest {
+		return nil, ErrExecutorsChanged
+	}
+	return set, nil
+}
+
+func readExecutorSetTx(ctx context.Context, tx *sql.Tx) (*ExecutorSet, error) {
 	rows, err := tx.QueryContext(ctx, "SELECT rowid,idx,length(data) FROM executor_metadata ORDER BY idx")
 	if err != nil {
 		return nil, err
@@ -267,7 +292,7 @@ func (s *Snapshot) ReadExecutors(path string, a *Attestation) {
 func (s *Snapshot) ExecutorsDigest(path string) (_ string, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), ExecutorReadLimit)
 	defer cancel()
-	if s.executors, err = ReadExecutorSet(ctx, path); err != nil {
+	if s.executors, err = ReadMatchingExecutorSet(ctx, path, s.Digest); err != nil {
 		return "", err
 	}
 	return bindExecutors(s.Digest, s.executors.Digest), nil

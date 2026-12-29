@@ -257,6 +257,23 @@ func (w *Watcher) Tick() (idleExpired bool) {
 		cacheNote = fmt.Sprintf(" (verification: %d reused, %d checked (%d private, %d deferred))", reused, checked, private, deferred)
 	}
 	w.Logger.Printf("tick: %d synced, %d skipped, %d up-to-date, %d failed%s", synced, skipped, upToDate, failed, cacheNote)
+	if synced+confirmed == 0 && w.ConsecutiveFailures == 0 {
+		err := w.lookup.ConfirmQuiet(ctx, w.BaseURL)
+		if ctx.Err() != nil {
+			return false
+		}
+		if errors.Is(err, discovery.ErrACPUndecided) {
+			// A refused conversation shows that the daemon answered this poll.
+			// Without one, the question alone does not end an idle streak.
+			return refused && w.UpdateIdle(false)
+		}
+		if err != nil {
+			w.Logger.Printf("watch: the daemon at %s did not confirm its earlier listing", w.BaseURL)
+			w.BaseURL = ""
+			w.Client = session.NewDaemonClient(w.Root, discovery.Connection{})
+			return w.UpdateIdle(true)
+		}
+	}
 	// A slow-current conversation served in full by a liveness fetch was
 	// synced on main, whichever daemon served it, so it keeps this poll out of
 	// the idle streak as main's sync did (agy-reader#4616).
