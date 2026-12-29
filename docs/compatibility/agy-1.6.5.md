@@ -43,9 +43,10 @@ a fork.
 
 - One headless conversation read the release notes, used a skill, and started a subagent
   in its own Git worktree. In a later turn it messaged the subagent and made two edits.
-- Others read pictures, PDFs, Office files, video and sound with a Claude and a Gemini
-  model, started subagents down to the nesting limit, ran a two-worker swarm, called a
-  local MCP server, or were stopped by `--print-timeout`.
+- Others read pictures and PDFs with a Claude and a Gemini model. Gemini also read Office
+  files, video and sound, which agy refuses for the Claude model. Others started subagents
+  down to the nesting limit, ran a two-worker swarm, called a local MCP server, or were
+  stopped by `--print-timeout`.
 - Five folders had PreToolUse hooks. Four refused calls, with a reason, an empty one or
   none, and one allowed every call. One set of prompts asked for each tool once.
 - In the interactive sessions, edits, new files, commands, reads outside the folder and
