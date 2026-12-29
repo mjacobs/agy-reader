@@ -76,7 +76,8 @@
   did a call that a PreToolUse hook denied without a reason, which agy 1.6.5 words
   differently, and a file call with a relative path, a web address or a `file://`
   address. See
-  [Calls stopped before they ran](docs/completeness.md#calls-stopped-before-they-ran-and-file-addresses-in-agy-165).
+  [Calls stopped before they ran](docs/completeness.md#calls-stopped-before-they-ran-and-file-addresses-in-agy-165)
+  and [agy 1.6.5 compatibility](docs/compatibility/agy-1.6.5.md).
 - `show`, search, `handoff` and the MCP server hide more in recorded output: whole
   blocks of environment variables in JSON, YAML, TOML, code and Dockerfiles, defaults
   such as `${NAME:-value}`, blocks behind `grep -A` or `bat` line numbers, the output
