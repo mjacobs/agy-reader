@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -179,5 +180,65 @@ func TestLateT3AnswerSendsNoTokenToNextService(t *testing.T) {
 	w.Tick()
 	if tokens.Load() != 0 || w.BaseURL != "" {
 		t.Fatalf("the next service got the token %d time(s), address %q: %s", tokens.Load(), w.BaseURL, logs.String())
+	}
+}
+
+func TestQuietWatchAfterLateT3Listing(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaced=%v", replaced), func(t *testing.T) {
+			slowPortEnv(t)
+			srv := slowACPDaemon(t, 2500*time.Millisecond)
+			var listings atomic.Int32
+			next := srv.Config.Handler
+			srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories") {
+					listings.Add(1)
+				}
+				next.ServeHTTP(w, r)
+			})
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, "conversations"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			var logs bytes.Buffer
+			w := NewWatcher(t.Context(), root, discovery.Connection{}, false, log.New(&logs, "", 0), time.Second, 2*time.Second, nil)
+			if w.Tick() || w.IdleTicks != 1 {
+				t.Fatal("first missing poll should count toward idle")
+			}
+			advertiseACPLog(t, root, srv.URL)
+			if w.Tick() || !w.undecided || w.IdleTicks != 1 {
+				t.Fatal("an outstanding listing should preserve the idle count")
+			}
+			time.Sleep(time.Second)
+			if replaced {
+				takePort(t, srv, "unused")
+				for range 6 {
+					if w.Tick() && w.BaseURL == "" {
+						return
+					}
+				}
+				t.Fatalf("the replacement kept watch awake: %s", logs.String())
+			}
+			w.Tick()
+			if w.BaseURL != srv.URL {
+				t.Fatalf("lost the discovered address: %s", logs.String())
+			}
+			if err := os.Truncate(filepath.Join(root, "log", "acp-server-20260101_000000-111.log"), 0); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(3 * time.Second)
+			for range 3 {
+				if w.Tick() || w.IdleTicks != 0 || w.BaseURL != srv.URL {
+					t.Fatalf("quiet daemon did not settle: %s", logs.String())
+				}
+			}
+			if n := listings.Load(); n != 2 {
+				t.Fatalf("got %d listings, want discovery and one confirmation", n)
+			}
+			srv.Close()
+			if w.Tick() || !w.Tick() {
+				t.Fatalf("expected two missing polls after recovery: %s", logs.String())
+			}
+		})
 	}
 }
