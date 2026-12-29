@@ -121,7 +121,7 @@ func TestCanceledApprovedCommand164(t *testing.T) {
 			step, generic := approvedCommand164(t, "CANCELED", args, canceled...)
 			generic["result"] = commandResult164(-1)
 			foreground := desktopTrajectory236(t, step)
-			require1216(t, snapshot1216(t, foreground), foreground, desktopPresentation236(t, step, "RUN_COMMAND", "runCommand", shownCommand164("5000", -1, true)), Unknown)
+			require1216(t, snapshot1216(t, foreground), foreground, desktopPresentation236(t, step, "RUN_COMMAND", "runCommand", shownCommand164("5000", -1, true)), Verified)
 			task164(step)
 			raw, shown := verify164(t, step, "RUN_COMMAND", "runCommand", shownCommand164("5000", -1, false))
 			require1216(t, snapshot1216(t, raw), raw, replace1216(t, shown, `"exitCode":-1`, `"exitCode":0`), Incomplete)
@@ -131,7 +131,7 @@ func TestCanceledApprovedCommand164(t *testing.T) {
 				{`TYPE_DEFAULT_FALLBACK`, `TYPE_EFFECTIVE_GRANT`},
 				{`{"updatedStatus":"CORTEX_STEP_STATUS_WAITING"},`, ``},
 				{`"exitCode":-1`, `"exitCode":1`},
-				{`"toolSource":`, `"preToolHookResults":[{"decision":"allow"}],"toolSource":`},
+				{`"toolSource":`, `"preToolHookResults":[{"decision":"ask"}],"toolSource":`},
 			})
 		})
 	}
@@ -184,7 +184,7 @@ func TestCanceledHookedCommand164(t *testing.T) {
 	refuse164(t, raw, shown, [][2]string{
 		{`"decision":"allow"`, `"decision":"deny"`},
 		{`"decision":"allow"`, `"decision":"allow","reason":"fixture"`},
-		{`[{"decision":"allow"}]`, `[{"decision":"allow"},{"decision":"allow"}]`},
+		{`[{"decision":"allow"}]`, `[{"decision":"allow"},{"decision":"deny"}]`},
 	})
 }
 
@@ -416,7 +416,7 @@ func TestKillManySubagents164(t *testing.T) {
 }
 
 func TestSaved164Profile(t *testing.T) {
-	if !strings.HasSuffix(Profile, "-timedprompt164-saved164") {
+	if !strings.Contains(Profile, "-timedprompt164-saved164") {
 		t.Fatal("missing saved164 profile change")
 	}
 }

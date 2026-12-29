@@ -45,8 +45,13 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 	desktopApproval := hasPermissions && hasInteractions && desktopPersistedApproval(step, generic, p, name)
 	desktopOnceApproval := hasPermissions && hasInteractions && desktopCommandOnceApproval(step, generic, p, name)
 	conversationApproval := hasPermissions && hasInteractions && conversationApproval1525(step, generic, p, name)
+	var answeredWait uint64
+	var answered bool
+	if hasPermissions && hasInteractions {
+		answeredWait, answered = answeredCommand165(step, generic, p, name)
+	}
 	if (step.Has(f.ByName("error")) && !failedInvoke) ||
-		((hasPermissions || hasInteractions) && !offlineApproval && !approved && !acpApproval && !desktopApproval && !desktopOnceApproval && !conversationApproval) ||
+		((hasPermissions || hasInteractions) && !offlineApproval && !approved && !acpApproval && !desktopApproval && !desktopOnceApproval && !conversationApproval && !answered) ||
 		!onlyFields(result, fieldSet("result", "payload", "full_output_uri", "step_render_info")) {
 		return nil, unsupported
 	}
@@ -58,6 +63,9 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 	var canceledPayloadCommand bool
 	if name == "exa.cortex.core.tools.RunCommand" && status == "CORTEX_STEP_STATUS_CANCELED" {
 		canceledWait, canceledPayloadCommand = canceledCommandPayloadWait(step, generic, p, offline)
+		if !canceledPayloadCommand && answered {
+			canceledWait, canceledPayloadCommand = answeredWait, true
+		}
 	}
 	activeSchedule := name == "exa.cortex.core.tools.Schedule" &&
 		(status == "CORTEX_STEP_STATUS_CANCELED" || status == "CORTEX_STEP_STATUS_RUNNING")
@@ -78,9 +86,14 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 			if !allowed {
 				notificationWait, allowed = notificationCommandWait(step, generic, true)
 			}
+			if !allowed && answered {
+				notificationWait, allowed = answeredWait, true
+			}
 		} else if conversationApproval {
 			// The ordinary response shows the saved 5000 ms wait.
 			notificationWait, allowed = 5000, true
+		} else if answered {
+			notificationWait, allowed = answeredWait, true
 		} else if desktopApproval || desktopOnceApproval {
 			// The remembered desktop approval was observed with a saved
 			// wait. Its unqualified variants have no historical projection.
@@ -110,7 +123,7 @@ func projectTool143(step, generic, result, anyPayload protoreflect.Message, offl
 		}
 		if tool != "run_command" || !allowed ||
 			!onlyFields(p, fieldSet("exit_code", "exit_code_unknown", "sandbox_details", "shell_name", "command_line", "cwd")) ||
-			(!canceledPayloadCommand && !qualifiedCommandDaemonFlag(generic, step)) {
+			(!canceledPayloadCommand && !answered && !qualifiedCommandDaemonFlag(generic, step)) {
 			return nil, unsupported
 		}
 		sandbox := tool143Get(p, "sandbox_details").Message()
@@ -680,9 +693,9 @@ func canceledCommandPayloadWait(step, generic, payload protoreflect.Message, off
 		return 0, false
 	}
 	meta := tool143Get(step, "metadata").Message()
-	_, notified := genericArg(generic, "NotificationTimeoutSeconds")
-	// A hook that only allowed the command was seen on a timed background one.
-	if (!hookFree164(step) && (!notified || !background || !onlyAllowHookResult(step))) ||
+	// Interactive agy 1.6.5 sessions save an allowing hook result on every command.
+	hooks := tool143Get(meta, "pre_tool_hook_results").List()
+	if !allowedByHooks165(hooks, hooks.Len()) ||
 		!meta.Has(meta.Descriptor().Fields().ByName("completed_at")) {
 		return 0, false
 	}

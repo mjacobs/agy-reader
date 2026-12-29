@@ -3,8 +3,8 @@ package completeness
 import (
 	"errors"
 	"strconv"
+	"strings"
 
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -12,19 +12,34 @@ import (
 // PreToolUse hook denied; the hook's reason follows it.
 const preToolHookDenial = "tool call denied by pre-tool hook: "
 
-// deniedByPreToolHook reports whether a step's metadata records exactly one
-// pre-tool hook result, a deny holding only a decision and a reason, and the
-// step's short error is preToolHookDenial followed by that reason. agy stores
-// every hook-denied call this way, whatever the tool (run_command, read_file
-// and manage_task were observed); how the ordinary response presents the step
-// depends on the tool and is qualified per tool.
+// noHookReason starts the reason agy 1.6.5 writes for a hook that gave none, or
+// only white space: `no reason provided by hook "NAME"`. The saved hook result
+// keeps what the hook gave. Earlier releases left the reason empty.
+const noHookReason = "no reason provided by hook "
+
+// deniedByPreToolHook reports whether a step's metadata records a deny by its
+// last pre-tool hook, holding only a decision and a reason, after any other
+// hooks allowed the call, and the step's short error is preToolHookDenial
+// followed by that reason. agy stops at the first denial and stores every
+// hook-denied call this way, whatever the tool; how the ordinary response
+// presents the step depends on the tool and is qualified per tool.
 func deniedByPreToolHook(step protoreflect.Message) bool {
-	hook, ok := onlyHookResult(step)
-	if !ok || !onlyFields(hook, fieldSet("decision", "reason")) || tool143Get(hook, "decision").String() != "deny" {
+	hooks := tool143Get(tool143Get(step, "metadata").Message(), "pre_tool_hook_results").List()
+	if hooks.Len() == 0 || !allowedByHooks165(hooks, hooks.Len()-1) {
 		return false
 	}
-	outer := tool143Get(step, "error").Message()
-	return tool143Get(outer, "short_error").String() == preToolHookDenial+tool143Get(hook, "reason").String()
+	hook := hooks.Get(hooks.Len() - 1).Message()
+	if !onlyFields(hook, fieldSet("decision", "reason")) || tool143Get(hook, "decision").String() != "deny" {
+		return false
+	}
+	reason := tool143Get(hook, "reason").String()
+	said, ok := strings.CutPrefix(tool143Get(tool143Get(step, "error").Message(), "short_error").String(), preToolHookDenial)
+	if !ok || said == reason {
+		return ok
+	}
+	quoted, unexplained := strings.CutPrefix(said, noHookReason)
+	name, err := strconv.Unquote(quoted)
+	return unexplained && strings.TrimSpace(reason) == "" && err == nil && name != "" && strconv.Quote(name) == quoted
 }
 
 // onlyHookResult returns the step's pre-tool hook result when it records
@@ -57,42 +72,13 @@ func exactGenericArgs(step, generic protoreflect.Message, names ...string) bool 
 	return argumentsPresented(generic, step)
 }
 
-// projectDeniedRead1412 returns the step the ordinary response presents for a
-// read_file call that a PreToolUse hook denied (agy-reader#gs51). Two native
-// agy 1.4.12 captures stored a resultless generic wrapper with status ERROR,
-// the built-in tool source, one deny hook result, an outer error repeating its
-// reason, and the arguments Path, StartLine and EndLine. The daemon presented
-// it as a VIEW_FILE step built from the arguments, as for a resultless
-// view_file (viewStepFromArgs): StartLine 2 and EndLine 3 became start_line 1
-// and end_line 2. Antigravity desktop also saved denied reads with Path alone,
-// presented without lines. Paths outside plainAbsolutePath, SKILL.md paths, a
-// call with one line argument, other arguments, another hook result or another error
-// were not observed and stay unsupported.
-func projectDeniedRead1412(step, generic protoreflect.Message) (proto.Message, error) {
-	unsupported := errors.New("unsupported hook-denied read_file")
-	metadata := tool143Get(step, "metadata").Message()
-	source := metadata.Descriptor().Fields().ByName("tool_source")
-	if v := source.Enum().Values().ByNumber(metadata.Get(source).Enum()); v == nil || v.Name() != "CORTEX_COMPONENT_SOURCE_BUILTIN" {
-		return nil, unsupported
-	}
-	if statusName(step) != "CORTEX_STEP_STATUS_ERROR" || !plainFailure(step) || !deniedByPreToolHook(step) ||
-		(!exactGenericArgs(step, generic, "Path", "StartLine", "EndLine") && !exactGenericArgs(step, generic, "Path")) {
-		return nil, unsupported
-	}
-	path, _ := genericArg(generic, "Path")
-	if !plainAbsolutePath(path) || skillFileRead146(path) {
-		return nil, unsupported
-	}
-	return viewStepFromArgs(step, path, false, generic, unsupported)
-}
-
 // qualifyFailedManageTask1412 accepts a resultless manage_task wrapper with
 // status ERROR, which the ordinary response presents unchanged, so the
 // pass-through comparison covers every byte of it. Native agy 1.4.12 captures
 // stored it for two causes, alike apart from the hook result and the error:
 //
-//   - a PreToolUse hook denied the call (agy-reader#gs51): one deny hook
-//     result whose reason the error repeats (deniedByPreToolHook); observed
+//   - a PreToolUse hook denied the call (agy-reader#gs51): a last hook result
+//     whose reason the error repeats (deniedByPreToolHook); observed
 //     with Action list;
 //   - a kill that arrived after its task had finished: one allow hook result
 //     with no reason and the error `cannot kill task "<TaskId>": task is not

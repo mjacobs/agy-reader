@@ -78,7 +78,7 @@ func TestRejected1530Bounds(t *testing.T) {
 		{"missing second finding", 1, func(x map[string]any) { setArgument(x, "findings", `[{}]`, json.RawMessage(`[{}]`)) }},
 		{"empty plan", 2, func(x map[string]any) { setArgument(x, "plan", "", json.RawMessage(`""`)) }},
 		{"wrong hook order", 3, func(x map[string]any) { h := obj(x, "metadata")["preToolHookResults"].([]any); h[0], h[1] = h[1], h[0] }},
-		{"relative path", 3, func(x map[string]any) { setArgument(x, "Path", "relative", json.RawMessage(`"relative"`)) }},
+		{"empty path", 3, func(x map[string]any) { setArgument(x, "Path", "", json.RawMessage(`""`)) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			raw := (denied1412Case{}).editStep(t, rejected1530(t, "native", tc.index), tc.change)

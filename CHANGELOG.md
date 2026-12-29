@@ -70,6 +70,13 @@
 
 ### Fixed
 
+- Sync interactive agy sessions in which you answered a permission prompt. "No" to an
+  edit or a command, "Yes" to a command outside the sandbox, "always allow in this
+  conversation", or Escape while a command ran each blocked the whole conversation. So
+  did a call that a PreToolUse hook denied without a reason, which agy 1.6.5 words
+  differently, and a file call with a relative path, a web address or a `file://`
+  address. See
+  [Calls stopped before they ran](docs/completeness.md#calls-stopped-before-they-ran-and-file-addresses-in-agy-165).
 - `show`, search, `handoff` and the MCP server hide more in recorded output: whole
   blocks of environment variables in JSON, YAML, TOML, code and Dockerfiles, defaults
   such as `${NAME:-value}`, blocks behind `grep -A` or `bat` line numbers, the output

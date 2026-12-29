@@ -29,8 +29,8 @@ func canceledInner(status protoreflect.Name, hasError bool) bool {
 // command line, the working directory, a blocking call and an empty combined
 // output. The metadata must record exactly one hook result, a denial whose
 // reason the error repeats, and the call must carry a wait argument, which was
-// observed as 5000 with the call blocking (presentedUnrunCommand); any other
-// presentation still fails the comparison. An agy 1.4.12 call has no Cwd and
+// observed as 5000 with the call blocking (presentedUnrunCommand; see
+// projectRefused165 for later calls); any other presentation still fails the comparison. An agy 1.4.12 call has no Cwd and
 // is presented without a working directory (agy-reader#m2ng).
 func projectDeniedRunCommand(step, generic protoreflect.Message) (proto.Message, error) {
 	if !deniedByPreToolHook(step) {
@@ -56,14 +56,22 @@ func projectDeniedRunCommand(step, generic protoreflect.Message) (proto.Message,
 // does a call whose retained tool call does not repeat its arguments
 // (argumentsPresented).
 func presentedUnrunCommand(step, generic protoreflect.Message) (proto.Message, error) {
-	command, ok := genericArg(generic, "CommandLine")
-	cwd, okCwd := genericArg(generic, "Cwd")
+	_, ok := genericArg(generic, "CommandLine")
+	_, okCwd := genericArg(generic, "Cwd")
 	_, okWait := genericArg(generic, "WaitMsBeforeAsync")
 	allowedWithoutCwd := unrunArgs1412(generic) || (statusName(step) == "CORTEX_STEP_STATUS_CANCELED" && bypassCommand1512(step, generic, "5000")) ||
 		rejectedCommand1525(step, generic)
 	if !ok || !okWait || (!okCwd && !allowedWithoutCwd) || !argumentsPresented(generic, step) {
 		return nil, errors.New("unsupported generic arguments")
 	}
+	return unrunCommandView(step, generic), nil
+}
+
+// unrunCommandView builds the step presentedUnrunCommand describes from a
+// wrapper whose arguments the caller has checked.
+func unrunCommandView(step, generic protoreflect.Message) proto.Message {
+	command, _ := genericArg(generic, "CommandLine")
+	cwd, okCwd := genericArg(generic, "Cwd")
 	native := proto.Clone(step.Interface())
 	m := native.ProtoReflect()
 	nf := m.Descriptor().Fields()
@@ -78,7 +86,7 @@ func presentedUnrunCommand(step, generic protoreflect.Message) (proto.Message, e
 	}
 	run.Set(rf.ByName("blocking"), protoreflect.ValueOfBool(true))
 	run.Mutable(rf.ByName("combined_output"))
-	return native, nil
+	return native
 }
 
 // unrunArgs1412 reports whether a run_command call carries exactly the
