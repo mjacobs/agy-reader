@@ -247,7 +247,6 @@ func TestSwarmBoard156(t *testing.T) {
 		{"read_board", map[string]any{"limit": 1, "status": false}},
 		{"read_board", map[string]any{"limit": 0, "since": 1}},
 		{"read_board", map[string]any{"status": false}},
-		{"swarm_wait", map[string]any{"mentions_only": true}},
 		{"swarm_wait", map[string]any{"since": 1, "mentions_only": "yes"}},
 	} {
 		raw := swarm155Pair(c.tool, c.args)

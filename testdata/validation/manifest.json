@@ -831,6 +831,23 @@
         "canceled"
       ],
       "notes": "Invented calls in the forms agy 1.6.5 saves when a hook, a path or the user stops them, and a read by file address"
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000e91",
+      "slug": "syn-agy166",
+      "surface": "cli",
+      "storage": "sqlite",
+      "origin": "synthetic",
+      "expectedVerdict": "verified",
+      "fullFile": "cases/syn-agy166/full.json",
+      "defaultFile": "cases/syn-agy166/default.json",
+      "features": [
+        "planreturn166",
+        "swarm166",
+        "swarm_wait",
+        "post_message"
+      ],
+      "notes": "Invented Orchestrator return target, swarm_wait calls omitting since, and unknown-tool post_message rejection from agy 1.6.6"
     }
   ]
 }

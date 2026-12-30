@@ -1318,7 +1318,7 @@ func qualifyResultless(step, generic protoreflect.Message) (proto.Message, error
 	if !onlyFields(step, fieldSet("type", "status", "metadata", "generic", "error")) {
 		return nil, errors.New("unsupported generic wrapper")
 	}
-	if unknownBoardRead164(step, generic) {
+	if unknownBoardRead164(step, generic) || unknownPostMessage166(step, generic) {
 		return nil, nil
 	}
 	tool, status := genericToolName(step), statusName(step)

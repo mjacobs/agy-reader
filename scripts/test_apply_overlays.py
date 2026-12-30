@@ -62,6 +62,7 @@ EXPECTED_MODULES = (
     "generate_config162",
     "generate_media163",
     "generate_headless164",
+    "generate_planreturn166",
 )
 
 

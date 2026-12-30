@@ -51,7 +51,13 @@ func qualifySwarm155(step, generic, result protoreflect.Message) error {
 	case "post_message":
 		ok = exact("text") && value("text") != ""
 	case "swarm_wait":
-		ok = (exact("since") || (exact("since", "mentions_only") && (value("mentions_only") == "true" || value("mentions_only") == "false"))) && number("since", false)
+		called, hasCall := calledArguments(step)
+		mentions := value("mentions_only")
+		validMentions := (mentions == "true" || mentions == "false") && hasCall && string(called["mentions_only"]) == mentions
+		ok = exact() ||
+			(exact("mentions_only") && validMentions) ||
+			(exact("since") && number("since", false)) ||
+			(exact("since", "mentions_only") && number("since", false) && (mentions == "true" || mentions == "false"))
 	}
 	if !ok {
 		return unsupported

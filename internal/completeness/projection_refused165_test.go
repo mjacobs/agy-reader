@@ -276,7 +276,7 @@ func TestRefused165Mismatch(t *testing.T) {
 }
 
 func TestRefused165Profile(t *testing.T) {
-	previous, ok := strings.CutSuffix(Profile, "-refused165")
+	previous, ok := strings.CutSuffix(Profile, "-refused165-planreturn166-swarm166")
 	if !ok || !strings.HasSuffix(previous, "-saved164") {
 		t.Fatal("missing refused165 profile change")
 	}
