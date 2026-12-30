@@ -70,6 +70,14 @@
 
 ### Fixed
 
+- Sync agy 1.6.6 interactive Orchestrator and swarm sessions. Orchestrator sessions
+  save a return target (`PlanExecuteConfig.return_target`) that the reader refused as an
+  unknown field; `swarm_wait` can now omit `since` (empty arguments or `mentions_only`
+  alone), and an early `post_message` rejection before board tools load is accepted.
+  `audit_format.sh --record` now also recognizes shared-server CLI roots
+  (`daemon/cli-server.json` or `daemon/cli-server.log`). See
+  [Orchestrator return target and swarm calls](docs/completeness.md#orchestrator-return-target-and-swarm-calls-in-agy-166)
+  and [agy 1.6.6 compatibility](docs/compatibility/agy-1.6.6.md).
 - Sync interactive agy sessions in which you answered a permission prompt. "No" to an
   edit or a command, "Yes" to a command outside the sandbox, "always allow in this
   conversation", or Escape while a command ran each blocked the whole conversation. So
