@@ -526,4 +526,109 @@ esac
 	if string(afterCompat) != compatContent {
 		t.Fatalf("read-only audit_format.sh modified COMPATIBILITY.md:\ngot:\n%s\nwant:\n%s", afterCompat, compatContent)
 	}
+
+	makeRoot := func(name string, files ...string) string {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(root, "conversations"), filepath.Join(dir, "conversations")); err != nil {
+			t.Fatal(err)
+		}
+		for _, rel := range files {
+			p := filepath.Join(dir, rel)
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(""), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+
+	runWithRoot := func(testRoot string, args ...string) (string, error) {
+		c := exec.Command("bash", append([]string{scriptDst}, args...)...)
+		c.Dir = fakeRepo
+		cEnv := make([]string, 0, len(env))
+		for _, kv := range env {
+			if strings.HasPrefix(kv, "ANTIGRAVITY_CLI_ROOT=") {
+				cEnv = append(cEnv, "ANTIGRAVITY_CLI_ROOT="+testRoot)
+			} else {
+				cEnv = append(cEnv, kv)
+			}
+		}
+		c.Env = cEnv
+		b, runErr := c.CombinedOutput()
+		return string(b), runErr
+	}
+
+	// (a) IDE-like root (antigravity_state.pbtxt without cli.log or shared CLI server files)
+	// must be refused by --record without modifying COMPATIBILITY.md.
+	ideRoot := makeRoot("ide-root", "antigravity_state.pbtxt")
+	if ideOut, ideErr := runWithRoot(ideRoot, "--corpus-swept", "--record"); ideErr == nil {
+		t.Fatalf("--record succeeded on IDE-like root:\n%s", ideOut)
+	} else if !strings.Contains(ideOut, "looks like an Antigravity IDE root; --record is CLI-only.") {
+		t.Fatalf("unexpected --record error on IDE-like root (%v):\n%s", ideErr, ideOut)
+	}
+	afterIDE, err := os.ReadFile(compatFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterIDE) != compatContent {
+		t.Fatalf("--record on IDE-like root modified COMPATIBILITY.md:\ngot:\n%s\nwant:\n%s", afterIDE, compatContent)
+	}
+
+	// (b) Shared-server CLI root (antigravity_state.pbtxt plus daemon/cli-server.json,
+	// with no cli.log) must be accepted by --record and write matching COMPATIBILITY.md
+	// copies. Use root itself so audit-qualify's manifest-root check matches, temporarily
+	// removing cli.log written by AdvertiseCLIDaemon so the shared-server branch executes.
+	doctorDir := filepath.Join(fakeRepo, "internal", "doctor")
+	if err := os.MkdirAll(doctorDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cliLogPath := filepath.Join(root, "cli.log")
+	cliLogData, err := os.ReadFile(cliLogPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(cliLogPath); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if writeErr := os.WriteFile(cliLogPath, cliLogData, 0o644); writeErr != nil {
+			t.Errorf("restore cli.log: %v", writeErr)
+		}
+	}()
+	sharedState := filepath.Join(root, "antigravity_state.pbtxt")
+	sharedDaemonDir := filepath.Join(root, "daemon")
+	sharedInfo := filepath.Join(sharedDaemonDir, "cli-server.json")
+	if err := os.WriteFile(sharedState, []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Remove(sharedState) }()
+	if err := os.MkdirAll(sharedDaemonDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(sharedDaemonDir) }()
+	if err := os.WriteFile(sharedInfo, []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if sharedOut, sharedErr := runWithRoot(root, "--corpus-swept", "--record"); sharedErr != nil {
+		t.Fatalf("--record failed on shared-server CLI root: %v\n%s", sharedErr, sharedOut)
+	} else if !strings.Contains(sharedOut, "Recorded to:") {
+		t.Fatalf("--record output missing 'Recorded to:':\n%s", sharedOut)
+	}
+	recordedCompat, err := os.ReadFile(compatFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doctorCompat, err := os.ReadFile(filepath.Join(doctorDir, "COMPATIBILITY.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(recordedCompat, doctorCompat) {
+		t.Fatalf("recorded COMPATIBILITY.md and internal/doctor/COMPATIBILITY.md differ:\nroot:\n%s\ndoctor:\n%s", recordedCompat, doctorCompat)
+	}
 }

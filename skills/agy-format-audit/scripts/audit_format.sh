@@ -101,15 +101,19 @@ echo "agy-reader repo:     $REPO_ROOT"
 # Read-only audits of an Antigravity IDE root (same .db schema) are fine, but
 # the record's provenance fields (agy version, changelog delta) describe the
 # CLI, so recording from an IDE root would mislabel the baseline. Mirror
-# discovery.DetectSurface: a cli.log is authoritative for the CLI; otherwise
-# the antigravity_state.pbtxt marker OR the default IDE path means IDE.
+# discovery.DetectSurface: a cli.log or shared CLI server file
+# (daemon/cli-server.json, daemon/cli-server.log) is authoritative for the CLI;
+# otherwise the antigravity_state.pbtxt marker OR the default IDE path means IDE.
 IDE_DEFAULT_ROOT="$HOME/.gemini/antigravity"
 # Portable path canonicalization (readlink -m is GNU-only): resolve existing
 # dirs physically; pass nonexistent paths through unchanged.
 canon_dir() {
     if [ -d "$1" ]; then (cd "$1" 2>/dev/null && pwd -P); else printf '%s\n' "$1"; fi
 }
-if [ "$RECORD" = true ] && [ ! -f "$AGY_ROOT/cli.log" ]; then
+if [ "$RECORD" = true ] &&
+    [ ! -f "$AGY_ROOT/cli.log" ] &&
+    [ ! -f "$AGY_ROOT/daemon/cli-server.json" ] &&
+    [ ! -f "$AGY_ROOT/daemon/cli-server.log" ]; then
     if [ -f "$AGY_ROOT/antigravity_state.pbtxt" ] ||
         [ "$(canon_dir "$AGY_ROOT")" = "$(canon_dir "$IDE_DEFAULT_ROOT")" ]; then
         echo "Error: $AGY_ROOT looks like an Antigravity IDE root; --record is CLI-only."
