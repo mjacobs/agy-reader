@@ -744,10 +744,23 @@ func setParentCascadeID(dst sidecarTarget, parentCascadeID string) (changed bool
 			return false, fmt.Errorf("cache: invalid agyReader block: %w", err)
 		}
 	}
+	// A sync can replace the sidecar while we edit it. Check under the
+	// publish lock before renaming, even when a matching stamp sent the
+	// original bytes to the writer for permission repair.
+	check := func() error {
+		now, err := dst.stat()
+		if err != nil {
+			return err
+		}
+		if !sameSidecarVersion(info, now) {
+			return errors.New("cache: sidecar changed before publication")
+		}
+		return nil
+	}
 	if raw, ok := reader["parentCascadeId"]; ok {
 		var existing string
 		if parentCascadeID != "" && json.Unmarshal(raw, &existing) == nil && strings.EqualFold(existing, parentCascadeID) {
-			changed, _, err := dst.writeAtomicWithStamp(data, info.ModTime(), dst.chtimes)
+			changed, _, err := dst.writeAtomicChecked(data, info.ModTime(), dst.chtimes, check)
 			return changed, err
 		}
 	} else if parentCascadeID == "" {
@@ -775,7 +788,7 @@ func setParentCascadeID(dst sidecarTarget, parentCascadeID string) (changed bool
 	updated = append(updated, '\n')
 	// Reader-only metadata changes do not verify the daemon payload. Preserve
 	// its freshness stamp so a stale conversation still gets fetched.
-	changed, _, writeErr := dst.writeAtomicWithStamp(updated, info.ModTime(), dst.chtimes)
+	changed, _, writeErr := dst.writeAtomicChecked(updated, info.ModTime(), dst.chtimes, check)
 	return changed, writeErr
 }
 
@@ -945,6 +958,10 @@ func sameOrEmptyCascadeID(current, fresh []byte) bool {
 	return strings.EqualFold(curObj.CascadeID, freshObj.CascadeID)
 }
 
+func sameSidecarVersion(previous, current os.FileInfo) bool {
+	return os.SameFile(previous, current) && previous.Size() == current.Size() && previous.ModTime().Equal(current.ModTime())
+}
+
 // liveSourceCheck records the file SQLite is about to read. The database
 // may be a symlink outside the pinned sidecar directory, so follow the same
 // source path both times. Only the destination is confined to the handle.
@@ -956,8 +973,7 @@ func (s sidecarTarget) liveSourceCheck(path string, t *daemon.Trajectory) func()
 		if errors.Is(prevErr, fs.ErrNotExist) && errors.Is(err, fs.ErrNotExist) {
 			return true
 		}
-		return prevErr == nil && err == nil && previous.Mode().IsRegular() &&
-			os.SameFile(previous, current) && previous.Size() == current.Size() && previous.ModTime().Equal(current.ModTime())
+		return prevErr == nil && err == nil && previous.Mode().IsRegular() && sameSidecarVersion(previous, current)
 	}
 	return func() error {
 		if statErr != nil {
